@@ -189,7 +189,7 @@ Crash records of System-class processes omit the register tier. Those processes 
 
 - **Debug mode** is the boot option `debug=registers`. It is chosen before the system starts and cannot be switched on from inside a running system.
 - Only in debug mode does `init` mint the Workbench's `Diag` handle with `INSPECT_REGISTERS`. Without the option no process holds that right, so the default does not depend on the Workbench behaving well: the kernel refuses the register tier to every caller (`ACCESS_DENIED`).
-- In debug mode the top bar, which `desktop` draws and no app can cover, shows "Debug: registers" in `amber` for as long as the system runs, and the crash sheet gains a Registers section ([05 §3](05-ui-design.md#3-screens)).
+- In debug mode the top bar, which `desktop` draws and no app can cover, shows "Debug: registers" in `amber` for as long as the system runs; the Workbench, which covers the top bar while it is in front, is told about debug mode by `init` and shows the same marker in its header (D-S-12). The crash sheet gains a Registers section ([05 §3](05-ui-design.md#3-screens)).
 - The serial log carries the summary fields only (`SK:KERNEL:CRASH … vector= addr= rip=`), in either mode. The Workbench's text copy of a crash sheet says `registers=hidden` or `registers=shown` and never contains a register value.
 - The rule that System-class records have no register tier holds in both modes.
 
@@ -197,13 +197,13 @@ Alternative: no register tier at all (it would remove the exception from I8 at t
 
 ## 7. Workbench diagnostics interface
 
-The Workbench receives exactly three privileged handles from `init`, in addition to what every windowed program has (its bootstrap channel, a window channel to `desktop` and a surface).
+The Workbench receives exactly three privileged handles from `init`, in addition to what every windowed program has (its bootstrap channel, a window channel to `desktop` and a surface). `init` also tells it one fact, whether the system runs in debug mode, which it shows in its header (section 6).
 
 | Handle | Rights | What it allows |
 |---|---|---|
 | `Diag` | `INSPECT`; in debug mode also `INSPECT_REGISTERS` (section 6) | Point-in-time snapshots, copied out by the kernel |
 | Channel to `permd` (grant admin) | `WRITE`, `READ` | Three messages only: *list grants*, *list waiting requests* (every waiting request: id, app, PID, path, action, time asked; read-only) and *revoke grant N* |
-| Channel to `init` (process control) | `WRITE`, `READ` | One message only: *end process P*, accepted only for processes of class App |
+| Channel to `init` (process control) | `WRITE`, `READ` | *End process P*, accepted only for processes of class App that `init` started; `init` answers with *end result* (P and a status), so the Workbench learns when an end was refused |
 
 `permd` carries out a revocation with `grant_revoke`, and `init` ends a process with `process_kill`; each passes the actor `workbench`, and the kernel writes the audit entry. A process's class is not chosen by the process or by whoever starts it. The kernel reads name and class from the program's entry in the boot filesystem table, which `xtask` writes: `init`, `permd`, `desktop`, `workbench` and `shell` are System; everything else is App.
 
