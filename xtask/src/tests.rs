@@ -803,6 +803,51 @@ fn hello_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String> {
     verdict
 }
 
+/// What `m3-table` asks of the lines of its run (docs/11 section 8.10): 64
+/// starts and one refusal, and the 63 programs that `init` started end as
+/// `hello` ends. `init` reports the refused start and nothing else.
+fn check_table(lines: &[String]) -> Result<(), String> {
+    let count = |start: &str| lines.iter().filter(|line| line.starts_with(start)).count();
+    let words = ["SPAWN ", "SPAWN_REFUSED ", "EXIT ", "CRASH "];
+    let counts = words.map(|word| count(&format!("SK:KERNEL:{word}")));
+    if counts != [64, 1, 63, 0] {
+        return Err(format!("starts, refusals, exits and crashes are {counts:?}, expected [64, 1, 63, 0]"));
+    }
+    let ended = |line: &&String| line.starts_with("SK:KERNEL:EXIT ") && line.ends_with(" name=hello code=0");
+    let well = lines.iter().filter(ended).count();
+    if well != 63 {
+        return Err(format!("{well} of the 63 programs ended with code 0"));
+    }
+    let failures = lines.iter().filter(|line| line.contains("SK:INIT:FAILED")).count();
+    if failures != 1 {
+        return Err(format!("init reported {failures} failures, expected the one refused start"));
+    }
+    m3::one_handle_each(lines)
+}
+
+/// What `m3-brokerloop` asks of the lines of its run (D-S-9): `permd` was
+/// started six times and ended six times, and then the kernel stopped
+/// because `init` gave up.
+fn check_brokerloop(lines: &[String]) -> Result<(), String> {
+    let count = |start: &str, name: &str| lines.iter().filter(|l| l.starts_with(start) && l.contains(name)).count();
+    let (started, ended) = (count("SK:KERNEL:SPAWN ", " name=permd "), count("SK:KERNEL:KILLED ", " name=permd"));
+    if (started, ended) != (6, 6) {
+        return Err(format!("permd was started {started} times and ended {ended} times, expected 6 and 6"));
+    }
+    init_lost(lines)?;
+    m3::one_handle_each(lines)
+}
+
+/// The kernel stopped because `init` ended, and said so.
+fn init_lost(lines: &[String]) -> Result<(), String> {
+    let why = "system service lost: init";
+    if lines.iter().any(|line| line.starts_with("SK:KERNEL:PANIC") && line.contains(why)) {
+        Ok(())
+    } else {
+        Err(format!("no PANIC line with `{why}`"))
+    }
+}
+
 /// `m3-initexit` (docs/11 section 10): `init` ends, and the kernel stops,
 /// because `init` is a service the system cannot be without. The run ends
 /// itself.
@@ -815,11 +860,8 @@ fn initexit_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String
         expect_status(&outcome, 37)?;
         loader_digest(lines, art)?;
         frames_add_up(lines)?;
-        let why = "system service lost: init";
-        if !lines.iter().any(|line| line.starts_with("SK:KERNEL:PANIC") && line.contains(why)) {
-            return Err(format!("no PANIC line with `{why}`"));
-        }
-        Ok(())
+        m3::one_handle_each(lines)?;
+        init_lost(lines)
     })();
     report(o, name, round, &outcome, &kept, &verdict);
     verdict
@@ -836,12 +878,7 @@ fn table_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String> {
         if let Some(stray) = strays.first() {
             return Err(format!("a line that is neither the kernel's nor an audit line: {stray}"));
         }
-        let words = ["SPAWN ", "SPAWN_REFUSED ", "EXIT ", "CRASH "];
-        let counts = words.map(|word| count(lines, &format!("SK:KERNEL:{word}")));
-        if counts != [64, 1, 63, 0] {
-            return Err(format!("starts, refusals, exits and crashes are {counts:?}, expected [64, 1, 63, 0]"));
-        }
-        Ok(())
+        check_table(lines)
     };
     m2::scenario(o, art, round, "m3-table", &enough, &check, &|_, log| m2::crashes_only(log))
 }
@@ -857,16 +894,7 @@ fn brokerloop_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), Stri
         check_expect(lines, name)?;
         expect_status(&outcome, 37)?;
         loader_digest(lines, art)?;
-        let count = |start: &str, name: &str| lines.iter().filter(|l| l.starts_with(start) && l.contains(name)).count();
-        let (started, ended) = (count("SK:KERNEL:SPAWN ", " name=permd "), count("SK:KERNEL:KILLED ", " name=permd"));
-        if (started, ended) != (6, 6) {
-            return Err(format!("permd was started {started} times and ended {ended} times, expected 6 and 6"));
-        }
-        let why = "system service lost: init";
-        if !lines.iter().any(|line| line.starts_with("SK:KERNEL:PANIC") && line.contains(why)) {
-            return Err(format!("no PANIC line with `{why}`"));
-        }
-        Ok(())
+        check_brokerloop(lines)
     })();
     report(o, name, round, &outcome, &kept, &verdict);
     verdict
@@ -1557,5 +1585,114 @@ mod line_checks {
         }
         assert!(refused_access("kexec_data", 0x11, AT, AT + 2, AT).unwrap_err().contains("rip"));
         assert!(refused_access("kexec_data", 0x11, AT + 8, AT, AT).is_err());
+    }
+}
+
+#[cfg(test)]
+mod m3_run_tests {
+    use super::*;
+
+    const LOST: &str = "SK:KERNEL:PANIC at kernel/src/proc.rs:1: system service lost: init";
+    const FAILED: &str = "SK:APP:OUT pid=1 name=init | SK:INIT:FAILED path=bin/hello step=spawn status=NO_MEMORY";
+
+    /// The lines of a run of `m3-table`, with one change or none.
+    fn table(change: impl Fn(&mut Vec<String>)) -> Vec<String> {
+        let mut lines = vec!["SK:KERNEL:SPAWN pid=1 name=init class=System handles=1".to_string()];
+        lines.extend((2..=64).map(|pid| format!("SK:KERNEL:SPAWN pid={pid} name=hello class=App handles=1")));
+        lines.push("SK:KERNEL:SPAWN_REFUSED name=hello reason=table".to_string());
+        lines.push(FAILED.to_string());
+        lines.extend((2..=64).map(|pid| format!("SK:KERNEL:EXIT pid={pid} name=hello code=0")));
+        change(&mut lines);
+        lines
+    }
+
+    fn refused(lines: &[String], check: fn(&[String]) -> Result<(), String>, part: &str) {
+        let error = check(lines).expect_err(part);
+        assert!(error.contains(part), "`{error}` does not name `{part}`");
+    }
+
+    #[test]
+    fn a_full_table_as_the_specification_describes_it_passes() {
+        assert_eq!(check_table(&table(|_| {})), Ok(()));
+    }
+
+    #[test]
+    fn each_flaw_of_a_full_table_fails_for_its_own_reason() {
+        let refusal = "SK:KERNEL:SPAWN_REFUSED name=hello reason=table";
+        let unrefused = table(|lines| lines.retain(|line| line != refusal));
+        refused(&unrefused, check_table, "are [64, 0, 63, 0]");
+        let one_more = table(|lines| lines.push("SK:KERNEL:SPAWN pid=65 name=hello class=App handles=1".to_string()));
+        refused(&one_more, check_table, "are [65, 1, 63, 0]");
+        let one_left = table(|lines| _ = lines.pop());
+        refused(&one_left, check_table, "are [64, 1, 62, 0]");
+        let crashed = table(|lines| {
+            lines.pop();
+            lines.push("SK:KERNEL:CRASH pid=64 name=hello vector=14 addr=0x0 rip=0x400000 error=0x6".to_string());
+        });
+        refused(&crashed, check_table, "are [64, 1, 62, 1]");
+        // A program that ended, but not as `hello` ends.
+        let failed = table(|lines| {
+            lines.pop();
+            lines.push("SK:KERNEL:EXIT pid=64 name=hello code=1".to_string());
+        });
+        refused(&failed, check_table, "62 of the 63 programs ended with code 0");
+        // `init` reports the one start that was refused, and nothing else.
+        let twice = table(|lines| lines.push(FAILED.replace("step=spawn", "step=wait")));
+        refused(&twice, check_table, "init reported 2 failures");
+        let silent = table(|lines| lines.retain(|line| !line.contains("SK:INIT:FAILED")));
+        refused(&silent, check_table, "init reported 0 failures");
+        let handles = table(|lines| lines[5] = "SK:KERNEL:SPAWN pid=6 name=hello class=App handles=11".to_string());
+        refused(&handles, check_table, "other than its one handle: SK:KERNEL:SPAWN pid=6");
+    }
+
+    /// The lines of a run of `m3-brokerloop`, with one change or none.
+    fn brokerloop(change: impl Fn(&mut Vec<String>)) -> Vec<String> {
+        let mut lines = vec!["SK:KERNEL:SPAWN pid=1 name=init class=System handles=1".to_string()];
+        for pid in [2, 6, 7, 8, 9, 10] {
+            lines.push(format!("SK:KERNEL:SPAWN pid={pid} name=permd class=System handles=1"));
+            lines.push(format!("SK:KERNEL:KILLED pid={pid} name=permd"));
+        }
+        lines.push("SK:KERNEL:PANIC_BEGIN".to_string());
+        lines.push(LOST.to_string());
+        change(&mut lines);
+        lines
+    }
+
+    #[test]
+    fn six_ends_of_the_broker_as_the_specification_describes_them_pass() {
+        assert_eq!(check_brokerloop(&brokerloop(|_| {})), Ok(()));
+    }
+
+    #[test]
+    fn each_flaw_of_the_broker_loop_fails_for_its_own_reason() {
+        let five_starts = brokerloop(|lines| _ = lines.remove(11));
+        refused(&five_starts, check_brokerloop, "started 5 times and ended 6 times");
+        let five_ends = brokerloop(|lines| _ = lines.remove(12));
+        refused(&five_ends, check_brokerloop, "started 6 times and ended 5 times");
+        // A seventh `permd`: `init` did not give up.
+        let permd = |pid: u64, handles: u64| format!("SK:KERNEL:SPAWN pid={pid} name=permd class=System handles={handles}");
+        let seven = brokerloop(|lines| lines.push(permd(11, 1)));
+        refused(&seven, check_brokerloop, "started 7 times and ended 6 times");
+        // Another program that was ended does not count.
+        let other = brokerloop(|lines| lines[12] = "SK:KERNEL:KILLED pid=10 name=notes".to_string());
+        refused(&other, check_brokerloop, "started 6 times and ended 5 times");
+        let not_lost = brokerloop(|lines| _ = lines.pop());
+        refused(&not_lost, check_brokerloop, "no PANIC line with `system service lost: init`");
+        let handles = brokerloop(|lines| lines[3] = permd(6, 10));
+        refused(&handles, check_brokerloop, "other than its one handle: SK:KERNEL:SPAWN pid=6");
+    }
+
+    #[test]
+    fn the_kernel_must_say_that_it_is_init_it_lost() {
+        let lines = |text: &[&str]| text.iter().map(|line| line.to_string()).collect::<Vec<String>>();
+        assert_eq!(init_lost(&lines(&["SK:KERNEL:PANIC_BEGIN", LOST])), Ok(()));
+        // Another service, another reason, or the words in a line that is not the kernel's.
+        for wrong in [
+            "SK:KERNEL:PANIC at kernel/src/proc.rs:1: system service lost: desktop",
+            "SK:KERNEL:PANIC at kernel/src/mm.rs:9: out of frames",
+            "SK:APP:OUT pid=4 name=ticker | system service lost: init",
+        ] {
+            refused(&lines(&["SK:KERNEL:PANIC_BEGIN", wrong]), init_lost, "no PANIC line with");
+        }
     }
 }

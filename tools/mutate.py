@@ -43,6 +43,7 @@ TARGETS = [
     ("xtask/src/tests.rs", "xtask", 6, "/// The value of `key=`", "/// Removes terminal escape"),
     ("xtask/src/tests.rs", "xtask", 5, "/// The mode in the kernel", "/// Whether a page fault in the kernel"),
     ("xtask/src/tests.rs", "xtask", 3, "/// Part 2 of `m3-unit`: no user program", "/// The first line of `source`"),
+    ("xtask/src/tests.rs", "xtask", 6, "/// `m3-initexit` (docs/11 section 10)", "/// What `m3-table` asks"),
     ("xtask/src/font.rs", "xtask", 5, "cfg(test)"),
     ("xtask/src/screen.rs", "xtask", 5, "cfg(test)"),
     ("xtask/src/bootfs.rs", "xtask", 4, "cfg(test)"),

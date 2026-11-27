@@ -4,7 +4,7 @@
 
 use crate::build::Artifacts;
 use crate::m2::{self, Boot, app_lines, ticks, ticks_after};
-use crate::m3::{AuditLine, audit_lines, audit_sequence, service_lines, want};
+use crate::m3::{AuditLine, audit_lines, audit_sequence, one_handle_each, service_lines, want};
 use crate::script::{Step, step};
 use crate::tests::TestOpts;
 
@@ -39,6 +39,7 @@ const LAST_PS: &str = "SK:APP:OUT pid=3 name=shell | SK:SHELL:PS pid=5 ";
 /// whole log.
 pub fn check_shell_run(lines: &[String], log: &str) -> Result<(), String> {
     let apps = app_lines(lines);
+    one_handle_each(lines)?;
     if let Some(line) = lines.iter().find(|line| line.contains("SK:PERMD:POLICY")) {
         return Err(format!("a boot without `test=` has no policy: {line}"));
     }
@@ -236,6 +237,7 @@ mod tests {
         PsFieldNotANumber,
         PsWrongClass,
         PsWordTooMany,
+        NotesTwelveHandles,
         TickerGap,
     }
 
@@ -282,7 +284,11 @@ mod tests {
         log.sk("SK:KERNEL:SPAWN pid=2 name=permd class=System handles=1");
         log.sk("SK:KERNEL:SPAWN pid=3 name=shell class=System handles=1");
         log.sk("SK:KERNEL:SPAWN pid=4 name=ticker class=App handles=1");
-        log.sk("SK:KERNEL:SPAWN pid=5 name=notes class=App handles=1");
+        log.sk(if flaw == Flaw::NotesTwelveHandles {
+            "SK:KERNEL:SPAWN pid=5 name=notes class=App handles=12"
+        } else {
+            "SK:KERNEL:SPAWN pid=5 name=notes class=App handles=1"
+        });
         if flaw == Flaw::PolicyLine {
             log.sk("SK:APP:OUT pid=2 name=permd | SK:PERMD:POLICY name=m3");
         }
@@ -426,6 +432,7 @@ mod tests {
             (Flaw::PsFieldNotANumber, "line 4 of `ps` is not that of ticker"),
             (Flaw::PsWrongClass, "line 5 of `ps` is not that of notes"),
             (Flaw::PsWordTooMany, "line 3 of `ps` is not that of shell"),
+            (Flaw::NotesTwelveHandles, "other than its one handle: SK:KERNEL:SPAWN pid=5 name=notes"),
             (Flaw::TickerGap, "tick"),
         ];
         for (flaw, part) in cases {
