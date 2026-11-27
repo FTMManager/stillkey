@@ -1,11 +1,15 @@
 # What `cargo xtask build` packs into BOOTFS.IMG (docs/10 section 5.2).
 # path | source | name | display name | class | mem_mib | flags
-# source is program:<binary> or file:<path from the workspace root>;
+# source is program:<binary>, file:<path from the workspace root> or
+# gen:large, a file the build makes itself (docs/11 section 5);
 # class is app or system; mem_mib 0 is the default limit; flags is - or a
 # comma-separated list of critical, display and corrupt:wx. corrupt:wx is
 # for the build: the entry gets the program with a segment made writable
 # and executable, an image the kernel must refuse to start.
 bin/init | program:init | init | Init | system | 0 | critical
+bin/permd | program:permd | permd | Permission broker | system | 0 | -
+bin/shell | program:shell | shell | Shell | system | 0 | -
+bin/notes | program:notes | notes | Notes | app | 0 | -
 bin/hello | program:hello | hello | Hello | app | 0 | -
 bin/ticker | program:ticker | ticker | Ticker | app | 0 | -
 bin/faulter | program:faulter | faulter | Faulter | app | 0 | -
@@ -30,3 +34,6 @@ bin/prober-xstack | program:prober-xstack | prober-xstack | Probe xstack | app |
 bin/prober-xheap | program:prober-xheap | prober-xheap | Probe xheap | app | 0 | -
 bin/bad-elf | program:ticker | bad-elf | Refused image | app | 0 | corrupt:wx
 licenses/spleen.txt | file:assets/spleen-LICENSE | spleen-license | Spleen licence | app | 0 | -
+docs/welcome.txt | file:bootfs/docs/welcome.txt | welcome | Welcome | app | 0 | -
+docs/secret.txt | file:bootfs/docs/secret.txt | secret | Secret | app | 0 | -
+docs/large.bin | gen:large | large | Large file | app | 0 | -

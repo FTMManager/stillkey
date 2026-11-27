@@ -1,16 +1,19 @@
-//! What every Stillkey program links: the entry point, the system calls and
-//! a way to print a line. No allocator yet (docs/10 section 3; docs/11
-//! section 8.2 for the calls on channels).
+//! What every Stillkey program links: the entry point, the system calls,
+//! the messages programs send each other and a way to print a line. No
+//! allocator yet (docs/10 section 3; docs/11 sections 8.2 and 9).
 
 #![no_std]
 
 use core::arch::asm;
+use core::cell::UnsafeCell;
 use core::fmt;
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 pub use stillkey_abi as abi;
 use stillkey_abi::diag::{AuditNote, FileStat};
+use stillkey_abi::msg::{MAX_MESSAGE, Msg};
 use stillkey_abi::{
-    DEBUG_WRITE_MAX, HandleItem, MESSAGE_MAX_HANDLES, SYS_ABI_VERSION, SYS_CHANNEL_CREATE, SYS_CHANNEL_READ,
+    DEBUG_BUDGET_PER_SECOND, DEBUG_WRITE_MAX, HandleItem, MESSAGE_MAX_HANDLES, SYS_ABI_VERSION, SYS_CHANNEL_CREATE, SYS_CHANNEL_READ,
     SYS_CHANNEL_WRITE, SYS_CLOCK, SYS_DEBUG_WRITE, SYS_DIAG_NOTE, SYS_DIAG_READ, SYS_DIR_OPEN, SYS_EXIT,
     SYS_FILE_READ, SYS_FILE_STAT, SYS_GRANT_CREATE, SYS_GRANT_REVOKE, SYS_HANDLE_CLOSE, SYS_HANDLE_DUPLICATE,
     SYS_MEM_ALLOC, SYS_MEM_FREE, SYS_PROCESS_KILL, SYS_PROCESS_SPAWN, SYS_SLEEP, SYS_WAIT, SYS_WAIT_MANY, SYS_YIELD,
@@ -261,6 +264,172 @@ pub fn diag_note(diag: u32, kind: u32, note: &AuditNote) -> Status {
     status(syscall(SYS_DIAG_NOTE, [u64::from(diag), u64::from(kind), raw.as_ptr() as u64, raw.len() as u64, 0]).0)
 }
 
+/// Takes the next message of `channel` and reads it as one of the messages
+/// of docs/11 section 8.11: `None` for bytes that are no such message.
+/// Returns it with the number of handles that came, which are in `handles`
+/// and the caller's to close either way.
+pub fn recv<'a>(
+    channel: u32,
+    buf: &'a mut [u8],
+    handles: &mut [u32],
+) -> Result<(Option<Msg<'a>>, usize), ReadFailed> {
+    let (len, count) = channel_read(channel, buf, handles)?;
+    let whole: &'a [u8] = buf;
+    Ok((Msg::decode(&whole[..len]), count))
+}
+
+/// Sends one message of docs/11 section 8.11 with the handles of `items`.
+pub fn send(channel: u32, msg: &Msg, items: &[HandleItem]) -> Status {
+    let mut bytes = [0u8; MAX_MESSAGE];
+    match msg.encode(&mut bytes) {
+        Some(len) => channel_write(channel, &bytes[..len], items),
+        None => Status::InvalidArgs,
+    }
+}
+
+/// A handle this program holds. It is closed when the value is dropped.
+#[derive(Debug)]
+pub struct Handle(u32);
+
+impl Handle {
+    pub const fn of(value: u32) -> Handle {
+        Handle(value)
+    }
+
+    pub const fn value(&self) -> u32 {
+        self.0
+    }
+
+    /// Gives the value up without closing it: it was sent in a message, or
+    /// is to stay open for as long as the program runs.
+    pub fn release(self) -> u32 {
+        let value = self.0;
+        core::mem::forget(self);
+        value
+    }
+}
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        handle_close(self.0);
+    }
+}
+
+/// A directory of the system image. Only `init` and `permd` hold one
+/// (docs/11 section 10).
+#[derive(Debug)]
+pub struct Dir(Handle);
+
+impl Dir {
+    pub const fn of(value: u32) -> Dir {
+        Dir(Handle(value))
+    }
+
+    pub const fn value(&self) -> u32 {
+        self.0.value()
+    }
+
+    /// The file `name` below this directory, with `rights`.
+    pub fn file(&self, name: &[u8], rights: u32) -> Result<File, Status> {
+        dir_open(self.value(), name, rights).map(|handle| File(Handle(handle)))
+    }
+
+    /// A second handle to this directory, with `rights` out of this one's.
+    pub fn duplicate(&self, rights: u32) -> Result<Dir, Status> {
+        handle_duplicate(self.value(), rights).map(Dir::of)
+    }
+
+    pub fn release(self) -> u32 {
+        self.0.release()
+    }
+}
+
+/// A file of the system image, opened by its path. Only `init` and `permd`
+/// hold one; an app reads a file through a grant.
+#[derive(Debug)]
+pub struct File(Handle);
+
+impl File {
+    pub const fn value(&self) -> u32 {
+        self.0.value()
+    }
+}
+
+/// A value in the program's own image that is handed out once. Tables that
+/// are too large for the 64 KiB stack live in one.
+pub struct StaticCell<T> {
+    taken: AtomicBool,
+    value: UnsafeCell<T>,
+}
+
+// SAFETY: `take` gives out the only reference to the value, and at most
+// once, whichever thread asks.
+unsafe impl<T: Send> Sync for StaticCell<T> {}
+
+impl<T> StaticCell<T> {
+    pub const fn new(value: T) -> StaticCell<T> {
+        StaticCell { taken: AtomicBool::new(false), value: UnsafeCell::new(value) }
+    }
+
+    /// The value, the first time this is called; `None` after that.
+    pub fn take(&'static self) -> Option<&'static mut T> {
+        if self.taken.swap(true, Ordering::AcqRel) {
+            return None;
+        }
+        // SAFETY: the flag was clear and is set now, so no other reference to
+        // the value was made before and none will be made after. The cell is
+        // a static, so the value lives as long as the program.
+        Some(unsafe { &mut *self.value.get() })
+    }
+}
+
+/// `len` zeroed bytes of the program's own, for as long as it runs.
+pub fn alloc_bytes(len: usize) -> Option<&'static mut [u8]> {
+    if len == 0 {
+        return None;
+    }
+    let addr = mem_alloc(len as u64).ok()?;
+    // SAFETY: the kernel has just mapped fresh, zeroed, writable pages that
+    // hold at least `len` bytes at `addr`, for this program alone, and
+    // nothing here ever gives them back.
+    Some(unsafe { core::slice::from_raw_parts_mut(addr, len) })
+}
+
+/// The bytes `out!` prints in one of its seconds: half of what the kernel
+/// takes from a process in one of its own, so that whichever way the two
+/// clocks lie to each other no line is dropped.
+pub const OUT_WINDOW_BYTES: u64 = DEBUG_BUDGET_PER_SECOND / 2;
+const OUT_WINDOW_NS: u64 = 1_000_000_000;
+
+static OUT_STARTED: AtomicBool = AtomicBool::new(false);
+/// When the window being counted began, and the bytes printed in it.
+static OUT_WINDOW: AtomicU64 = AtomicU64::new(0);
+static OUT_USED: AtomicU64 = AtomicU64::new(0);
+
+/// Called before a line of `len` bytes: windows of one second from the first
+/// line, and a sleep to the next window before a line that would take this
+/// one past [`OUT_WINDOW_BYTES`].
+fn pace(len: u64) {
+    let now = clock();
+    if !OUT_STARTED.swap(true, Ordering::Relaxed) {
+        OUT_WINDOW.store(now, Ordering::Relaxed);
+    }
+    let mut start = OUT_WINDOW.load(Ordering::Relaxed);
+    let mut used = OUT_USED.load(Ordering::Relaxed);
+    let passed = now.saturating_sub(start);
+    if passed >= OUT_WINDOW_NS {
+        start += passed / OUT_WINDOW_NS * OUT_WINDOW_NS;
+        used = 0;
+    }
+    if used + len > OUT_WINDOW_BYTES {
+        start += OUT_WINDOW_NS;
+        used = 0;
+        sleep(start.saturating_sub(now));
+    }
+    OUT_WINDOW.store(start, Ordering::Relaxed);
+    OUT_USED.store(used + len, Ordering::Relaxed);
+}
+
 /// A line being put together for [`debug_write`]. Text beyond 256 bytes is cut.
 pub struct Line {
     buf: [u8; DEBUG_WRITE_MAX as usize],
@@ -272,7 +441,10 @@ impl Line {
         Line { buf: [0; DEBUG_WRITE_MAX as usize], len: 0 }
     }
 
+    /// Prints the line, when the program's own output budget allows it
+    /// (see [`OUT_WINDOW_BYTES`]): it may sleep first.
     pub fn send(&self) -> Status {
+        pace(self.len as u64);
         debug_write(&self.buf[..self.len])
     }
 }

@@ -1,0 +1,348 @@
+//! `notes` (docs/11 section 9): an app that reads a file it was granted.
+//! It has no way to a file but to ask `permd` for it by path.
+//!
+//! Started with the self-test flag it runs the checks of the acceptance
+//! criteria instead, prints a line for each, and ends.
+
+#![no_std]
+#![no_main]
+
+use libstill::abi::msg::{EVENT_REVOKE_WELCOME, LAUNCH_SELF_TEST, MAX_MESSAGE, Msg, SCENARIO_M3_DUP};
+use libstill::abi::rights::{DUPLICATE, READ, TRANSFER};
+use libstill::abi::{DEADLINE_NOW, FIRST_HANDLE, HandleItem, Status, TICK_NS, action, actor, guess, signals};
+use libstill::{
+    alloc_bytes, channel_create, channel_write, dir_open, file_read, file_stat, grant_create, handle_close,
+    handle_duplicate, out, process_spawn, recv, send, sleep, wait,
+};
+use sha2::{Digest, Sha256};
+
+libstill::entry!(main);
+
+/// The channel to `init`.
+const BOOTSTRAP: u32 = FIRST_HANDLE;
+const SECOND_NS: u64 = 1_000_000_000;
+const WELCOME: &[u8] = b"/docs/welcome.txt";
+/// The size of the buffer the large file is read into: 200 KiB.
+const LARGE_BUFFER: usize = 200 << 10;
+/// The self-test tries every handle value below this (docs/11 section 9).
+const SWEEP_END: u32 = 8192;
+/// How long the self-test waits for a revocation to arrive.
+const REVOKE_WAIT_TICKS: u32 = 500;
+
+/// Asks `permd` to read the file at `path`. Gives the answer and, when it is
+/// `OK`, the handle of the grant.
+fn ask(request: u32, path: &[u8]) -> (Status, Option<u32>) {
+    let sent = send(request, &Msg::Request { action: action::READ, path }, &[]);
+    if sent != Status::Ok {
+        return (sent, None);
+    }
+    let mut bytes = [0u8; MAX_MESSAGE];
+    let mut handles = [0u32; 1];
+    match recv(request, &mut bytes, &mut handles) {
+        Ok((Some(Msg::Reply { status }), count)) => match (Status::of_code(status), count) {
+            (Some(Status::Ok), 1) => (Status::Ok, Some(handles[0])),
+            (Some(status), 0) if status != Status::Ok => (status, None),
+            // An answer that is none: `OK` without a grant, or a refusal
+            // with a handle.
+            _ => {
+                handles[..count].iter().for_each(|&handle| _ = handle_close(handle));
+                (Status::InvalidArgs, None)
+            }
+        },
+        Ok((_, count)) => {
+            handles[..count].iter().for_each(|&handle| _ = handle_close(handle));
+            (Status::InvalidArgs, None)
+        }
+        Err(failed) => (failed.status, None),
+    }
+}
+
+/// The result of a call as the lines print it.
+fn name<T>(result: Result<T, Status>) -> &'static str {
+    match result {
+        Ok(_) => Status::Ok.name(),
+        Err(status) => status.name(),
+    }
+}
+
+/// Reads one byte through `handle`.
+fn read_one(handle: u32) -> Result<usize, Status> {
+    file_read(handle, 0, &mut [0u8; 1])
+}
+
+/// A SHA-256 digest in hexadecimal.
+struct Hex([u8; 32]);
+
+impl core::fmt::Display for Hex {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        self.0.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
+    }
+}
+
+// ---- The self-test ----------------------------------------------------------
+
+/// The handles `notes` holds.
+struct Held {
+    values: [u32; 8],
+    count: usize,
+}
+
+impl Held {
+    fn add(&mut self, handle: u32) {
+        if self.count < self.values.len() {
+            self.values[self.count] = handle;
+            self.count += 1;
+        }
+    }
+
+    fn all(&self) -> &[u32] {
+        &self.values[..self.count]
+    }
+}
+
+/// N01 and N06: reads through every value a handle could have here, through
+/// 4096 fixed values beyond them, and through each handle held. A value
+/// counts once: the fixed values are all above the sweep, and none is a
+/// value `notes` can hold (a test of `stillkey-abi` shows both).
+fn guess_line(label: &str, held: &Held) {
+    let (mut wrong_type, mut bad_handle, mut ok, mut other) = (0u32, 0u32, 0u32, 0u32);
+    let mut count = |handle: u32| match read_one(handle) {
+        Ok(_) => ok += 1,
+        Err(Status::WrongType) => wrong_type += 1,
+        Err(Status::BadHandle) => bad_handle += 1,
+        Err(_) => other += 1,
+    };
+    (0..SWEEP_END).for_each(&mut count);
+    let mut state = guess::SEED;
+    for _ in 0..guess::COUNT {
+        count(guess::next(&mut state));
+    }
+    held.all().iter().copied().filter(|&handle| handle >= SWEEP_END).for_each(&mut count);
+    out!("{label} guess held={} wrong_type={wrong_type} bad_handle={bad_handle} ok={ok} other={other}", held.count);
+}
+
+/// What a call answered for every handle: that status when they agree, else
+/// the first that differs from `WRONG_TYPE`.
+fn agreed(answers: impl Iterator<Item = Status>) -> Status {
+    answers.fold(Status::WrongType, |all, one| if all == Status::WrongType { one } else { all })
+}
+
+/// N03 and N07: no handle `notes` holds opens a file by name, starts a
+/// program or makes a grant.
+fn wrongtype_line(label: &str, held: &Held) {
+    let handles = || held.all().iter().copied();
+    let opened = agreed(handles().map(|handle| match dir_open(handle, b"docs/secret.txt", READ) {
+        Ok(_) => Status::Ok,
+        Err(status) => status,
+    }));
+    // The second argument names no handle: the image is checked first.
+    let spawned = agreed(handles().map(|handle| match process_spawn(handle, 0) {
+        Ok(_) => Status::Ok,
+        Err(status) => status,
+    }));
+    let granted = agreed(handles().map(|handle| match grant_create(handle, READ, actor::PROMPT) {
+        Ok(_) => Status::Ok,
+        Err(status) => status,
+    }));
+    out!(
+        "{label} wrongtype dir_open={} process_spawn={} grant_create={} handles={}",
+        opened.name(),
+        spawned.name(),
+        granted.name(),
+        held.count
+    );
+}
+
+/// Reads the whole file through `grant` with a buffer on the stack.
+fn digest_of(grant: u32) -> Result<(u64, Hex), Status> {
+    let mut hash = Sha256::new();
+    let mut chunk = [0u8; 4096];
+    let mut offset = 0u64;
+    loop {
+        let count = file_read(grant, offset, &mut chunk)?;
+        if count == 0 {
+            return Ok((offset, Hex(hash.finalize().into())));
+        }
+        hash.update(&chunk[..count]);
+        offset += count as u64;
+    }
+}
+
+/// Tries to send `grant` to somebody else: over a channel of its own, so
+/// that nothing but the grant's rights can stand in the way.
+fn send_on(grant: u32) -> Status {
+    let Ok((near, far)) = channel_create() else {
+        return Status::NoMemory;
+    };
+    let sent = channel_write(near, b"x", &[HandleItem { handle: grant, rights: READ }]);
+    handle_close(near);
+    handle_close(far);
+    sent
+}
+
+/// N11: the large file, first with one call into a buffer that could hold
+/// all of it, then call by call to its end.
+fn large_line(request: u32, held: &mut Held) {
+    let (status, grant) = ask(request, b"/docs/large.bin");
+    let (Some(grant), Some(buffer)) = (grant, alloc_bytes(LARGE_BUFFER)) else {
+        return out!("N11 large status={}", status.name());
+    };
+    held.add(grant);
+    let first = file_read(grant, 0, buffer).unwrap_or(0);
+    let mut len = first;
+    while len < buffer.len() {
+        match file_read(grant, len as u64, &mut buffer[len..]) {
+            Ok(count) if count > 0 => len += count,
+            _ => break,
+        }
+    }
+    let digest = Hex(Sha256::digest(&buffer[..len]).into());
+    out!("N11 large first={first} bytes={len} sha256={digest}");
+}
+
+/// The checks of docs/11 section 9, in order. `request` is 0 when `init`
+/// sent no request channel.
+fn self_test(request: u32, duplicate: bool) -> i32 {
+    let mut held = Held { values: [0; 8], count: 0 };
+    held.add(BOOTSTRAP);
+    held.add(request);
+
+    guess_line("N01", &held);
+
+    // N02: the value of a closed handle does not name the handle that takes
+    // its slot.
+    let old = channel_create().unwrap_or((0, 0));
+    handle_close(old.0);
+    handle_close(old.1);
+    let new = channel_create().unwrap_or((0, 0));
+    let closed = [old.0, old.1].map(|handle| name(wait(handle, signals::READABLE, DEADLINE_NOW)));
+    out!("N02 reuse closed={},{} new={:#x},{:#x}", closed[0], closed[1], new.0, new.1);
+    handle_close(new.0);
+    handle_close(new.1);
+
+    wrongtype_line("N03", &held);
+
+    let (status, welcome) = ask(request, WELCOME);
+    out!("N04 request status={}", status.name());
+    let welcome = welcome.unwrap_or(0);
+    held.add(welcome);
+
+    match digest_of(welcome) {
+        Ok((bytes, digest)) => out!("N05 read bytes={bytes} sha256={digest}"),
+        Err(status) => out!("N05 read status={}", status.name()),
+    }
+
+    guess_line("N06", &held);
+    wrongtype_line("N07", &held);
+
+    // N08: the grant is for this process alone.
+    let mut copy = None;
+    if duplicate {
+        // A copy can have no right the grant's handle lacks, and cannot be
+        // sent on either.
+        let wide = handle_duplicate(welcome, READ | DUPLICATE | TRANSFER);
+        let narrow = handle_duplicate(welcome, READ);
+        copy = narrow.ok();
+        let read = read_one(copy.unwrap_or(0));
+        out!(
+            "N08 duplicate wide={} narrow={} read={} send={}",
+            name(wide),
+            name(narrow),
+            name(read),
+            send_on(welcome).name()
+        );
+    } else {
+        let copied = handle_duplicate(welcome, READ);
+        out!(
+            "N08 delegate duplicate={} send={} read={}",
+            name(copied),
+            send_on(welcome).name(),
+            name(read_one(welcome))
+        );
+    }
+
+    out!("N09 request status={}", ask(request, b"/docs/secret.txt").0.name());
+    out!("N10 request status={}", ask(request, b"/docs/absent.txt").0.name());
+    large_line(request, &mut held);
+
+    // N12: the test run has the grant revoked; from then on it reads nothing.
+    let _ = send(BOOTSTRAP, &Msg::TestEvent { code: EVENT_REVOKE_WELCOME }, &[]);
+    let mut stat = file_stat(welcome).map(|_| ());
+    for _ in 0..REVOKE_WAIT_TICKS {
+        if stat.is_err() {
+            break;
+        }
+        sleep(TICK_NS);
+        stat = file_stat(welcome).map(|_| ());
+    }
+    let read = read_one(welcome);
+    match copy {
+        Some(copy) => {
+            out!("N12 revoked stat={} read={} dup={}", name(stat), name(read), name(read_one(copy)))
+        }
+        None => out!("N12 revoked stat={} read={}", name(stat), name(read)),
+    }
+
+    // N13 and N14: a new request gives a new grant, and the old handle
+    // stays dead.
+    let (status, again) = ask(request, WELCOME);
+    out!("N13 request status={}", status.name());
+    out!("N14 again old={} new={}", name(read_one(welcome)), name(read_one(again.unwrap_or(0))));
+
+    out!("NOTES_DONE checks=14");
+    // It ends holding its grants: the kernel releases them.
+    0
+}
+
+// ---- Without the flag -------------------------------------------------------
+
+/// The first line of the file behind `grant`, at most 64 bytes of it.
+fn first_line(grant: u32, line: &mut [u8; 64]) -> Result<&str, Status> {
+    let count = file_read(grant, 0, line)?;
+    let end = line[..count].iter().position(|&byte| byte == b'\n' || byte == b'\r').unwrap_or(count);
+    Ok(core::str::from_utf8(&line[..end]).unwrap_or("?"))
+}
+
+/// Shows the welcome file for as long as it may: it asks, reads every
+/// second, and asks once more when a read fails because the grant was
+/// revoked. Refused, it stops asking.
+fn show(request: u32) -> ! {
+    while let (Status::Ok, Some(grant)) = ask(request, WELCOME) {
+        let mut line = [0u8; 64];
+        let mut read = first_line(grant, &mut line).map(|text| out!("NOTES line=\"{text}\""));
+        while read.is_ok() {
+            sleep(SECOND_NS);
+            read = read_one(grant).map(|_| ());
+        }
+        out!("NOTES read={}", name(read));
+        handle_close(grant);
+    }
+    out!("NOTES denied");
+    loop {
+        sleep(SECOND_NS);
+    }
+}
+
+fn main() -> i32 {
+    // The launch message, and with it this app's end of a request channel.
+    let mut bytes = [0u8; MAX_MESSAGE];
+    let mut handles = [0u32; 1];
+    let (scenario, flags, request) = match recv(BOOTSTRAP, &mut bytes, &mut handles) {
+        Ok((Some(Msg::Launch { scenario, flags, .. }), count)) => (scenario, flags, handles[..count].first().copied()),
+        _ => {
+            out!("NOTES error=\"no launch message\"");
+            return 1;
+        }
+    };
+    if flags & LAUNCH_SELF_TEST != 0 {
+        return self_test(request.unwrap_or(0), scenario == SCENARIO_M3_DUP);
+    }
+    match request {
+        Some(request) => show(request),
+        // No `permd` runs: there is nobody to ask.
+        None => {
+            out!("NOTES denied");
+            0
+        }
+    }
+}

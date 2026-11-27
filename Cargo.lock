@@ -114,6 +114,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
+name = "notes"
+version = "0.1.0"
+dependencies = [
+ "libstill",
+ "sha2",
+]
+
+[[package]]
+name = "permd"
+version = "0.1.0"
+dependencies = [
+ "libstill",
+ "sk-broker",
+]
+
+[[package]]
 name = "prober"
 version = "0.1.0"
 dependencies = [
@@ -170,10 +186,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "shell"
+version = "0.1.0"
+dependencies = [
+ "libstill",
+]
+
+[[package]]
 name = "sk-bootfs"
 version = "0.1.0"
 dependencies = [
  "sha2",
+]
+
+[[package]]
+name = "sk-broker"
+version = "0.1.0"
+dependencies = [
+ "stillkey-abi",
 ]
 
 [[package]]

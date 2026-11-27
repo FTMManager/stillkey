@@ -1,0 +1,5 @@
+Welcome to Stillkey.
+
+This file is the one an app may read once you have said yes.
+Notes shows its first line, and reads it again every second.
+Take the permission back and the next read is refused.

@@ -22,15 +22,15 @@ const TICK_MS: u64 = 10;
 
 /// One line a program printed: `SK:APP:OUT pid=<n> name=<s> | <text>`.
 #[derive(Debug, PartialEq)]
-struct AppLine<'a> {
+pub struct AppLine<'a> {
     /// The line's place among all `SK:` lines.
-    index: usize,
-    pid: u64,
-    name: &'a str,
-    text: &'a str,
+    pub index: usize,
+    pub pid: u64,
+    pub name: &'a str,
+    pub text: &'a str,
 }
 
-fn app_lines(lines: &[String]) -> Vec<AppLine<'_>> {
+pub fn app_lines(lines: &[String]) -> Vec<AppLine<'_>> {
     lines
         .iter()
         .enumerate()
@@ -177,7 +177,7 @@ fn tables(apps: &[AppLine<'_>]) -> Result<Vec<Table>, String> {
 
 /// The ticker's lines: one PID, numbers that count up from 1 without a gap.
 /// Returns the place of each line among all `SK:` lines.
-fn ticks(apps: &[AppLine<'_>]) -> Result<Vec<usize>, String> {
+pub fn ticks(apps: &[AppLine<'_>]) -> Result<Vec<usize>, String> {
     let mut places = Vec::new();
     let mut pid = None;
     for line in apps.iter().filter(|a| a.name == "ticker") {
@@ -222,7 +222,7 @@ fn tick_pace(apps: &[AppLine<'_>], seen: &[Duration]) -> Result<(), String> {
     }
 }
 
-fn ticks_after(apps: &[AppLine<'_>], place: usize) -> Result<usize, String> {
+pub fn ticks_after(apps: &[AppLine<'_>], place: usize) -> Result<usize, String> {
     Ok(ticks(apps)?.iter().filter(|&&at| at > place).count())
 }
 
@@ -623,14 +623,16 @@ fn crashes_only(log: &str) -> Result<(), String> {
 
 /// Boots `name` as its own scenario and follows it until `enough` holds or
 /// the kernel stops; then runs `check` on all `SK:` lines and on the lines
-/// that `strays` finds.
-fn scenario(
+/// that `strays` finds, and `audit` on those lines and the whole log,
+/// which holds the `AUDIT` lines.
+pub fn scenario(
     o: &TestOpts,
     art: &Artifacts,
     round: u32,
     name: &str,
     enough: &dyn Fn(&[String]) -> bool,
     check: &dyn Fn(&[String], &[String]) -> Result<(), String>,
+    audit: &dyn Fn(&[String], &str) -> Result<(), String>,
 ) -> Result<(), String> {
     let dir = cache_dir().join(name);
     image::make(&dir, art, Some(&format!("qemu_exit=on test={name}")), true)?;
@@ -681,7 +683,7 @@ fn scenario(
             return Err(format!("no line `{digest}`"));
         }
         frames_add_up(lines)?;
-        crashes_only(&String::from_utf8_lossy(follow::whole(&raw)))?;
+        audit(lines, &String::from_utf8_lossy(follow::whole(&raw)))?;
         check(lines, &strays)?;
         tick_pace(&app_lines(lines), &seen)
     });
@@ -699,13 +701,15 @@ pub fn crash_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), Strin
                 && tables(&apps).is_ok_and(|tables| tables.iter().any(|t| t.first > crash_at))
         })
     };
-    scenario(o, art, round, "m2", &enough, &|lines, _| check_m2(lines, &|program| image_pages(art, program)))
+    let check = |lines: &[String], _: &[String]| check_m2(lines, &|program| image_pages(art, program));
+    scenario(o, art, round, "m2", &enough, &check, &|_, log| crashes_only(log))
 }
 
 /// `m2-preempt`: a program that never makes a system call does not stop
 /// the others.
 pub fn preempt_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String> {
-    scenario(o, art, round, "m2-preempt", &|lines| check_preempt(lines).is_ok(), &|lines, _| check_preempt(lines))
+    let enough = |lines: &[String]| check_preempt(lines).is_ok();
+    scenario(o, art, round, "m2-preempt", &enough, &|lines, _| check_preempt(lines), &|_, log| crashes_only(log))
 }
 
 /// `m2-prober`: seventeen programs that each try something a program may
@@ -718,7 +722,7 @@ pub fn prober_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), Stri
             ticks_after(&app_lines(lines), last_end).is_ok_and(|more| more >= 2)
         })
     };
-    scenario(o, art, round, "m2-prober", &enough, &check_prober)
+    scenario(o, art, round, "m2-prober", &enough, &check_prober, &|_, log| crashes_only(log))
 }
 
 /// `m2-screen`: the kernel writes to its own code, without `qemu_exit`, so

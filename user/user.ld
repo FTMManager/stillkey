@@ -17,5 +17,7 @@ SECTIONS {
   . = ALIGN(4K);
   .data   : { QUAD(0) *(.data .data.*) }                                                     :data
   .bss    : { *(.bss .bss.*) *(COMMON) }                                                     :data
-  /DISCARD/ : { *(.eh_frame*) *(.comment) *(.note*) }
+  /* Debug information is not loaded, and with the library's own it is most
+     of a file: the image of all programs would pass its limit of 32 MiB. */
+  /DISCARD/ : { *(.eh_frame*) *(.comment) *(.note*) *(.debug*) }
 }

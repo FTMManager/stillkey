@@ -1,8 +1,17 @@
-//! What the Milestone 3 tests read from a run (docs/11 section 10). So far:
-//! the `AUDIT` lines of the kernel's log.
+//! What the Milestone 3 tests read from a run (docs/11 section 10): the
+//! `AUDIT` lines of the kernel's log, and the runs `test=m3` and
+//! `test=m3-dup`.
+
+use std::fs;
 
 use stillkey_abi::diag::audit_kind_name;
 use stillkey_abi::{actor, reason};
+
+use crate::bootfs;
+use crate::build::Artifacts;
+use crate::m2::{self, AppLine, app_lines, ticks, ticks_after};
+use crate::tests::TestOpts;
+use crate::util::{sha256_hex, workspace_root};
 
 /// One `AUDIT` line (docs/04 section 8).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -144,6 +153,279 @@ pub fn crashes_audited(log: &str) -> Result<(), String> {
     Ok(())
 }
 
+// ---- The runs `test=m3` and `test=m3-dup` ------------------------------------
+
+/// `notes` is the fifth process of these runs (docs/11 section 7).
+const NOTES_PID: u64 = 5;
+const WELCOME: &str = "read /docs/welcome.txt";
+const SECRET: &str = "read /docs/secret.txt";
+const ABSENT: &str = "read /docs/absent.txt";
+const LARGE: &str = "read /docs/large.bin";
+
+/// Which of the two runs: the scenario's name, which is also the policy's,
+/// and whether grants carry `DUPLICATE`.
+#[derive(Clone, Copy)]
+pub struct Variant {
+    pub scenario: &'static str,
+    pub duplicate: bool,
+}
+
+pub const M3: Variant = Variant { scenario: "m3", duplicate: false };
+pub const M3_DUP: Variant = Variant { scenario: "m3-dup", duplicate: true };
+
+/// The files of the image that the run reads or must not show.
+pub struct Files {
+    pub welcome: Vec<u8>,
+    pub secret: Vec<u8>,
+    pub large: Vec<u8>,
+}
+
+impl Files {
+    pub fn of_workspace() -> Result<Files, String> {
+        let docs = workspace_root().join("bootfs").join("docs");
+        let read = |name: &str| fs::read(docs.join(name)).map_err(|e| format!("{}: {e}", docs.join(name).display()));
+        Ok(Files { welcome: read("welcome.txt")?, secret: read("secret.txt")?, large: bootfs::large_bin() })
+    }
+}
+
+/// What `notes` prints under its self-test (docs/11 section 9), line by line.
+fn notes_lines(v: &Variant, files: &Files) -> Vec<String> {
+    let wrongtype = "dir_open=WRONG_TYPE process_spawn=WRONG_TYPE grant_create=WRONG_TYPE";
+    let (delegate, revoked) = if v.duplicate {
+        (
+            "N08 duplicate wide=INVALID_ARGS narrow=OK read=OK send=ACCESS_DENIED",
+            "N12 revoked stat=REVOKED read=REVOKED dup=REVOKED",
+        )
+    } else {
+        ("N08 delegate duplicate=ACCESS_DENIED send=ACCESS_DENIED read=OK", "N12 revoked stat=REVOKED read=REVOKED")
+    };
+    vec![
+        "N01 guess held=2 wrong_type=2 bad_handle=12286 ok=0 other=0".to_string(),
+        "N02 reuse closed=BAD_HANDLE,BAD_HANDLE new=0x2002,0x2003".to_string(),
+        format!("N03 wrongtype {wrongtype} handles=2"),
+        "N04 request status=OK".to_string(),
+        format!("N05 read bytes={} sha256={}", files.welcome.len(), sha256_hex(&files.welcome)),
+        "N06 guess held=3 wrong_type=2 bad_handle=12286 ok=1 other=0".to_string(),
+        format!("N07 wrongtype {wrongtype} handles=3"),
+        delegate.to_string(),
+        "N09 request status=ACCESS_DENIED".to_string(),
+        "N10 request status=ACCESS_DENIED".to_string(),
+        format!("N11 large first=65536 bytes={} sha256={}", files.large.len(), sha256_hex(&files.large)),
+        revoked.to_string(),
+        "N13 request status=OK".to_string(),
+        "N14 again old=REVOKED new=OK".to_string(),
+        "NOTES_DONE checks=14".to_string(),
+    ]
+}
+
+/// The lines the three services print, each with the PID it came from. A
+/// line that looks like one is accepted only from the System-class process
+/// of that name (docs/11 section 7); from any other process it fails the run.
+fn service_lines<'a>(lines: &'a [String], apps: &[AppLine<'a>]) -> Result<Vec<(u64, &'a str)>, String> {
+    let mut found = Vec::new();
+    for app in apps.iter().filter(|app| app.text.starts_with("SK:")) {
+        let service = [("SK:INIT:", "init"), ("SK:PERMD:", "permd"), ("SK:SHELL:", "shell")]
+            .into_iter()
+            .find(|(prefix, _)| app.text.starts_with(prefix))
+            .map(|(_, name)| name);
+        let spawn = format!("SK:KERNEL:SPAWN pid={} name={} class=System ", app.pid, app.name);
+        let system = lines.iter().any(|line| line.starts_with(&spawn));
+        if service != Some(app.name) || !system {
+            return Err(format!("a service line from pid {} ({}): {}", app.pid, app.name, app.text));
+        }
+        found.push((app.pid, app.text));
+    }
+    Ok(found)
+}
+
+/// One audit entry a run must have.
+struct Want {
+    kind: &'static str,
+    object: &'static str,
+    actor: String,
+    reason: Option<&'static str>,
+    /// `None`: no grant. `Some(n)`: the run's `n`th grant; its id is learnt
+    /// where the grant is first named, and must be new there.
+    grant: Option<usize>,
+}
+
+fn want(kind: &'static str, object: &'static str, actor: &str, reason: Option<&'static str>, grant: Option<usize>) -> Want {
+    Want { kind, object, actor: actor.to_string(), reason, grant }
+}
+
+/// Checks `entries` against `wanted`, in order, for the process `pid`.
+/// Returns the grant ids in the order the run made them.
+fn audit_sequence(entries: &[AuditLine], wanted: &[Want], pid: u64, name: &str) -> Result<Vec<u64>, String> {
+    let mut ids: Vec<u64> = Vec::new();
+    for (place, wanted) in wanted.iter().enumerate() {
+        let entry = entries.get(place).ok_or_else(|| {
+            format!("audit entry {} is missing: kind={} object=\"{}\"", place + 1, wanted.kind, wanted.object)
+        })?;
+        let wrong = |what: &str| {
+            Err(format!(
+                "audit entry seq={}: {what}; expected kind={} object=\"{}\" actor={} reason={}",
+                entry.seq,
+                wanted.kind,
+                wanted.object,
+                wanted.actor,
+                wanted.reason.unwrap_or("-")
+            ))
+        };
+        if entry.kind != wanted.kind || entry.object != wanted.object {
+            return wrong(&format!("it is kind={} object=\"{}\"", entry.kind, entry.object));
+        }
+        if entry.pid != pid || entry.name != name {
+            return wrong(&format!("its subject is pid={} name={}", entry.pid, entry.name));
+        }
+        if entry.actor != wanted.actor || entry.reason.as_deref() != wanted.reason {
+            return wrong(&format!("it has actor={} reason={}", entry.actor, entry.reason.as_deref().unwrap_or("-")));
+        }
+        match (wanted.grant, entry.grant) {
+            (None, None) => {}
+            (Some(nth), Some(id)) if nth < ids.len() => {
+                if ids[nth] != id {
+                    return wrong(&format!("it names grant {id}, not grant {}", ids[nth]));
+                }
+            }
+            (Some(_), Some(id)) => {
+                if ids.contains(&id) {
+                    return wrong(&format!("grant id {id} was used before"));
+                }
+                ids.push(id);
+            }
+            (_, got) => return wrong(&format!("it has grant={got:?}")),
+        }
+    }
+    Ok(ids)
+}
+
+/// Everything section 10 asks of a run of `test=m3` or `test=m3-dup`, from
+/// its `SK:` lines and its whole log.
+pub fn check_grant_run(lines: &[String], log: &str, v: &Variant, files: &Files) -> Result<(), String> {
+    let apps = app_lines(lines);
+
+    // What `notes` printed: these lines, and no other.
+    let printed: Vec<&str> = apps.iter().filter(|app| app.name == "notes").map(|app| app.text).collect();
+    let expected = notes_lines(v, files);
+    for (place, want) in expected.iter().enumerate() {
+        match printed.get(place) {
+            Some(got) if got == want => {}
+            Some(got) => return Err(format!("notes printed `{got}`, expected `{want}`")),
+            None => return Err(format!("notes did not print `{want}`")),
+        }
+    }
+    if let Some(extra) = printed.get(expected.len()) {
+        return Err(format!("notes printed a line too many: `{extra}`"));
+    }
+    if apps.iter().any(|app| app.name == "notes" && app.pid != NOTES_PID) {
+        return Err(format!("a line of notes that is not from pid {NOTES_PID}"));
+    }
+
+    // The audit log, entry by entry.
+    let entries = audit_lines(log)?;
+    let policy = format!("policy:{}", v.scenario);
+    let wanted = [
+        want("asked", WELCOME, "permd", None, None),
+        want("granted", WELCOME, &policy, None, Some(0)),
+        want("asked", SECRET, "permd", None, None),
+        want("denied", SECRET, &policy, None, None),
+        want("asked", ABSENT, "permd", None, None),
+        want("denied", ABSENT, "permd", Some("no-file"), None),
+        want("asked", LARGE, "permd", None, None),
+        want("granted", LARGE, &policy, None, Some(1)),
+        want("revoked", WELCOME, &policy, None, Some(0)),
+        want("asked", WELCOME, "permd", None, None),
+        want("granted", WELCOME, &policy, None, Some(2)),
+    ];
+    let ids = audit_sequence(&entries, &wanted, NOTES_PID, "notes")?;
+    // Then, when `notes` has ended, one `released` for each of the three
+    // grants, the revoked one included, in the order its handles closed.
+    let released = &entries[wanted.len()..];
+    let mut left: Vec<(u64, &str)> = vec![(ids[0], WELCOME), (ids[1], LARGE), (ids[2], WELCOME)];
+    for entry in released {
+        let plain = entry.kind == "released"
+            && (entry.pid, entry.name.as_str()) == (NOTES_PID, "notes")
+            && entry.actor == "kernel"
+            && entry.reason.is_none();
+        let found = left.iter().position(|&(id, object)| plain && entry.grant == Some(id) && entry.object == object);
+        match found {
+            Some(at) => _ = left.remove(at),
+            None => return Err(format!("an audit entry that the run should not have: seq={} kind={}", entry.seq, entry.kind)),
+        }
+    }
+    if let Some((id, _)) = left.first() {
+        return Err(format!("no `released` audit entry for grant {id}"));
+    }
+
+    // Where the lines stand to each other in the log.
+    let log_lines: Vec<&str> = log.lines().collect();
+    let place = |what: &str, found: Option<usize>| found.ok_or_else(|| format!("no {what} line"));
+    let first_audit = place("AUDIT", log_lines.iter().position(|line| line.starts_with("AUDIT ")))?;
+    let policy_line = format!("SK:APP:OUT pid=2 name=permd | SK:PERMD:POLICY name={}", v.scenario);
+    let policy_at = place("SK:PERMD:POLICY", log_lines.iter().position(|line| *line == policy_line))?;
+    if policy_at > first_audit {
+        return Err("the first AUDIT line comes before the SK:PERMD:POLICY line".to_string());
+    }
+    let exit = format!("SK:KERNEL:EXIT pid={NOTES_PID} name=notes code=0");
+    let exit_at = place("EXIT line of notes", log_lines.iter().position(|line| *line == exit))?;
+    for (at, line) in log_lines.iter().enumerate() {
+        if let Some(entry) = AuditLine::parse(line) {
+            if (entry.kind == "released") != (at > exit_at) {
+                return Err(format!("on the wrong side of the EXIT line of notes: {line}"));
+            }
+        }
+    }
+
+    // What the services printed: `permd` its policy and its one revocation.
+    let services = service_lines(lines, &apps)?;
+    let permd: Vec<&str> = services.iter().filter(|(_, text)| text.starts_with("SK:PERMD:")).map(|&(_, t)| t).collect();
+    let revoke = format!("SK:PERMD:REVOKE grant={} first=OK second=OK", ids[0]);
+    if permd != [&policy_line["SK:APP:OUT pid=2 name=permd | ".len()..], revoke.as_str()] {
+        return Err(format!("permd printed {permd:?}, expected its policy and `{revoke}`"));
+    }
+
+    // The file nobody was allowed to read is nowhere in the log.
+    for secret in String::from_utf8_lossy(&files.secret).lines().filter(|line| line.len() >= 8) {
+        if log.contains(secret) {
+            return Err("the text of secret.txt is in the log".to_string());
+        }
+    }
+
+    // The ticker ran through all of it, without a gap.
+    if ticks(&apps)?.is_empty() {
+        return Err("the ticker printed nothing".to_string());
+    }
+    Ok(())
+}
+
+fn grant_run(o: &TestOpts, art: &Artifacts, round: u32, v: &'static Variant) -> Result<(), String> {
+    let files = Files::of_workspace()?;
+    // `notes` has ended and been cleaned up, and the ticker has gone on.
+    let reaped = format!("SK:KERNEL:REAPED pid={NOTES_PID} ");
+    let enough = |lines: &[String]| {
+        lines
+            .iter()
+            .position(|line| line.starts_with(&reaped))
+            .is_some_and(|at| ticks_after(&app_lines(lines), at).is_ok_and(|more| more >= 2))
+    };
+    let check = |_: &[String], strays: &[String]| match strays.first() {
+        Some(stray) => Err(format!("a line that is neither the kernel's nor an audit line: {stray}")),
+        None => Ok(()),
+    };
+    let audit = |lines: &[String], log: &str| check_grant_run(lines, log, v, &files);
+    m2::scenario(o, art, round, v.scenario, &enough, &check, &audit)
+}
+
+/// `m3-grant`: the run `test=m3` (docs/11 section 10, test `m3`).
+pub fn grant_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String> {
+    grant_run(o, art, round, &M3)
+}
+
+/// `m3-dup`: the same with grants that can be duplicated.
+pub fn dup_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String> {
+    grant_run(o, art, round, &M3_DUP)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -268,5 +550,218 @@ mod tests {
         assert!(crashes_audited(&log(&[CRASHED])).unwrap_err().contains("without its CRASH line"));
         // Another kind of entry is not this check's business.
         assert_eq!(crashes_audited(&log(&["SK:A", GRANTED])), Ok(()));
+    }
+}
+
+#[cfg(test)]
+mod run_tests {
+    use super::*;
+
+    /// One way a run can be wrong.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Flaw {
+        None,
+        NotesLineWrong,
+        NotesLineExtra,
+        GrantIdReused,
+        DenialWithReason,
+        NoFileWithoutReason,
+        GrantedByPermd,
+        RevokedTwice,
+        RevokedOtherGrant,
+        ReleasedMissing,
+        ReleasedTwice,
+        ReleasedBeforeExit,
+        PolicyLineLate,
+        ServiceLineFromApp,
+        RevokeLineOtherGrant,
+        SecretInLog,
+        TickerGap,
+        CrashedEntry,
+    }
+
+    fn files() -> Files {
+        Files {
+            welcome: b"Welcome to Stillkey.\nMore.\n".to_vec(),
+            secret: b"The heron keeps its own counsel.\n".to_vec(),
+            large: vec![7; 300],
+        }
+    }
+
+    /// A log under construction: audit lines number themselves.
+    struct Log {
+        lines: Vec<String>,
+        seq: u64,
+    }
+
+    impl Log {
+        fn sk(&mut self, line: &str) {
+            self.lines.push(line.to_string());
+        }
+
+        fn notes(&mut self, text: &str) {
+            self.lines.push(format!("SK:APP:OUT pid=5 name=notes | {text}"));
+        }
+
+        fn audit(&mut self, kind: &str, grant: Option<u64>, object: &str, actor: &str, reason: Option<&str>) {
+            self.seq += 1;
+            let grant = grant.map_or("-".to_string(), |id| id.to_string());
+            let reason = reason.map_or(String::new(), |why| format!(" reason={why}"));
+            self.lines.push(format!(
+                "AUDIT seq={} t={} kind={kind} pid=5 name=notes grant={grant} object=\"{object}\" actor={actor}{reason}",
+                self.seq,
+                3000 + 10 * self.seq
+            ));
+        }
+    }
+
+    /// A run of `v` as the serial log holds it, with one flaw or none.
+    fn run(v: &Variant, flaw: Flaw) -> (Vec<String>, String) {
+        let policy = format!("policy:{}", v.scenario);
+        let policy_line = format!("SK:APP:OUT pid=2 name=permd | SK:PERMD:POLICY name={}", v.scenario);
+        let expected = notes_lines(v, &files());
+        let mut log = Log { lines: Vec::new(), seq: 0 };
+        let third = if flaw == Flaw::GrantIdReused { 1 } else { 3 };
+
+        log.sk("SK:KERNEL:SPAWN pid=1 name=init class=System handles=1");
+        log.sk("SK:KERNEL:INIT pid=1");
+        log.sk("SK:KERNEL:SPAWN pid=2 name=permd class=System handles=1");
+        log.sk("SK:KERNEL:SPAWN pid=3 name=shell class=System handles=1");
+        log.sk("SK:KERNEL:SPAWN pid=4 name=ticker class=App handles=1");
+        log.sk("SK:KERNEL:SPAWN pid=5 name=notes class=App handles=1");
+        log.sk("SK:APP:OUT pid=1 name=init | SK:INIT:RUNNING");
+        if flaw != Flaw::PolicyLineLate {
+            log.sk(&policy_line);
+        }
+        log.sk("SK:APP:OUT pid=3 name=shell | SK:SHELL:READY");
+        for line in &expected[..3] {
+            log.notes(line);
+        }
+        log.audit("asked", None, WELCOME, "permd", None);
+        if flaw == Flaw::PolicyLineLate {
+            log.sk(&policy_line);
+        }
+        log.audit("granted", Some(1), WELCOME, if flaw == Flaw::GrantedByPermd { "permd" } else { &policy }, None);
+        for line in &expected[3..7] {
+            log.notes(line);
+        }
+        log.notes(if flaw == Flaw::NotesLineWrong { "N08 delegate duplicate=OK send=OK read=OK" } else { &expected[7] });
+        log.sk("SK:APP:OUT pid=4 name=ticker | tick 1");
+        log.audit("asked", None, SECRET, "permd", None);
+        match flaw {
+            Flaw::DenialWithReason => log.audit("denied", None, SECRET, "permd", Some("no-file")),
+            _ => log.audit("denied", None, SECRET, &policy, None),
+        }
+        log.notes(&expected[8]);
+        log.audit("asked", None, ABSENT, "permd", None);
+        log.audit("denied", None, ABSENT, "permd", (flaw != Flaw::NoFileWithoutReason).then_some("no-file"));
+        log.notes(&expected[9]);
+        log.audit("asked", None, LARGE, "permd", None);
+        log.audit("granted", Some(2), LARGE, &policy, None);
+        log.notes(&expected[10]);
+        match flaw {
+            Flaw::RevokedOtherGrant => log.audit("revoked", Some(2), LARGE, &policy, None),
+            _ => log.audit("revoked", Some(1), WELCOME, &policy, None),
+        }
+        if flaw == Flaw::RevokedTwice {
+            log.audit("revoked", Some(1), WELCOME, &policy, None);
+        }
+        let revoked = if flaw == Flaw::RevokeLineOtherGrant { 2 } else { 1 };
+        let revoker = if flaw == Flaw::ServiceLineFromApp { "pid=4 name=ticker" } else { "pid=2 name=permd" };
+        log.sk(&format!("SK:APP:OUT {revoker} | SK:PERMD:REVOKE grant={revoked} first=OK second=OK"));
+        log.notes(&expected[11]);
+        log.audit("asked", None, WELCOME, "permd", None);
+        log.audit("granted", Some(third), WELCOME, &policy, None);
+        for line in &expected[12..] {
+            log.notes(line);
+        }
+        if flaw == Flaw::NotesLineExtra {
+            log.notes("N15 more");
+        }
+        if flaw == Flaw::SecretInLog {
+            log.sk("SK:KERNEL:NOTE The heron keeps its own counsel.");
+        }
+        if flaw == Flaw::CrashedEntry {
+            log.audit("crashed", None, "-", "kernel", None);
+        }
+        log.sk(if flaw == Flaw::TickerGap { "SK:APP:OUT pid=4 name=ticker | tick 3" } else { "SK:APP:OUT pid=4 name=ticker | tick 2" });
+        if flaw == Flaw::ReleasedBeforeExit {
+            log.audit("released", Some(1), WELCOME, "kernel", None);
+        }
+        log.sk("SK:KERNEL:EXIT pid=5 name=notes code=0");
+        if flaw != Flaw::ReleasedBeforeExit {
+            log.audit("released", Some(1), WELCOME, "kernel", None);
+        }
+        log.audit("released", Some(2), LARGE, "kernel", None);
+        if flaw != Flaw::ReleasedMissing {
+            log.audit("released", Some(third), WELCOME, "kernel", None);
+        }
+        if flaw == Flaw::ReleasedTwice {
+            log.audit("released", Some(2), LARGE, "kernel", None);
+        }
+        log.sk("SK:KERNEL:REAPED pid=5 frames=40");
+        let sk = log.lines.iter().filter(|line| line.starts_with("SK:")).cloned().collect();
+        (sk, log.lines.join("\r\n") + "\r\n")
+    }
+
+    fn verdict(v: &Variant, flaw: Flaw) -> Result<(), String> {
+        let (lines, log) = run(v, flaw);
+        check_grant_run(&lines, &log, v, &files())
+    }
+
+    #[test]
+    fn a_run_as_the_specification_describes_it_passes() {
+        assert_eq!(verdict(&M3, Flaw::None), Ok(()));
+        assert_eq!(verdict(&M3_DUP, Flaw::None), Ok(()));
+    }
+
+    #[test]
+    fn the_two_runs_are_not_taken_for_each_other() {
+        let (lines, log) = run(&M3, Flaw::None);
+        assert!(check_grant_run(&lines, &log, &M3_DUP, &files()).is_err());
+        let (lines, log) = run(&M3_DUP, Flaw::None);
+        assert!(check_grant_run(&lines, &log, &M3, &files()).is_err());
+    }
+
+    #[test]
+    fn each_flaw_fails_the_run_for_its_own_reason() {
+        let flaws = [
+            (Flaw::NotesLineWrong, "notes printed `N08 delegate duplicate=OK"),
+            (Flaw::NotesLineExtra, "a line too many"),
+            (Flaw::GrantIdReused, "grant id 1 was used before"),
+            (Flaw::DenialWithReason, "it has actor=permd reason=no-file"),
+            (Flaw::NoFileWithoutReason, "it has actor=permd reason=-"),
+            (Flaw::GrantedByPermd, "it has actor=permd"),
+            (Flaw::RevokedTwice, "it is kind=revoked"),
+            (Flaw::RevokedOtherGrant, "it is kind=revoked object=\"read /docs/large.bin\""),
+            (Flaw::ReleasedMissing, "no `released` audit entry for grant 3"),
+            (Flaw::ReleasedTwice, "should not have: seq=15 kind=released"),
+            (Flaw::ReleasedBeforeExit, "on the wrong side of the EXIT line"),
+            (Flaw::PolicyLineLate, "before the SK:PERMD:POLICY line"),
+            (Flaw::ServiceLineFromApp, "a service line from pid 4 (ticker)"),
+            (Flaw::RevokeLineOtherGrant, "permd printed"),
+            (Flaw::SecretInLog, "secret.txt is in the log"),
+            (Flaw::TickerGap, "expected `tick 2`"),
+            (Flaw::CrashedEntry, "should not have: seq=12 kind=crashed"),
+        ];
+        for (flaw, why) in flaws {
+            for v in [&M3, &M3_DUP] {
+                let error = verdict(v, flaw).expect_err(why);
+                assert!(error.contains(why), "expected `{why}`, got `{error}`");
+            }
+        }
+    }
+
+    #[test]
+    fn the_duplicate_run_prints_its_own_two_lines() {
+        let plain = notes_lines(&M3, &files());
+        let dup = notes_lines(&M3_DUP, &files());
+        assert_eq!(plain.len(), 15);
+        let differ: Vec<usize> = (0..15).filter(|&at| plain[at] != dup[at]).collect();
+        assert_eq!(differ, [7, 11]);
+        assert_eq!(dup[7], "N08 duplicate wide=INVALID_ARGS narrow=OK read=OK send=ACCESS_DENIED");
+        assert_eq!(dup[11], "N12 revoked stat=REVOKED read=REVOKED dup=REVOKED");
+        assert!(plain[4].starts_with("N05 read bytes=27 sha256="));
+        assert_eq!(plain[4].len(), "N05 read bytes=27 sha256=".len() + 64);
     }
 }

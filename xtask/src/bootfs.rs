@@ -4,6 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use sha2::{Digest, Sha256};
 use sk_bootfs::build::Source;
 use sk_bootfs::{CLASS_APP, CLASS_SYSTEM, FLAG_CRITICAL, FLAG_DISPLAY, KIND_FILE, KIND_PROGRAM};
 
@@ -17,6 +18,33 @@ pub enum From {
     Program(String),
     /// A file, by its path from the workspace root.
     File(PathBuf),
+    /// A file this tool makes itself; `large` is the only one.
+    Generated(String),
+}
+
+/// The size of `docs/large.bin`: more than three reads of 65,536 bytes.
+pub const LARGE_LEN: usize = 204_800;
+
+/// `docs/large.bin` (docs/11 section 5): 32-byte blocks, where block `i`
+/// is the SHA-256 of `stillkey large.bin` followed by `i` as eight
+/// little-endian bytes. No two blocks are alike, so a read at a wrong
+/// offset shows in the digest.
+pub fn large_bin() -> Vec<u8> {
+    let mut data = Vec::with_capacity(LARGE_LEN);
+    for block in 0..(LARGE_LEN / 32) as u64 {
+        let mut hash = Sha256::new();
+        hash.update(b"stillkey large.bin");
+        hash.update(block.to_le_bytes());
+        data.extend_from_slice(&hash.finalize());
+    }
+    data
+}
+
+fn generated(name: &str) -> Result<Vec<u8>, String> {
+    match name {
+        "large" => Ok(large_bin()),
+        other => Err(format!("gen:{other}: the only generated file is gen:large")),
+    }
 }
 
 /// One line of the manifest.
@@ -42,7 +70,11 @@ fn parse_line(line: &str) -> Result<Row, String> {
     let from = match source.split_once(':') {
         Some(("program", binary)) if !binary.is_empty() => From::Program(binary.to_string()),
         Some(("file", file)) if !file.is_empty() => From::File(PathBuf::from(file)),
-        _ => return Err(format!("source `{source}` is neither program:<binary> nor file:<path>")),
+        Some(("gen", name)) => {
+            generated(name)?;
+            From::Generated(name.to_string())
+        }
+        _ => return Err(format!("source `{source}` is none of program:<binary>, file:<path>, gen:<name>")),
     };
     let class = match class {
         "app" => CLASS_APP,
@@ -103,7 +135,7 @@ pub fn programs(rows: &[Row]) -> Vec<&str> {
         .iter()
         .filter_map(|row| match &row.from {
             From::Program(binary) => Some(binary.as_str()),
-            From::File(_) => None,
+            From::File(_) | From::Generated(_) => None,
         })
         .collect();
     names.sort_unstable();
@@ -131,11 +163,12 @@ pub fn packages(rows: &[Row]) -> Vec<&str> {
 pub fn pack(rows: &[Row], bin_dir: &Path) -> Result<Vec<u8>, String> {
     let mut sources = Vec::new();
     for row in rows {
-        let (file, kind) = match &row.from {
-            From::Program(binary) => (bin_dir.join(binary), KIND_PROGRAM),
-            From::File(path) => (workspace_root().join(path), KIND_FILE),
+        let read = |file: PathBuf| fs::read(&file).map_err(|e| format!("{}: {e}", file.display()));
+        let (mut data, kind) = match &row.from {
+            From::Program(binary) => (read(bin_dir.join(binary))?, KIND_PROGRAM),
+            From::File(path) => (read(workspace_root().join(path))?, KIND_FILE),
+            From::Generated(name) => (generated(name)?, KIND_FILE),
         };
-        let mut data = fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
         if row.corrupt_wx {
             if kind != KIND_PROGRAM {
                 return Err(format!("{}: corrupt:wx is for programs", row.path));
@@ -211,11 +244,42 @@ mod tests {
             "bin/a | program:a | a | A | user | 0 | -",
             "bin/a | program:a | a | A | app | lots | -",
             "bin/a | program:a | a | A | app | 0 | fast",
+            "docs/a | gen:small | a | A | app | 0 | -",
         ];
         for line in bad {
             let error = parse_manifest(&format!("# first\n{line}\n")).unwrap_err();
             assert!(error.contains("line 2"), "{error}");
         }
         assert!(parse_manifest("# nothing\n").is_err());
+    }
+
+    #[test]
+    fn the_generated_file_is_the_one_the_specification_defines() {
+        let rows = parse_manifest("docs/large.bin | gen:large | large | Large file | app | 0 | -\n").unwrap();
+        assert_eq!(rows[0].from, From::Generated("large".to_string()));
+        assert!(programs(&rows).is_empty());
+
+        let data = large_bin();
+        assert_eq!(data.len(), 204_800);
+        // Computed apart from this code, from the definition in docs/11 section 5.
+        assert_eq!(
+            crate::util::sha256_hex(&data),
+            "8b92c2a14bd0ea35e3264d403e104b67dcae971fe71d82a201568686bf5bb17b"
+        );
+        // Block 0 and block 1, each from its own number.
+        let block = |i: u64| {
+            let mut input = b"stillkey large.bin".to_vec();
+            input.extend_from_slice(&i.to_le_bytes());
+            Sha256::digest(&input).to_vec()
+        };
+        assert_eq!(data[..32], block(0)[..]);
+        assert_eq!(data[32..64], block(1)[..]);
+        assert_eq!(data[204_768..], block(6399)[..]);
+
+        let image = pack(&rows, Path::new("/nonexistent")).unwrap();
+        let parsed = sk_bootfs::parse(&image).unwrap();
+        let entry = parsed.entries().next().unwrap();
+        assert_eq!((entry.path, entry.kind, entry.length), ("docs/large.bin", KIND_FILE, 204_800));
+        assert_eq!(parsed.data(&entry), &data[..]);
     }
 }

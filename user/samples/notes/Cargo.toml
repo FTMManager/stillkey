@@ -1,0 +1,18 @@
+[package]
+name = "notes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+build = "build.rs"
+
+[[bin]]
+name = "notes"
+path = "src/main.rs"
+test = false
+doctest = false
+bench = false
+
+[dependencies]
+libstill = { workspace = true }
+sha2 = { workspace = true }

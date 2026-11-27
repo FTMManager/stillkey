@@ -1,18 +1,21 @@
 //! `init` (docs/11 section 9): the first program, and the only one the
 //! kernel starts. It reads the kernel's one message, starts the programs of
-//! the row that the boot command line selects, and sends each its launch
-//! message. The system cannot be without it: its end stops the kernel.
+//! the row that the boot command line selects, sends each its launch
+//! message, and then passes on what the programs tell it. The system cannot
+//! be without it: its end stops the kernel.
 
 #![no_std]
 #![no_main]
 
-use libstill::abi::msg::{MAX_MESSAGE, Msg, SCENARIO_NONE};
-use libstill::abi::rights::{EXECUTE, INSPECT, READ, TRANSFER};
-use libstill::abi::signals::PEER_CLOSED;
-use libstill::abi::{DEADLINE_NEVER, FIRST_HANDLE, HandleItem, Status};
+use libstill::abi::msg::{
+    EVENT_REVOKE_WELCOME, LAUNCH_SELF_TEST, MAX_MESSAGE, Msg, SCENARIO_M3, SCENARIO_M3_DUP, SCENARIO_NONE,
+};
+use libstill::abi::rights::{EXECUTE, GRANT, INSPECT, LOOKUP, READ, TRANSFER, WRITE};
+use libstill::abi::signals::{PEER_CLOSED, READABLE};
+use libstill::abi::{DEADLINE_NEVER, FIRST_HANDLE, HandleItem, Status, WaitItem};
 use libstill::{
-    channel_create, channel_read, channel_write, dir_open, file_stat, handle_close, handle_duplicate, out,
-    process_spawn, wait,
+    Dir, channel_create, channel_read, file_stat, handle_close, handle_duplicate, out, process_spawn, recv, send, wait,
+    wait_many,
 };
 
 libstill::entry!(main);
@@ -22,64 +25,101 @@ libstill::entry!(main);
 const BOOTSTRAP: u32 = FIRST_HANDLE;
 /// The longest boot command line the loader hands over.
 const CMDLINE_MAX: usize = 1024;
+/// The programs `init` listens to. One `wait_many` takes 16 items, and one
+/// is kept for `permd`'s process.
+const CHILDREN_MAX: usize = 15;
+/// The rights a channel end is handed on with.
+const BOTH_WAYS: u32 = READ | WRITE;
 
-/// What a program gets with its launch message.
+/// What a program is to `init`, which decides what its launch message brings.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Gets {
-    Nothing,
+enum Role {
+    /// Its end of a request channel, when `permd` runs.
+    App,
     /// A `Diag` handle that reads the system's diagnostics.
-    Diag,
+    Inspector,
+    /// The root, a `Diag` to write audit notes with, and its ends of the
+    /// prompt channel and the grant-admin channel.
+    Permd,
+    /// The console, a `Diag` to read, and the other ends of those channels.
+    Shell,
 }
 
-/// A row of the table: the `test=` word that selects it and the programs it
-/// starts, in this order.
+#[derive(Clone, Copy)]
+struct Program {
+    path: &'static str,
+    role: Role,
+    /// The flags of its launch message.
+    flags: u32,
+}
+
+const fn app(path: &'static str) -> Program {
+    Program { path, role: Role::App, flags: 0 }
+}
+
+/// An app that runs its self-test.
+const fn tested(path: &'static str) -> Program {
+    Program { path, role: Role::App, flags: LAUNCH_SELF_TEST }
+}
+
+const INSPECTOR: Program = Program { path: "bin/inspector", role: Role::Inspector, flags: 0 };
+const PERMD: Program = Program { path: "bin/permd", role: Role::Permd, flags: 0 };
+const SHELL: Program = Program { path: "bin/shell", role: Role::Shell, flags: 0 };
+
+/// A row of the table: the `test=` word that selects it, the scenario its
+/// launch messages name, and the programs it starts, in this order.
 struct Row {
     name: &'static str,
-    programs: &'static [(&'static str, Gets)],
+    scenario: u32,
+    programs: &'static [Program],
 }
 
-const fn plain(path: &'static str) -> (&'static str, Gets) {
-    (path, Gets::Nothing)
-}
-
-/// Runs without a `test=` word that names a row.
-const DEFAULT: Row = Row { name: "default", programs: &[plain("bin/ticker")] };
+/// Runs without a `test=` word that names a row: `permd` has no policy, and
+/// a person decides at the shell.
+const DEFAULT: Row =
+    Row { name: "default", scenario: SCENARIO_NONE, programs: &[PERMD, SHELL, app("bin/ticker"), app("bin/notes")] };
 
 /// `init` starts nothing, says so and ends (docs/11 section 10).
 const EXIT: &str = "m3-initexit";
 
-/// The scenarios of Milestone 2 (docs/10 section 9), which `init` starts
-/// now (D-K-20).
+/// The grant runs: a test policy decides, and `notes` checks itself.
+const GRANT_RUN: &[Program] = &[PERMD, SHELL, app("bin/ticker"), tested("bin/notes")];
+
 const ROWS: &[Row] = &[
-    Row { name: "m2", programs: &[plain("bin/ticker"), plain("bin/faulter"), ("bin/inspector", Gets::Diag)] },
-    Row { name: "m2-hello", programs: &[plain("bin/hello")] },
-    Row { name: "m2-preempt", programs: &[plain("bin/ticker"), plain("bin/spinner"), ("bin/inspector", Gets::Diag)] },
+    Row { name: "m3", scenario: SCENARIO_M3, programs: GRANT_RUN },
+    Row { name: "m3-dup", scenario: SCENARIO_M3_DUP, programs: GRANT_RUN },
+    Row { name: EXIT, scenario: SCENARIO_NONE, programs: &[] },
+    // The scenarios of Milestone 2 (docs/10 section 9), which `init` starts
+    // now (D-K-20).
+    Row { name: "m2", scenario: SCENARIO_NONE, programs: &[app("bin/ticker"), app("bin/faulter"), INSPECTOR] },
+    Row { name: "m2-hello", scenario: SCENARIO_NONE, programs: &[app("bin/hello")] },
+    Row { name: "m2-preempt", scenario: SCENARIO_NONE, programs: &[app("bin/ticker"), app("bin/spinner"), INSPECTOR] },
     Row {
         name: "m2-prober",
+        scenario: SCENARIO_NONE,
         programs: &[
-            plain("bin/ticker"),
-            plain("bin/prober-kread"),
-            plain("bin/prober-hlt"),
-            plain("bin/prober-in"),
-            plain("bin/prober-out"),
-            plain("bin/prober-cli"),
-            plain("bin/prober-sse"),
-            plain("bin/prober-x87"),
-            plain("bin/prober-twin-a"),
-            plain("bin/prober-twin-b"),
-            plain("bin/prober-memcap"),
-            plain("bin/prober-badptr"),
-            plain("bin/prober-handles"),
-            plain("bin/prober-forge"),
-            plain("bin/prober-edge"),
-            plain("bin/prober-wtext"),
-            plain("bin/prober-xstack"),
-            plain("bin/prober-xheap"),
+            app("bin/ticker"),
+            app("bin/prober-kread"),
+            app("bin/prober-hlt"),
+            app("bin/prober-in"),
+            app("bin/prober-out"),
+            app("bin/prober-cli"),
+            app("bin/prober-sse"),
+            app("bin/prober-x87"),
+            app("bin/prober-twin-a"),
+            app("bin/prober-twin-b"),
+            app("bin/prober-memcap"),
+            app("bin/prober-badptr"),
+            app("bin/prober-handles"),
+            app("bin/prober-forge"),
+            app("bin/prober-edge"),
+            app("bin/prober-wtext"),
+            app("bin/prober-xstack"),
+            app("bin/prober-xheap"),
             // An image the kernel must refuse to start.
-            plain("bin/bad-elf"),
+            app("bin/bad-elf"),
         ],
     },
-    Row { name: EXIT, programs: &[] },
 ];
 
 /// The first `test=` word that names a row selects it. Other `test=` words
@@ -92,55 +132,215 @@ fn row_of(cmdline: &[u8]) -> &'static Row {
         .unwrap_or(&DEFAULT)
 }
 
-/// What the kernel's message brought (docs/11 section 7).
-struct Given {
-    root: u32,
-    diag: u32,
-    console: u32,
+/// A program `init` started and listens to.
+#[derive(Clone, Copy)]
+struct Child {
+    pid: u64,
+    /// `init`'s end of the program's bootstrap channel; 0 once it is closed.
+    channel: u32,
 }
 
 /// Where a start went wrong, and how.
 type Failed = (&'static str, Status);
 
-/// Starts the program in `file` and sends it its launch message. The
-/// `Process` handle and this side of the bootstrap channel stay with `init`
-/// for as long as it runs.
-fn start_file(given: &Given, file: u32, gets: Gets) -> Result<(), Failed> {
-    let registry_id = file_stat(file).map_err(|status| ("stat", status))?.entry;
-    let (mine, theirs) = channel_create().map_err(|status| ("channel", status))?;
-    if let Err(status) = process_spawn(file, theirs) {
-        handle_close(mine);
-        handle_close(theirs);
-        return Err(("spawn", status));
+struct Init {
+    /// What the kernel's message brought (docs/11 section 7). The console
+    /// is 0 once the shell has it.
+    root: Dir,
+    diag: u32,
+    console: u32,
+    scenario: u32,
+    /// The shell's ends of the prompt channel and the grant-admin channel,
+    /// from when `permd` got its own until the shell starts.
+    for_shell: Option<(u32, u32)>,
+    /// Where `permd` is among the children, once it was started.
+    permd: Option<usize>,
+    children: [Child; CHILDREN_MAX],
+    count: usize,
+}
+
+impl Init {
+    /// `init`'s end of `permd`'s bootstrap channel, while `permd` runs.
+    fn permd_channel(&self) -> Option<u32> {
+        self.permd.map(|index| self.children[index].channel).filter(|&channel| channel != 0)
     }
 
-    let mut items = [HandleItem::default(); 1];
-    let mut count = 0;
-    if gets == Gets::Diag {
-        let diag = handle_duplicate(given.diag, INSPECT | TRANSFER).map_err(|status| ("duplicate", status))?;
-        items[0] = HandleItem { handle: diag, rights: INSPECT };
-        count = 1;
+    /// A second handle to the diagnostics, to hand on with `rights`.
+    fn diag_with(&self, rights: u32) -> Result<u32, Failed> {
+        handle_duplicate(self.diag, rights | TRANSFER).map_err(|status| ("duplicate", status))
     }
-    let mut bytes = [0u8; MAX_MESSAGE];
-    let launch = Msg::Launch { scenario: SCENARIO_NONE, flags: 0, registry_id };
-    let len = launch.encode(&mut bytes).unwrap_or(0);
-    match channel_write(mine, &bytes[..len], &items[..count]) {
-        Status::Ok => Ok(()),
-        // The program has ended already, and the kernel's log says how.
-        // What it was to get stays here.
-        Status::PeerClosed => {
-            items[..count].iter().for_each(|item| _ = handle_close(item.handle));
-            Ok(())
+
+    /// Makes what goes with the launch message of a program in `role`, in
+    /// the order of docs/11 section 8.11. Gives how many handles that is.
+    fn gifts(&mut self, role: Role, pid: u64, registry_id: u32, items: &mut [HandleItem; 4]) -> Result<usize, Failed> {
+        let channel = || channel_create().map_err(|status| ("channel", status));
+        match role {
+            Role::Inspector => {
+                items[0] = HandleItem { handle: self.diag_with(INSPECT)?, rights: INSPECT };
+                Ok(1)
+            }
+            Role::Permd => {
+                let for_permd = LOOKUP | READ | GRANT;
+                let root = self.root.duplicate(for_permd | TRANSFER).map_err(|status| ("duplicate", status))?;
+                let diag = self.diag_with(WRITE)?;
+                let (ask, decide) = channel()?;
+                let (admin, shell_admin) = channel()?;
+                self.for_shell = Some((decide, shell_admin));
+                *items = [
+                    HandleItem { handle: root.release(), rights: for_permd },
+                    HandleItem { handle: diag, rights: WRITE },
+                    HandleItem { handle: ask, rights: BOTH_WAYS },
+                    HandleItem { handle: admin, rights: BOTH_WAYS },
+                ];
+                Ok(4)
+            }
+            Role::Shell => {
+                // The shell decides for `permd`: it comes after it in a row.
+                let (decide, admin) = self.for_shell.take().ok_or(("order", Status::InvalidArgs))?;
+                *items = [
+                    HandleItem { handle: self.console, rights: READ },
+                    HandleItem { handle: self.diag_with(INSPECT)?, rights: INSPECT },
+                    HandleItem { handle: decide, rights: BOTH_WAYS },
+                    HandleItem { handle: admin, rights: BOTH_WAYS },
+                ];
+                Ok(4)
+            }
+            Role::App => {
+                let Some(permd) = self.permd_channel() else {
+                    return Ok(0);
+                };
+                // `permd` has the serving end before the app can ask, so the
+                // end holds no message when it is sent (D-K-23).
+                let (request, serving) = channel()?;
+                let serving = HandleItem { handle: serving, rights: BOTH_WAYS };
+                if send(permd, &Msg::NewClient { pid, registry_id }, &[serving]) != Status::Ok {
+                    // Nobody serves: the app finds its request end closed.
+                    handle_close(serving.handle);
+                }
+                items[0] = HandleItem { handle: request, rights: BOTH_WAYS };
+                Ok(1)
+            }
         }
-        status => Err(("launch", status)),
+    }
+
+    /// Starts the program and sends it its launch message. The `Process`
+    /// handle and this side of the bootstrap channel stay with `init` for as
+    /// long as it runs.
+    fn start(&mut self, program: &Program) -> Result<(), Failed> {
+        let file = self.root.file(program.path.as_bytes(), READ | EXECUTE).map_err(|status| ("open", status))?;
+        let registry_id = file_stat(file.value()).map_err(|status| ("stat", status))?.entry;
+        let (mine, theirs) = channel_create().map_err(|status| ("channel", status))?;
+        let pid = match process_spawn(file.value(), theirs) {
+            Ok((_process, pid)) => u64::from(pid),
+            Err(status) => {
+                handle_close(mine);
+                handle_close(theirs);
+                return Err(("spawn", status));
+            }
+        };
+        if self.count < CHILDREN_MAX {
+            if program.role == Role::Permd {
+                self.permd = Some(self.count);
+            }
+            self.children[self.count] = Child { pid, channel: mine };
+            self.count += 1;
+        }
+
+        let mut items = [HandleItem::default(); 4];
+        let count = self.gifts(program.role, pid, registry_id, &mut items)?;
+        let launch = Msg::Launch { scenario: self.scenario, flags: program.flags, registry_id };
+        match send(mine, &launch, &items[..count]) {
+            Status::Ok => {
+                if program.role == Role::Shell {
+                    self.console = 0;
+                }
+                Ok(())
+            }
+            status => {
+                // Nothing was sent. What the program was to get is closed,
+                // but for the console, of which there is one.
+                for item in items[..count].iter().filter(|item| item.handle != self.console) {
+                    handle_close(item.handle);
+                }
+                // A program that has ended already: the kernel's log says how.
+                if status == Status::PeerClosed { Ok(()) } else { Err(("launch", status)) }
+            }
+        }
+    }
+
+    /// Stops listening to a program.
+    fn forget(&mut self, index: usize) {
+        handle_close(self.children[index].channel);
+        self.children[index].channel = 0;
+    }
+
+    /// A test event from a program. It counts only under a test.
+    fn event(&mut self, from: Child, code: u32) {
+        if self.scenario == SCENARIO_NONE {
+            return;
+        }
+        if code == EVENT_REVOKE_WELCOME {
+            if let Some(permd) = self.permd_channel() {
+                // The PID is the one `init` started on this channel; the
+                // message could not name another.
+                let _ = send(permd, &Msg::TestCue { pid: from.pid, code }, &[]);
+            }
+        }
+    }
+
+    /// Something happened on a program's bootstrap channel.
+    fn hear(&mut self, index: usize, observed: u32) {
+        let child = self.children[index];
+        if observed & READABLE == 0 {
+            // The program has ended, and nothing more comes from it.
+            return self.forget(index);
+        }
+        let mut bytes = [0u8; MAX_MESSAGE];
+        match recv(child.channel, &mut bytes, &mut []) {
+            Ok((Some(Msg::TestEvent { code }), _)) => self.event(child, code),
+            // No message that `init` takes: it is dropped.
+            Ok(_) => {}
+            // A message that is too long or brings handles. Closing the end
+            // closes what its queue holds.
+            Err(_) => self.forget(index),
+        }
+    }
+
+    /// Listens to the programs for as long as the system runs.
+    fn serve(&mut self) -> ! {
+        loop {
+            let mut items = [WaitItem::default(); CHILDREN_MAX];
+            let mut who = [0usize; CHILDREN_MAX];
+            let mut count = 0;
+            for (index, child) in self.children[..self.count].iter().enumerate() {
+                if child.channel != 0 {
+                    items[count] = WaitItem { handle: child.channel, signals: READABLE | PEER_CLOSED, observed: 0 };
+                    who[count] = index;
+                    count += 1;
+                }
+            }
+            if count == 0 {
+                rest();
+            }
+            if let Err(status) = wait_many(&mut items[..count], DEADLINE_NEVER) {
+                out!("SK:INIT:FAILED step=wait status={}", status.name());
+                rest();
+            }
+            for (item, &index) in items[..count].iter().zip(&who) {
+                if item.observed != 0 {
+                    self.hear(index, item.observed);
+                }
+            }
+        }
     }
 }
 
-fn start(given: &Given, path: &str, gets: Gets) -> Result<(), Failed> {
-    let file = dir_open(given.root, path.as_bytes(), READ | EXECUTE).map_err(|status| ("open", status))?;
-    let started = start_file(given, file, gets);
-    handle_close(file);
-    started
+/// Nothing is left to do. The far end of the bootstrap channel is the
+/// kernel's and never closes, so this waits for good.
+fn rest() -> ! {
+    loop {
+        let _ = wait(BOOTSTRAP, PEER_CLOSED, DEADLINE_NEVER);
+    }
 }
 
 fn main() -> i32 {
@@ -154,7 +354,6 @@ fn main() -> i32 {
             return 1;
         }
     };
-    let given = Given { root: handles[0], diag: handles[1], console: handles[2] };
 
     let row = row_of(&cmdline[..len]);
     out!("SK:INIT:SCENARIO name={} programs={}", row.name, row.programs.len());
@@ -163,22 +362,36 @@ fn main() -> i32 {
         return 0;
     }
 
-    for &(path, gets) in row.programs {
-        match start(&given, path, gets) {
+    let mut init = Init {
+        root: Dir::of(handles[0]),
+        diag: handles[1],
+        console: handles[2],
+        scenario: row.scenario,
+        for_shell: None,
+        permd: None,
+        children: [Child { pid: 0, channel: 0 }; CHILDREN_MAX],
+        count: 0,
+    };
+    for program in row.programs {
+        match init.start(program) {
             // An image the kernel refuses: its `SPAWN_REFUSED` line says why.
             Ok(()) | Err(("spawn", Status::InvalidArgs)) => {}
-            Err((step, status)) => out!("SK:INIT:FAILED path={} step={} status={}", path, step, status.name()),
+            Err((step, status)) => {
+                out!("SK:INIT:FAILED path={} step={} status={}", program.path, step, status.name())
+            }
         }
-    }
-    // Nothing started later needs what the kernel handed over.
-    for handle in [given.root, given.diag, given.console] {
-        handle_close(handle);
     }
     out!("SK:INIT:RUNNING");
 
-    // The far end of the bootstrap channel is the kernel's and never
-    // closes, so this waits for good.
-    loop {
-        let _ = wait(BOOTSTRAP, PEER_CLOSED, DEADLINE_NEVER);
+    if init.permd.is_none() {
+        // Nothing started later needs what the kernel handed over.
+        let Init { root, diag, console, .. } = init;
+        drop(root);
+        handle_close(diag);
+        handle_close(console);
+        rest();
     }
+    // With `permd` in the row, `init` keeps the root and the diagnostics: a
+    // `permd` that is started again needs them.
+    init.serve()
 }
