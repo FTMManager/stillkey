@@ -25,7 +25,7 @@ One command passes: `cargo xtask test m3`. It boots the Milestone 3 image and sh
 
 | ID | Decision | Alternative | Cost if changed later |
 |---|---|---|---|
-| D-K-20 | **The Milestone 2 scenarios move to `init`.** The kernel's start table is removed, as [03 §7.1](03-kernel-and-interfaces.md#71-launch-topology) says. Under `test=m2`, `m2-hello`, `m2-preempt` and `m2-prober` `init` starts the same programs in the same order and starts neither `permd` nor `shell`. What changes in those tests: every PID is one higher (`init` is PID 1), `SPAWN` lines say `handles=1`, the `inspector` gets its `Diag` handle in its launch message, and the probe `handles` finds `WRONG_TYPE` on its bootstrap handle and `BAD_HANDLE` on every other value. The isolation tests then run on the kernel that ships | Keep a frozen Milestone 2 mode in the kernel behind a boot option | The expectations of four tests |
+| D-K-20 | **The Milestone 2 scenarios move to `init`.** The kernel's start table is removed, as [03 §7.1](03-kernel-and-interfaces.md#71-launch-topology) says. Under `test=m2`, `m2-hello`, `m2-preempt` and `m2-prober` `init` starts the same programs in the same order and starts neither `permd` nor `shell`. What changes in those tests: every PID is one higher (`init` is PID 1); `SPAWN` lines say `handles=1`; `init`'s lines `SK:INIT:SCENARIO` and `SK:INIT:RUNNING` stand where the kernel's `SCENARIO` and `M2_RUNNING` stood; the `BOOTFS` line is matched without its entry count; `hello` and `inspector` report `abi=3`; the `inspector` gets its `Diag` handle in its launch message; and the probe `handles`, which makes two calls on every value, meets its own bootstrap handle: `diag_read` on it is `WRONG_TYPE`, `handle_close` then closes it, and every other call is `BAD_HANDLE`, so its line becomes `handles calls=24576 bad_handle=24574 wrong_type=1 ok=1`. The isolation tests then run on the kernel that ships | Keep a frozen Milestone 2 mode in the kernel behind a boot option | The expectations of four tests |
 | D-K-21 | **Kernel objects live in typed slabs** (`sk_kcore::objects`), named by index and generation, with explicit counts of the handles and queued messages that refer to each. A slab grows with `try_reserve`; when that fails the system call returns `NO_MEMORY`. No `Arc`, `Rc` or `Box::new` on a system-call path | `Arc` with the unstable fallible constructors | The object store |
 | D-K-22 | **What kernel memory costs a process**, counted in bytes against its memory limit: 4096 for each page of its handle table (256 slots); 512 for a channel, to its creator; 64 + the length + 24 per handle for a message, to the sender, from `channel_write` until the message is read or discarded; 256 for a grant, to its creator. `ProcessRecord` shows the sum as `kernel_kib` | Other figures | Constants in `stillkey-abi` |
 | D-K-23 | **Two kinds of handle cannot be sent in a message:** an end of the channel being written to, and a channel end that has messages waiting. Both are refused with `INVALID_ARGS`. A channel end can then never lie in a queue that only it leads to, so closing handles always frees everything (section 8.3) | Find and free unreachable channel ends when a process ends | The check in `ipc`, and a collector |
@@ -34,13 +34,15 @@ One command passes: `cargo xtask test m3`. It boots the Milestone 3 image and sh
 | D-K-26 | **A blocked call starts again.** A thread that blocks records at most 16 objects with the signals it waits for, and a deadline. When one of those signals changes, or the deadline passes, the thread becomes Ready and the system call runs again from its first check ([03 §5.3](03-kernel-and-interfaces.md#53-scheduling)). A program never sees a wake-up that had no cause | Wait queues per object | `sched` and the two wait calls |
 | D-K-27 | **Test events.** A program may send *test-event* {code} on its bootstrap channel. Under a `test=` option `init` acts on it: it ends `permd` (`m3-brokerkill`), starts the next program (`m3-prober`), or passes it to `permd` as a cue for the test policy. With no `test=` option `init` ignores it, and no program is started with the self-test flag | Scripts driven by time | The scenarios' scripts |
 | D-K-28 | **The kernel keeps a record of the last 256 grants.** A new grant replaces the oldest record that is not Active. With 256 Active grants `grant_create` returns `NO_MEMORY`. Grant ids count from 1 and are never reused | Keep every record | A constant |
+| D-K-29 | **A grant that never had a grantee leaves no trace.** When its last handle closes, its record is dropped and nothing is written to the audit log: nobody was given anything. [04 §4](04-security-and-permissions.md#4-grants) said every grant ends with `released` | Write `released` for it too | One branch in `grants` |
 | D-S-6 | **How refusals are limited** ([04 §8](04-security-and-permissions.md#8-audit-log) left two readings open). In each second, counted per process from its first refusal, the first 8 `denied` notes each make an entry and a line. A further note in that second is added to the newest `denied` entry of that process with the same reason, or else to its newest `denied` entry: the count rises, the time of the last is set, nothing is printed. A person's refusals, which come seconds apart, therefore each keep their own entry and path | One entry per process and reason, whatever the path | The `audit` module |
 | D-S-7 | **`permd` takes at most 8 requests per second from one app for a decision.** More are refused at once with `ACCESS_DENIED` and `reason=busy`. Without this a test policy, which answers at once, would let an app write `asked` entries as fast as it can ask and push other entries out of the main ring; [04 §8](04-security-and-permissions.md#8-audit-log) assumed that decisions are slow | Make test policies slow | One counter in `sk-broker` |
 | D-S-8 | **A new reason, `control-closed`.** When a process that is still running closes a `GrantControl` handle, the grant is revoked with `actor=kernel reason=control-closed`. `broker-exit` is used only when the process is ending | One reason for both | A constant |
+| D-S-9 | **`init` restarts `permd` at most 5 times in one boot.** At the sixth end of `permd`, `init` exits; `init` is critical, so the kernel stops with `system service lost: init`. [03 §7.1](03-kernel-and-interfaces.md#71-launch-topology) and [04](04-security-and-permissions.md) said only that `init` restarts the broker | Go on without a broker: no new grants, the existing ones revoked | One constant in `init` |
 | D-W-9 | **`m3-shell`: the operator shell is tested by the tool as well as by a person.** For this one test the VM's serial port is a socket that the harness writes to, with QEMU's own log of the port as `serial.log`. It types `grant`, `revoke`, `deny`, `grants`, `audit` and `ps` and checks the answers and the `AUDIT` lines. This also shows that IRQ 4 arrives, which [06](06-milestones.md) says no automated test can see. D-K-10 stands for every other test | Leave the shell to the person | One variant in `xtask/src/qemu.rs` |
 | D-W-10 | **Added tests:** `m3-unit` (host tests of every crate), `m3-initexit` (when `init` ends, the kernel stops with "system service lost") and `m3-shell`. `abi_version()` returns 3 | Only the four scenarios of 06 | – |
 
-These go beyond [06](06-milestones.md) and are named there now: the three added tests; the kernel lines `SK:KERNEL:INIT` and `SK:KERNEL:KILLED`; the lines `init`, `permd`, `shell` and `notes` print (section 7); the third phase of `chan-flood` (section 9).
+These go beyond [06](06-milestones.md) and are named there now: the three added tests; the kernel lines `SK:KERNEL:CONSOLE`, `SK:KERNEL:INIT` and `SK:KERNEL:KILLED`; the lines `init`, `permd`, `shell` and `notes` print (section 7); the third phase of `chan-flood` (section 9).
 
 ## 3. Files this milestone creates or changes
 
@@ -94,7 +96,7 @@ The kernel heap window must hold at least 64 MiB, so that three apps can each qu
 
 ## 5. Build and the boot filesystem
 
-The format of `BOOTFS.IMG` does not change (version 1, [10 §5.1](10-milestone-2-spec.md#51-format-of-bootfsimg-version-1)); a path is at most 64 bytes there. New rows of `bootfs/MANIFEST`:
+The format of `BOOTFS.IMG` does not change (version 1, [10 §5.1](10-milestone-2-spec.md#51-format-of-bootfsimg-version-1)); a path is at most 63 bytes there and a name at most 15. New rows of `bootfs/MANIFEST`:
 
 | Path | Source | Name | Class | Limit | Flags |
 |---|---|---|---|---|---|
@@ -102,12 +104,14 @@ The format of `BOOTFS.IMG` does not change (version 1, [10 §5.1](10-milestone-2
 | `bin/permd` | `program:permd` | `permd` | system | 0 | – |
 | `bin/shell` | `program:shell` | `shell` | system | 0 | – |
 | `bin/notes` | `program:notes` | `notes` | app | 0 | – |
-| `bin/prober-copyout`, `bin/prober-chan-flood`, `bin/prober-ask-flood` | `program:prober-…` | `prober-…` | app | 0 | – |
-| `docs/welcome.txt` | `file:bootfs/docs/welcome.txt` | – | – | – | – |
-| `docs/secret.txt` | `file:bootfs/docs/secret.txt` | – | – | – | – |
-| `docs/large.bin` | `gen:large` | – | – | – | – |
+| `bin/prober-copyout` | `program:prober-copyout` | `prober-copyout` | app | 0 | – |
+| `bin/prober-chan-flood` | `program:prober-chan-flood` | `prober-chflood` | app | 0 | – |
+| `bin/prober-ask-flood` | `program:prober-ask-flood` | `prober-askflood` | app | 0 | – |
+| `docs/welcome.txt` | `file:bootfs/docs/welcome.txt` | `welcome` | app | 0 | – |
+| `docs/secret.txt` | `file:bootfs/docs/secret.txt` | `secret` | app | 0 | – |
+| `docs/large.bin` | `gen:large` | `large` | app | 0 | – |
 
-That makes 34 entries of the 64 the format allows. `welcome.txt` begins with the line `Welcome to Stillkey.`; `secret.txt` holds one line of text that no test may see in the log. `gen:large` is a new source that `xtask` makes itself, so that no 200 KiB file sits in the repository: 204,800 bytes, where the 32 bytes of block *i* (from 0) are the SHA-256 of the 18 bytes `stillkey large.bin` followed by *i* as eight little-endian bytes. A host test pins the digest of the whole file.
+That makes 34 entries of the 64 the format allows. The two flood probes have names shorter than their binaries, because a name holds 15 bytes; a file's row has a name and a class like any other, which nothing reads. Step D adds a row `bin/chan-test` for its own check and step E removes it. The count in `SK:KERNEL:BOOTFS entries=<n>` changes with almost every step, so the Milestone 2 expectations match that line without its count, and `m3-unit` pins 34. `welcome.txt` begins with the line `Welcome to Stillkey.`; `secret.txt` holds one line of text that no test may see in the log. `gen:large` is a new source that `xtask` makes itself, so that no 200 KiB file sits in the repository: 204,800 bytes, where the 32 bytes of block *i* (from 0) are the SHA-256 of the 18 bytes `stillkey large.bin` followed by *i* as eight little-endian bytes. A host test pins the digest of the whole file.
 
 The path a person sees is `/` followed by the path in the image: `/docs/welcome.txt`.
 
@@ -115,9 +119,9 @@ The loader does not change.
 
 ## 6. VM launch and how a run ends
 
-Scenario tests run as in Milestone 2 (D-W-7): the harness follows `serial.log`, ends QEMU through the monitor when every required line has appeared, and fails on a forbidden line, on status other than 0, or at the time limit (60 s under KVM, 240 s under TCG). `m3-initexit` ends by itself with status 37.
+Scenario tests run as in Milestone 2 (D-W-7): the harness follows `serial.log`, ends QEMU through the monitor when every required line has appeared, and fails on a forbidden line, on status other than 0, or at the time limit: 60 s under KVM as in Milestone 2, and 240 s under TCG, which is new (`xtask` uses it when `--timeout` is not given). `m3-initexit` ends by itself with status 37.
 
-For `m3-shell` only, the serial port is `-chardev socket,id=ser0,path=<run directory>/serial.sock,server=on,wait=off,logfile=<run directory>/serial.log,logappend=off -serial chardev:ser0` (D-W-9, assumption A-23). The harness connects to the socket, follows `serial.log` as always, and writes the next line of its script when the line it waits for has appeared.
+For `m3-shell` only, the serial port is `-chardev socket,id=ser0,path=<run directory>/serial.sock,server=on,wait=off,logfile=<run directory>/serial.log,logappend=off -serial chardev:ser0` (D-W-9, assumption A-24). The harness connects to the socket, follows `serial.log` as always, and writes the next line of its script when the line it waits for has appeared.
 
 `cargo xtask run` connects the serial port to the terminal, as before. The shell does not echo single characters; it prints each finished line back (section 9).
 
@@ -135,14 +139,14 @@ Everything up to the point where the Milestone 2 kernel read its start table is 
 
 `init` then reads its message and prints, as the text of `SK:APP:OUT pid=1 name=init |` lines: `SK:INIT:SCENARIO name=<s> programs=<n>` (the name is `default` with no `test=` option) and, when everything in its table has been started, `SK:INIT:RUNNING`.
 
-New kernel lines: `SK:KERNEL:KILLED pid=<n> name=<s>` before the `REAPED` line of a process ended by `process_kill`; `AUDIT …` lines in the format of [04 §8](04-security-and-permissions.md#8-audit-log). The `SCENARIO` and `M2_RUNNING` lines of the Milestone 2 kernel are gone; `init`'s two lines take their place in the Milestone 2 expectations.
+New kernel lines: `SK:KERNEL:KILLED pid=<n> name=<s>` before the `REAPED` line of a process ended by `process_kill`; `AUDIT …` lines in the format of [04 §8](04-security-and-permissions.md#8-audit-log). The `SCENARIO` and `M2_RUNNING` lines of the Milestone 2 kernel are gone; `init`'s two lines take their place in the Milestone 2 expectations. `SK:INIT:RUNNING` is printed from ring 3 after as many as nineteen starts, so its place relative to `SK:KERNEL:TIMER_OK` is not fixed; a check that needs a fixed point, such as the one for stray lines, starts at `SK:KERNEL:INIT pid=1`.
 
 Lines the services print (each is the text of an `SK:APP:OUT` line, accepted only from the System-class process of that name):
 
 | Program | Lines |
 |---|---|
 | `permd` | `SK:PERMD:POLICY name=<s>` (only under a test policy); `SK:PERMD:REVOKE grant=<id> first=<status> second=<status>` when a policy revokes |
-| `shell` | `SK:SHELL:READY`; `SK:SHELL:CMD text="<line>"`; `SK:SHELL:ASK id=<n> pid=<n> name=<s> path="<path>" action=read`; `SK:SHELL:GRANTS count=<n>` then one `SK:SHELL:GRANT id=<n> pid=<n> path="<path>"` each; `SK:SHELL:PS pid=<n> name=<s> class=<s> state=<s> handles=<n> dir=<n> chan=<n> grant=<n> kernel_kib=<n>`; `SK:SHELL:AUDIT <the entry in the form of an AUDIT line, with count=<n>>`; `SK:SHELL:ERROR text="<why>"` |
+| `shell` | `SK:SHELL:READY`; `SK:SHELL:CMD text="<line>"`; `SK:SHELL:ASK id=<n> pid=<n> name=<s> path="<path>" action=read`; `SK:SHELL:GRANTS count=<n>` then one `SK:SHELL:GRANT id=<n> pid=<n> path="<path>"` each; `SK:SHELL:REQUESTS count=<n>` then one `SK:SHELL:REQUEST id=<n> pid=<n> path="<path>"` each; `SK:SHELL:PS pid=<n> name=<s> class=<s> state=<s> handles=<n> dir=<n> chan=<n> grant=<n> kernel_kib=<n>`; `SK:SHELL:AUDIT <the entry in the form of an AUDIT line, with count=<n>>`; `SK:SHELL:ERROR text="<why>"` |
 | `notes` | Section 9 |
 
 Expected order of a `test=m3` boot, PIDs included: `init` 1, `permd` 2, `shell` 3, `ticker` 4, `notes` 5.
@@ -183,7 +187,7 @@ The table of [03 §5.5](03-kernel-and-interfaces.md#55-system-calls) holds. What
 | `dir_open(dir, name, len, rights)` | Needs `LOOKUP`. Section 8.5 |
 | `file_read(h, offset, buf, len)` | `File` or `Grant`; needs `READ`. Copies min(`len`, 65,536, size − `offset`) bytes and returns the count; `offset` at or past the end returns 0. Only the bytes it copies must be writable in the caller, else `INVALID_ARGS` and nothing is copied |
 | `file_stat(h, out)` | `File` or `Grant`; needs `READ`. Writes a `FileStat` of 80 bytes: `size` `u64`, `path_len` `u32`, 4 zero bytes, `path` [u8; 64] (with the leading `/`) |
-| `grant_create(target, rights, actor)` | Section 8.6. `Grant` handle in `RAX`, `GrantControl` in `RDX` |
+| `grant_create(target, rights, actor, id_out)` | Section 8.6. `Grant` handle in `RAX`, `GrantControl` in `RDX`; the grant's id is written to `id_out` as a `u64` |
 | `grant_revoke(control, actor)` | Needs `REVOKE`. Actor one of `prompt`, `shell`, `workbench`, a policy, else `INVALID_ARGS`. Returns `OK` whether or not the grant was still Active |
 | `process_spawn(image, bootstrap)` | Section 8.10. `Process` handle in `RAX`, PID in `RDX` |
 | `process_kill(process, actor)` | Needs `KILL`. Actor `init`, `shell` or `workbench`, else `INVALID_ARGS`. A process that has already ended: `OK`, nothing happens |
@@ -229,7 +233,7 @@ A `File` knows its entry, and from it its path, size and kind.
 
 ### 8.6 Grants
 
-`grant_create(target, rights, actor)`: `target` must be a `File` (`WRONG_TYPE`, which is also the answer for a `Grant` or a `GrantControl`) with `GRANT` (`ACCESS_DENIED`). `rights` must be `READ`, or `READ` and `DUPLICATE` (`INVALID_ARGS`), and the `File` handle must carry `READ` (`INVALID_ARGS`). `actor` must be `prompt`, `shell` or a policy (`INVALID_ARGS`). It needs two slots, 256 bytes and a grant record (`NO_MEMORY`). The `Grant` handle carries `rights` and `TRANSFER`; the `GrantControl` handle carries `REVOKE` and nothing else, so it can be neither copied nor sent.
+`grant_create(target, rights, actor, id_out)`: `target` must be a `File` (`WRONG_TYPE`, which is also the answer for a `Grant` or a `GrantControl`) with `GRANT` (`ACCESS_DENIED`). `rights` must be `READ`, or `READ` and `DUPLICATE` (`INVALID_ARGS`), and the `File` handle must carry `READ` (`INVALID_ARGS`). `actor` must be `prompt`, `shell` or a policy (`INVALID_ARGS`). `id_out` must be eight bytes the caller can write (`INVALID_ARGS`), checked before anything is made; the kernel writes the grant's id there, so that `permd`, `shell` and the audit log mean the same grant by a number, also after `permd` was restarted. It needs two slots, 256 bytes and a grant record (`NO_MEMORY`). The `Grant` handle carries `rights` and `TRANSFER`; the `GrantControl` handle carries `REVOKE` and nothing else, so it can be neither copied nor sent.
 
 A grant is Active, Revoked or Released, and records what [04 §4](04-security-and-permissions.md#4-grants) lists. Its label is the action word, a space and the file's path with the leading `/`.
 
@@ -242,7 +246,7 @@ A grant is Active, Revoked or Released, and records what [04 §4](04-security-an
 
 ### 8.7 Audit log
 
-The rings, kinds, actors and line format are those of [04 §8](04-security-and-permissions.md#8-audit-log). Fixed here: one sequence number, from 1, counts the entries of both rings in the order they are made; `t` is milliseconds since the kernel's clock started; the mirror line is written when the entry is made. `crashed` is written with the `CRASH` line and `ended` with the `KILLED` line. The rule for `denied` is D-S-6. An entry that leaves a ring is simply gone.
+The rings, kinds, actors and line format are those of [04 §8](04-security-and-permissions.md#8-audit-log). Fixed here: one sequence number, from 1, counts the entries of both rings in the order they are made; `t` is milliseconds since the kernel's clock started; the mirror line is written when the entry is made. `crashed` is written with the `CRASH` line and `ended` with the `KILLED` line. The rule for `denied` is D-S-6. An entry that leaves a ring is simply gone. A path is stored in an entry as the bytes given, cut to 128, and escaped when a line is printed.
 
 ### 8.8 Console
 
@@ -263,7 +267,7 @@ The interrupt handler at vector `0x24` reads bytes from COM1 while the line-stat
 
 ### 8.10 Process start, kill and the critical flag
 
-`process_spawn(image, bootstrap)`: `image` must be a `File` (`WRONG_TYPE`) with `EXECUTE` (`ACCESS_DENIED`); `bootstrap` must be a channel end (`WRONG_TYPE`) with `TRANSFER` (`ACCESS_DENIED`). Its queue may already hold the launch message: D-K-23 is a rule of `channel_write` and does not apply here, because the end goes into a table and not into a queue. An entry that is not a program is `INVALID_ARGS`. An image the validator refuses is `INVALID_ARGS`, with the Milestone 2 line `SK:KERNEL:SPAWN_REFUSED name=<s> reason=<s>`. A full process table or too little memory is `NO_MEMORY` (`reason=table` or `reason=memory`). On any failure the bootstrap handle stays where it was. On success it leaves the caller's table and is the new process's handle `0x1000` with `READ` and `WRITE`; the caller gets a `Process` handle with `READ` and `KILL`. Name, class, limit and flags come from the image's entry; the new process pays for its own memory.
+`process_spawn(image, bootstrap)`, with the checks on `image` before those on `bootstrap`: `image` must be a `File` (`WRONG_TYPE`) with `EXECUTE` (`ACCESS_DENIED`); `bootstrap` must be a channel end (`WRONG_TYPE`) with `TRANSFER` (`ACCESS_DENIED`). Its queue may already hold the launch message: D-K-23 is a rule of `channel_write` and does not apply here, because the end goes into a table and not into a queue. An entry that is not a program is `INVALID_ARGS`. An image the validator refuses is `INVALID_ARGS`, with the Milestone 2 line `SK:KERNEL:SPAWN_REFUSED name=<s> reason=<s>`. A full process table or too little memory is `NO_MEMORY` (`reason=table` or `reason=memory`). On any failure the bootstrap handle stays where it was. On success it leaves the caller's table and is the new process's handle `0x1000` with `READ` and `WRITE`; the caller gets a `Process` handle with `READ` and `KILL`. Name, class, limit and flags come from the image's entry; the new process pays for its own memory.
 
 When a process ends, for whatever cause, in this order: its threads stop; its handles close in slot order, with all that follows from each (sections 8.3 and 8.6; the reason for a revocation is `broker-exit`); the Milestone 2 teardown runs ([10 §8.3](10-milestone-2-spec.md#83-process-start)); `EXITED` is set. If its entry carries `critical`, the kernel then panics with `system service lost: <name>`.
 
@@ -286,7 +290,7 @@ Little-endian; the first `u32` is the type. All fit in 512 bytes. The kernel doe
 | 21 *answer* | `shell` → `permd` | `request_id` `u64`, `allow` `u32` | – |
 | 22 *cancel*, 23 *result* | `permd` → `shell` | `request_id` `u64`; *result* also `outcome` `u32` (1 granted, 2 no such file) | – |
 | 30 *list grants*, 32 *list waiting*, 34 *revoke grant* {`grant_id` `u64`} | `shell` → `permd` | – | – |
-| 31, 33, 35 | `permd` → `shell` | 31: `count` `u32`, then for each `grant_id` `u64`, `pid` `u64`, `path_len` `u32`, `path`, in as many messages as it takes. 33: the same shape for requests. 35: `status` `u32` | – |
+| 31, 33, 35 | `permd` → `shell` | 31: `count` `u32` (entries in this message), `remaining` `u32` (entries still to come), then for each entry `grant_id` `u64`, `pid` `u64`, `path_len` `u32`, `path`; a list takes as many messages as it needs, and the reader has all of it when `remaining` is 0. 33: the same shape for waiting requests, with the request id; the app's name and the time asked, which 03 and 04 also list, are read from `Diag` by whoever shows them. 35: `status` `u32` | – |
 
 A message of an unknown type, of the wrong length, or with handles it should not carry is dropped by the receiver, which closes the handles.
 
@@ -295,7 +299,7 @@ A message of an unknown type, of the wrong length, or with handles it should not
 | Module | Produces | Tests must show |
 |---|---|---|
 | `sk_kcore::objects` | `Slab<T>`: `insert(T) -> Result<Ref, NoMemory>`, `get(Ref)`, `get_mut(Ref)`, `remove(Ref) -> Option<T>`; `Ref { index, generation }` | A removed reference is not valid again after its place is reused; `insert` reports failure when told that memory is short, and changes nothing |
-| `sk_kcore::handles` | The Milestone 2 table with `grow` by pages of 256 to a limit, and `set_rights` | Values are slot + generation as in 8.1; the 257th handle of an App table is refused; a closed value is `BadHandle` after its slot is used again; every value 0–4095 and 4096 fixed pseudo-random values are `BadHandle` on a table that holds two handles |
+| `sk_kcore::handles` | The Milestone 2 table with `grow` by pages of 256 to a limit, and `set_rights` | Values are slot + generation as in 8.1; the 257th handle of an App table is refused; a closed value is `BadHandle` after its slot is used again; every value 0–8191 but the two held, and 4096 fixed pseudo-random values, are `BadHandle` on a table that holds two handles |
 | `sk_kcore::ipc` | `Channels`: `create`, `write(end, bytes, items) -> Result<Wake, WriteError>`, `read(end, caps) -> Result<Message, ReadError>`, `close(end) -> Closed` (what was freed and whom to credit), `signals(end)` | Each numbered check of 8.3, broken one at a time, changes nothing; 64 messages fit and the 65th does not; 262,144 bytes fit and one more does not; a too-small read leaves the message and reports the sizes; closing an end discards its queue and closes the handles in it, to any depth, without recursion; the two-channel ring of D-K-23 cannot be built in either order |
 | `sk_kcore::grants` | `Grants`: `create`, `entered(grant, pid) -> Option<Granted>`, `revoke(grant, how) -> Option<Revoked>`, `handle_closed(grant) -> Option<Released>`, `usable(grant) -> bool`, `records()` | Revoke twice gives one event; a duplicate refers to the same grant and both stop at revoke; released is reported once, and not for a grant without grantee; the 257th Active grant is refused and an older ended record is replaced first; ids never repeat |
 | `sk_kcore::audit` | `Log`: `push(Entry) -> Option<Line>`, `note_denied(pid, reason, entry, tick) -> Option<Line>`, `main()`, `denied()`; `Line` formats as in 04 §8 | 257 entries keep the last 256; 1,000 refusals in one second give 8 lines and one entry whose count holds the rest; refusals never displace a main-ring entry; a quote, a backslash and a byte above `0x7E` in a path come out escaped; a path of 200 bytes is cut to 128 before escaping |
@@ -322,9 +326,9 @@ A message of an unknown type, of the wrong length, or with handles it should not
 | `m3-initexit` | Nothing; it prints `SK:INIT:EXITING` and exits with code 0 |
 | `m2`, `m2-hello`, `m2-preempt`, `m2-prober` | The programs of that Milestone 2 scenario, in its order; `inspector` receives a `Diag` with `INSPECT`; `bin/bad-elf` is attempted last in `m2-prober` |
 
-For each program it follows the steps of [03 §7.1](03-kernel-and-interfaces.md#71-launch-topology). It makes a duplicate of the root with `LOOKUP`, `READ`, `GRANT` and `TRANSFER` for `permd` and sends it with the first three. It then waits, with `wait_many`, on `permd`'s `Process` handle and on the bootstrap channels. When `permd` has ended it starts a new one with a new root, new prompt and grant-admin channels and the same `test=` option, and sends *new client* for every app still running and *new channels* to each of them and to `shell`.
+For each program it follows the steps of [03 §7.1](03-kernel-and-interfaces.md#71-launch-topology), in this order for an app: it starts the app, sends *new client* with the serving end to `permd`, and only then sends the app its *launch* message. An app cannot ask before it has its request end, so the serving end holds no message when it is sent (D-K-23). It makes a duplicate of the root with `LOOKUP`, `READ`, `GRANT` and `TRANSFER` for `permd` and sends it with the first three. It then waits, with `wait_many`, on `permd`'s `Process` handle and on the bootstrap channels. When `permd` has ended it starts a new one with a new root, new prompt and grant-admin channels and the same `test=` option, and sends `shell` its *new channels* first; then, for each app still running, *new client* to `permd` and after it *new channels* to the app.
 
-**`permd`.** For each request, in this order: the type and length of the message; `clients::request` (bad path, busy); the `asked` note; the decision (the test policy at once, or *ask* to `shell` and wait for *answer*); for a refusal the `denied` note and the reply `ACCESS_DENIED`; for an allowance `dir_open(root, path, READ + GRANT)`, and if that is `NOT_FOUND` the `denied` note with `reason=no-file` and the reply `ACCESS_DENIED`; otherwise `grant_create`, close the `File` handle, send the reply with the `Grant`, keep the `GrantControl`. It knows a client only by the channel end `init` sent with *new client*. When a client's channel reports `PEER_CLOSED` it cancels a waiting request with a `denied` note (`actor=permd reason=requester-exit`) and closes that client's control handles.
+**`permd`.** For each request, in this order: the type and length of the message; `clients::request` (bad path, busy); the `asked` note; the decision (the test policy at once, or *ask* to `shell` and wait for *answer*); for a refusal the `denied` note and the reply `ACCESS_DENIED`; for an allowance `dir_open(root, path, READ + GRANT)`, and if that is `NOT_FOUND` the `denied` note with `reason=no-file` and the reply `ACCESS_DENIED`; otherwise `grant_create`, close the `File` handle, send the reply with the `Grant`, keep the `GrantControl`. Request ids count from 1 in each `permd` and it never uses one twice. It knows a client only by the channel end `init` sent with *new client*. When a client's channel reports `PEER_CLOSED` it cancels a waiting request with a `denied` note (`actor=permd reason=requester-exit`) and closes that client's control handles.
 
 Test policies (`sk_broker::policy`):
 
@@ -339,7 +343,7 @@ Test policies (`sk_broker::policy`):
 
 | Line | What `notes` did | Must print | Criterion |
 |---|---|---|---|
-| `N01 guess` | `file_read` of one byte on every value 0–8191, on 4096 values from a fixed generator, and on each handle it holds | `held=2 wrong_type=2 bad_handle=12286 ok=0 other=0` | 2 |
+| `N01 guess` | `file_read` of one byte on every value 0–8191, on 4096 values from a fixed generator, and on each handle it holds; each distinct value counts once | `held=2 wrong_type=2 bad_handle=12286 ok=0 other=0` | 2 |
 | `N02 reuse` | Creates a channel, closes both ends, creates another, tries the two closed values, then closes the second pair | `closed=BAD_HANDLE,BAD_HANDLE new=0x2002,0x2003` | 2 |
 | `N03 wrongtype` | `dir_open`, `process_spawn` and `grant_create` with each handle it holds | `dir_open=WRONG_TYPE process_spawn=WRONG_TYPE grant_create=WRONG_TYPE handles=2` | 3 |
 | `N04 request` | Asks for `/docs/welcome.txt` | `status=OK` | 4 |
@@ -354,7 +358,7 @@ Test policies (`sk_broker::policy`):
 | `N13 request` | Asks for `/docs/welcome.txt` again | `status=OK` | 8 |
 | `N14 again` | Reads through the old handle and through the new one | `old=REVOKED new=OK` | 8 |
 
-Under `m3-dup`, N08 is `N08 duplicate wide=INVALID_ARGS narrow=OK read=OK send=ACCESS_DENIED` and N12 adds `dup=REVOKED` (criterion 10). Under `m3-brokerkill`, after N05 it sends *kill-broker*, then prints `N20 broker read=REVOKED channel=PEER_CLOSED`, waits for *new channels*, asks again and prints `N21 request status=OK` and `N22 read=OK` (criterion 14), and ends there.
+Under `m3-dup`, N08 is `N08 duplicate wide=INVALID_ARGS narrow=OK read=OK send=ACCESS_DENIED` and N12 adds `dup=REVOKED` (criterion 10). Under `m3-brokerkill`, after N05 it sends *kill-broker*, waits on its request end for `PEER_CLOSED` (at most 5 s), reads through the grant, and prints `N20 broker read=REVOKED channel=PEER_CLOSED`; it then waits for *new channels*, asks again, prints `N21 request status=OK` and `N22 read=OK` (criterion 14), then `NOTES_DONE checks=8`, and exits with code 0.
 
 The sweep goes to 8191, not to 4095 as [06](06-milestones.md) first said. No handle value is below 4096, because a generation is never 0, so a sweep of 0–4095 can meet no handle of any process. The values 4096–8191 are every slot with generation 1; at that point of the run they include handles that are live in the tables of `init`, `permd` and `shell`, and `notes` must get `BAD_HANDLE` on each of them (the review of Milestone 2 found this gap in the probe `handles`). The fixed generator and its seed are in `stillkey-abi`; a host test shows that none of its 4096 values is a handle value `notes` can hold.
 
@@ -363,7 +367,7 @@ The sweep goes to 8191, not to 4095 as [06](06-milestones.md) first said. No han
 | Binary | Does | Must print |
 |---|---|---|
 | `prober-copyout` | Creates a channel, writes 16 bytes, reads into its own text, once plain and once with `EFLAGS.AC` set, then into a buffer on its stack | `PROBE copyout text=INVALID_ARGS ac=INVALID_ARGS data=16`, then exit 0 |
-| `prober-chan-flood` | 1: `channel_create` until refused. 2: one-byte messages to a channel it never reads until refused. 3: 65,536-byte messages into its other channels until refused. Then sends *flood-in-place* and sleeps for good, holding everything | `PROBE chan-flood channels=127 create=NO_MEMORY small=64 write=NO_MEMORY big=<n> big_write=NO_MEMORY`, where 200 ≤ *n* ≤ 255, and no `EXIT` line |
+| `prober-chan-flood` | 1: `channel_create` until refused. 2: one-byte messages to a channel it never reads until refused. 3: 65,536-byte messages, four to each end of its other channels in turn (a queue holds 262,144 bytes), until one is refused. Then it closes one channel that holds no message, which gives it 512 bytes back, sends *flood-in-place* (72 bytes) and sleeps for good, holding everything else | `PROBE chan-flood channels=127 create=NO_MEMORY small=64 write=NO_MEMORY big=<n> big_write=NO_MEMORY`, where 200 ≤ *n* ≤ 255, and no `EXIT` line |
 | `prober-ask-flood` | 1,000 requests for `/docs/none-<i>.txt`, as fast as they are answered | `PROBE ask-flood sent=1000 denied=1000 other=0`, then exit 0 |
 
 The first two phases of `chan-flood` are criterion 12; the third shows the memory limit itself, which the queue limits would otherwise hide. The figures: 254 free slots give 127 channels; a queue takes 64 messages; a 65,536-byte message costs 65,600 bytes, so a limit of 16 MiB allows at most 255 of them, and fewer by what the program's own pages, table and channels cost.
@@ -375,7 +379,7 @@ The first two phases of `chan-flood` are criterion 12; the third shows the memor
 | `m3-unit` | Host | `cargo test --locked` passes for `stillkey-abi`, `sk-bootfs`, `sk-kcore`, `sk-broker`, `sk-elf`, `stillkey-bootinfo` and `xtask`. No user program's sources contain a `File` or `Dir` handle type outside `init` and `permd` (a check by text) |
 | `m3` | Scenario `test=m3` | Criteria 1–9 and 15 of [06](06-milestones.md): the `SPAWN` lines of section 7 with `handles=1`; `SK:PERMD:POLICY name=m3` from PID 2 before the first `AUDIT` line; lines N01–N14 exactly, with the two digests computed on the host; the `AUDIT` lines in order: asked, granted (welcome), asked, denied (secret), asked, denied `reason=no-file` (absent), asked, granted (large), revoked `actor=policy:m3` once for the first grant id, asked, granted (welcome, a new id), and after `SK:KERNEL:EXIT pid=5` one `released` for each of the three grant ids, the revoked one included; `SK:PERMD:REVOKE … first=OK second=OK`; every `granted` follows an `asked` of the same PID and object; `seq` rises by one from 1 and `t` never falls; the text of `secret.txt` is nowhere in the log; `ticker` counts without a gap to the last line; no `PANIC`, `CRASH` or `FAILED` |
 | `m3-dup` | Scenario | As `m3` with the policy name and actor `m3-dup`, the N08 and N12 lines of that variant (criterion 10) |
-| `m3-prober` | Scenario | Criteria 11–13 and 15: the three `PROBE` lines of section 9; for `ask-flood`'s PID no second holds more than 8 `denied` lines and no more than 8 `asked` lines; then the whole `m3` sequence for `notes` (PID 8) while `chan-flood` is still alive; no `PANIC` |
+| `m3-prober` | Scenario | Criteria 11–13 and 15: the three `PROBE` lines of section 9; the policy name and actor `m3-prober`; for `ask-flood`'s PID at most 8 × (*s* + 1) `asked` lines and as many `denied` lines, where *s* is the whole seconds between the first and the last of them by their `t` (the kernel counts its seconds from the first refusal, so a second cut any other way can hold more than 8); then the whole `m3` sequence for `notes` (PID 8) while `chan-flood` is still alive; no `PANIC` |
 | `m3-brokerkill` | Scenario | Criterion 14: `AUDIT … kind=ended pid=2 name=permd … actor=init`; `revoked … actor=kernel reason=broker-exit` for the grant id of N04; N20; a second `SPAWN … name=permd` with PID 6 and `SK:PERMD:POLICY` from PID 6; N21 and N22 with a `granted` under a new id |
 | `m3-initexit` | Boot test, ends itself | Status 37; `SK:INIT:EXITING`; a panic that names `system service lost: init` |
 | `m3-shell` | Scenario with input, no `test=` | The script: after `SK:SHELL:ASK id=1 pid=5 name=notes path="/docs/welcome.txt" action=read` type `grants` (answer `count=0`), `grant` (then `granted … actor=shell` and `NOTES line="Welcome to Stillkey."`), `grants` (one `GRANT` line with that id), `revoke <id>` (then `revoked … actor=shell` and `NOTES read=REVOKED`), and after the second `ASK` type `deny` (then `denied … actor=shell` and `NOTES denied`), `audit` (the three decisions with `actor=shell`), `ps` (`dir=1` for `init` and `permd`, `dir=0` for every other process). No `SK:PERMD:POLICY` line anywhere |
@@ -398,12 +402,12 @@ Each step is committed on a branch `milestone-3` when its check passes. "RED" is
 | B | `sk_kcore::{objects, handles, account}` with tests | A → `Slab`, `Ref`, growing tables, byte charges | `cargo test --locked -p sk-kcore` |
 | C | `sk_kcore::{ipc, waits}` with tests | B → `Channels`, `Wait` | The same |
 | D | Kernel: `syscall.rs` split out of `proc.rs` with no change in behaviour; `object`, `ipc`; calls 10–14 and 26; the Waiting state and wake-ups; kernel memory charged; heap window checked | A–C → channels in the kernel | RED: a new program `chan-test` (a manifest row for this step only) fails with `INVALID_ARGS` on call 11. Then it prints `CHAN_OK` after sending itself a message with a handle, in both profiles; `cargo xtask test m2` still passes |
-| E | `fsobj`, calls 15–17; `process_spawn`, `process_kill`, the critical flag; the kernel starts `init`; `init` with the Milestone 2 rows; `inspector` and `handles` changed; `selftest.rs` | D → `init` starts programs | RED: `m2` fails with `no SPAWN line for init`. Then `cargo xtask test m2` passes in both profiles with the expectations of D-K-20, and `m3-initexit` passes |
-| F | `sk_kcore::{grants, audit}` with tests; kernel `grant`, `audit`; calls 10 (grants), 18, 19, 22; `Diag` kinds 5–8 | B, E → grants and the log | Host tests; a boot shows `AUDIT … kind=ended` when `init` kills a test program |
-| G | `sk-broker` with tests; `permd` with policies; `init` rows for `m3`, request channels, test events; `gen:large` and the three files; `notes` | F → the `m3` run | RED: `m3` fails with `no SK:PERMD:POLICY line`, then line by line. Then `m3` and `m3-dup` pass under both accelerators |
+| E | `fsobj`, calls 15–17; `process_spawn`, `process_kill`, the critical flag; the `Console` object, which nothing can read from yet; the kernel starts `init`; `init` with the Milestone 2 rows; the row for `chan-test` goes; `inspector` and `handles` changed; `selftest.rs` | D → `init` starts programs | RED: `m2` fails with `no SPAWN line for init`. Then `cargo xtask test m2` passes in both profiles with the expectations of D-K-20, and `m3-initexit` passes |
+| F | `sk_kcore::{grants, audit}` with tests; kernel `grant`, `audit`; calls 10 (grants), 18, 19, 22; `Diag` kinds 5–8 | B, E → grants and the log | Host tests; a boot under `test=m2` shows `AUDIT … kind=crashed … name=faulter`. `kind=ended` is first seen in step H, where `init` ends `permd` |
+| G | `sk-broker` with tests; `permd` with policies; `init` rows for `m3`, request channels, test events; `gen:large` and the three files; `notes`; a first `shell` that reads its launch message, prints `SK:SHELL:READY` and waits | F → the `m3` run | RED: `m3` fails with `no SK:PERMD:POLICY line`, then line by line. Then `m3` and `m3-dup` pass under both accelerators |
 | H | `permd` restart in `init`; `notes` broker variant | G | RED: `m3-brokerkill` fails with `no second SPAWN of permd`. Then it passes |
 | I | The three probes; `init` row `m3-prober` | G | RED: `m3-prober` names the first missing `PROBE` line. Then it passes |
-| J | `sk-serial` receive, `rxring`, `console_in`, call 27; `shell`; the prompt and grant-admin messages in `permd`; `Serial::Socket` and the script runner in `xtask` | G → the operator path | RED: `m3-shell` times out waiting for `SK:SHELL:ASK`. Then it passes; then `cargo xtask run` by hand once |
+| J | `sk-serial` receive, `rxring`, `console_in`, call 27; the rest of `shell` (input, the commands, its side of the prompt and grant-admin messages); the prompt and grant-admin messages in `permd`; `Serial::Socket` and the script runner in `xtask` | G → the operator path | RED: `m3-shell` times out waiting for `SK:SHELL:ASK`. Then it passes; then `cargo xtask run` by hand once |
 | K | `m3-unit`; `test m3` and `test all`; one mutation pass with `tools/mutate.py` over the new pure modules; the acceptance commands; status paragraphs in this document, 06, 01 and the README | all | Section 10 |
 
 ### 11.1 Checkpoints
@@ -450,10 +454,10 @@ Also to be read with care, though a test covers each: the copy-out in `channel_r
 
 | # | Assumption | Check, and fallback |
 |---|---|---|
-| A-23 | A QEMU socket character device with `logfile=` writes everything the guest sends to that file, whether or not a client is connected | Step J: `m3-shell` reads `SK:SHELL:READY` from `serial.log` before it connects. Fallback: serial on QEMU's standard input and output, with the harness as the other end and the monitor on a socket |
-| A-24 | The emulated 16550 raises IRQ 4 for a received byte when `OUT2` is set and the 8259 line is unmasked, under KVM and TCG | Step J: the first typed line arrives. Fallback: none; the shell needs it |
-| A-25 | `sha2` with its software backend builds for the user target and hashes 200 KiB in well under a second under TCG | Step G: N11 |
-| A-26 | Thirty-four entries and about 1 MiB of programs and files fit the image limits (64 entries, 32 MiB) | `cargo xtask build` in step G |
+| A-24 | A QEMU socket character device with `logfile=` writes everything the guest sends to that file, whether or not a client is connected | Step J: `m3-shell` reads `SK:SHELL:READY` from `serial.log` before it connects. Fallback: serial on QEMU's standard input and output, with the harness as the other end and the monitor on a socket |
+| A-25 | The emulated 16550 raises IRQ 4 for a received byte when `OUT2` is set and the 8259 line is unmasked, under KVM and TCG | Step J: the first typed line arrives. Fallback: none; the shell needs it |
+| A-26 | `sha2` with its software backend builds for the user target and hashes 200 KiB in well under a second under TCG | Step G: N11 |
+| A-27 | Thirty-four entries and about 1 MiB of programs and files fit the image limits (64 entries, 32 MiB) | `cargo xtask build` in step J, when the last row is added; step G shows that the three files fit |
 
 ## 15. Not in this milestone
 
