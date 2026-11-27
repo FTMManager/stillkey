@@ -12,11 +12,11 @@ The aim is a private workspace: an app starts with access to nothing, gets acces
 |---|---|
 | 1, boot | Done. The loader checks and loads the kernel and hands over; the kernel checks what it was given and reports on the serial port and the screen. |
 | 2, run and observe | Done. Programs run in ring 3 in separate address spaces under a pre-emptive scheduler. A program that faults is ended and the others keep running. |
-| 3, grant and revoke | Specified, not started. File access through grants that can be revoked. |
+| 3, grant and revoke | Built; its tests pass 20 times over in every build and under both ways of running the VM. A program reaches a file only through a grant that a broker hands out and can take back, and the kernel keeps an audit log of every decision. The check a person makes at the keyboard is still open. |
 | 4, desktop demo | Planned. A desktop with a permission prompt that apps cannot forge, then an assistant that works only in what it has been handed. |
 | 5, hardware and dual boot | Planned. |
 
-`main` holds the milestones that are done.
+`main` holds the milestones that are built and pass their tests.
 
 ## Build and test
 
@@ -32,7 +32,7 @@ On Debian or Ubuntu: `sudo apt-get install build-essential qemu-system-x86 ovmf 
 cargo xtask setup-check   # says what is missing
 cargo xtask build         # the loader, the kernel and a disk image
 cargo xtask run           # boot it in QEMU, serial port on the terminal
-cargo xtask test all      # every test; `m1` or `m2` runs one milestone's
+cargo xtask test all      # every test; `m1`, `m2` or `m3` runs one milestone's
 ```
 
 The tests boot the real image in QEMU and judge the serial log. They use KVM when `/dev/kvm` is usable, and software emulation otherwise.

@@ -1,6 +1,6 @@
 # 11 · Milestone 3 specification: grant and revoke
 
-Status: **specified; not started.** Written on 2026-11-11 from [03](03-kernel-and-interfaces.md), [04](04-security-and-permissions.md) and the Milestone 3 section of [06](06-milestones.md). It has had the author's own check against those documents (section 13) and no independent review; that review is step 0 of section 11. Choices this document adds are marked **D-K-20 … D-K-28**, **D-S-6 … D-S-8**, **D-W-9** and **D-W-10** and are listed in [01 §3](01-overview-and-architecture.md#3-design-decisions). Section 16 lists the five most open to question.
+Status: **implemented; the acceptance matrix passes** (section 11.2). `cargo xtask test all --repeat 20` passes in dev and release builds under KVM and under software emulation. No person has reviewed a checkpoint of it: the project's owner asked on 2026-11-27 that the remaining milestones be finished without stopping (the words are in section 11.2), and criterion 16, the check at the keyboard, is still to be done. Written on 2026-11-11 from [03](03-kernel-and-interfaces.md), [04](04-security-and-permissions.md) and the Milestone 3 section of [06](06-milestones.md). It has had the author's own check against those documents (section 13), an independent review before the build (step 0 of section 11) and one of the finished branch (section 11.2). Choices this document adds are marked **D-K-20 … D-K-29**, **D-S-6 … D-S-10**, **D-W-9** and **D-W-10** and are listed in [01 §3](01-overview-and-architecture.md#3-design-decisions). Section 16 lists the ones most open to question.
 
 > **For whoever implements this:** work the steps of section 11 in order, test first. Each step names its files, the interfaces it consumes and produces, its tests and the command that shows it done. Never run two `cargo xtask test` commands at once. Everything stays in the VM: no physical disk, firmware setting, Secure Boot, BitLocker or Windows boot configuration is touched.
 
@@ -432,6 +432,25 @@ Each step is committed on a branch `milestone-3` when its check passes. "RED" is
 | 1 | Channels work, and `init` starts every program: `m2` passes on the new start path, `m3-initexit` passes | Steps A–E |
 | 2 | Grant and revoke: `m3`, `m3-dup` | Steps F and G |
 | 3 | The broker's end, the floods, the shell, and the acceptance commands | Steps H–K |
+
+### 11.2 Result (2026-11-27)
+
+Every step of section 11 is built, with one commit or more for each on the branch `milestone-3`. The last step made faults on purpose, in the kernel by hand and in the pure modules with `tools/mutate.py`, and had three reviewers with a fresh context read the branch. What they found, what was fixed with a test that failed first, and what was left with its reason is in [records/milestone-3-review.md](records/milestone-3-review.md).
+
+**Acceptance.** `cargo xtask test all --repeat 20` on commit `e66484f`, in the four rows of D-W-5 ([records/milestone-3-matrix.txt](records/milestone-3-matrix.txt)):
+
+| Row | Results | Failed | Seconds |
+|---|---|---|---|
+| `dev-kvm` | 546 | 0 | 1795 |
+| `dev-tcg` | 546 | 0 | 1873 |
+| `release-kvm` | 546 | 0 | 1772 |
+| `release-tcg` | 546 | 0 | 1854 |
+
+Each row has 546 results, and the script's last line is `MATRIX repeat=20 result=pass`. This is the second run of the matrix. The first, on commit `2c5b6bc`, failed in all four rows for two reasons that lay in the tests and the emulator, not in the kernel or a program; section 5 of the review record has both, with the evidence.
+
+**Not done by a person.** Criterion 16: the shell at a keyboard, and the repeat count after the flood of requests. The project's owner wrote on 2026-11-27: "for now just finish all the milestones we had and auto approve everything, present me the final product when everything's done and let me know at the end if there's anything you want my judgement on". The build therefore did not stop at its checkpoints. No person has reviewed a checkpoint of this milestone, and nothing here says it was accepted.
+
+**Left for the owner's judgement.** Question 6 of section 16: the kernel heap keeps the memory it was given.
 
 ## 12. What to review hardest
 

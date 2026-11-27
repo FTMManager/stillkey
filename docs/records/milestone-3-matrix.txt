@@ -1,0 +1,10 @@
+COMMIT e66484ff7d6cbfd0a5f09537a1f08d684c532486 changed_files=0
+ROW dev-kvm status=0 results=546 fails=0 seconds=1795 log=build/acceptance/dev-kvm.log
+SUMMARY test=all profile=dev repeat=20 result=pass accel=kvm
+ROW dev-tcg status=0 results=546 fails=0 seconds=1873 log=build/acceptance/dev-tcg.log
+SUMMARY test=all profile=dev repeat=20 result=pass accel=tcg
+ROW release-kvm status=0 results=546 fails=0 seconds=1772 log=build/acceptance/release-kvm.log
+SUMMARY test=all profile=release repeat=20 result=pass accel=kvm
+ROW release-tcg status=0 results=546 fails=0 seconds=1854 log=build/acceptance/release-tcg.log
+SUMMARY test=all profile=release repeat=20 result=pass accel=tcg
+MATRIX repeat=20 result=pass
