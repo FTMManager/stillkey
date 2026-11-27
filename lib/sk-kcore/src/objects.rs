@@ -182,7 +182,9 @@ mod tests {
     #[test]
     fn what_is_put_in_is_found_by_its_reference() {
         let mut slab = Slab::new();
+        assert!(slab.is_empty());
         let a = slab.insert('a').unwrap();
+        assert!(!slab.is_empty());
         let b = slab.insert('b').unwrap();
         assert_ne!(a, b);
         assert_eq!((slab.get(a), slab.get(b)), (Some(&'a'), Some(&'b')));

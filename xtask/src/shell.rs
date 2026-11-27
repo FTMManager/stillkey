@@ -233,6 +233,9 @@ mod tests {
         PsBrokerHoldsNoDir,
         PsLineMissing,
         PsLineOfAStranger,
+        PsFieldNotANumber,
+        PsWrongClass,
+        PsWordTooMany,
         TickerGap,
     }
 
@@ -359,9 +362,14 @@ mod tests {
             if flaw == Flaw::PsLineMissing && *name == "ticker" {
                 continue;
             }
+            // Three rows that are wrong in one thing each: a field that is no
+            // number, a class that is not the program's, a word too many.
+            let chan = if flaw == Flaw::PsFieldNotANumber && *name == "ticker" { "x" } else { "3" };
+            let class = if flaw == Flaw::PsWrongClass && *name == "notes" { "System" } else { *class };
+            let more = if flaw == Flaw::PsWordTooMany && *name == "shell" { " more=1" } else { "" };
             log.shell(&format!(
-                "SK:SHELL:PS pid={pid} name={name} class={class} state=waiting handles={} dir={dir} chan=3 grant=0 \
-                 kernel_kib=52",
+                "SK:SHELL:PS pid={pid} name={name} class={class} state=waiting handles={} dir={dir} chan={chan} \
+                 grant=0 kernel_kib=52{more}",
                 4 + dir
             ));
         }
@@ -415,6 +423,9 @@ mod tests {
             (Flaw::PsBrokerHoldsNoDir, "permd"),
             (Flaw::PsLineMissing, "`ps` printed 4"),
             (Flaw::PsLineOfAStranger, "`ps` printed 6"),
+            (Flaw::PsFieldNotANumber, "line 4 of `ps` is not that of ticker"),
+            (Flaw::PsWrongClass, "line 5 of `ps` is not that of notes"),
+            (Flaw::PsWordTooMany, "line 3 of `ps` is not that of shell"),
             (Flaw::TickerGap, "tick"),
         ];
         for (flaw, part) in cases {

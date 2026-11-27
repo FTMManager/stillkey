@@ -944,6 +944,15 @@ mod tests {
     }
 
     #[test]
+    fn the_ticks_after_a_line_do_not_count_that_line() {
+        let lines = [out(4, "ticker", "tick 1"), out(4, "ticker", "tick 2"), out(4, "ticker", "tick 3")];
+        let apps = app_lines(&lines);
+        assert_eq!(ticks_after(&apps, 0), Ok(2));
+        assert_eq!(ticks_after(&apps, 1), Ok(1));
+        assert_eq!(ticks_after(&apps, 2), Ok(0));
+    }
+
+    #[test]
     fn app_lines_are_taken_apart() {
         let lines = [out(7, "ticker", "tick 1 | more"), "SK:KERNEL:INIT pid=1".to_string()];
         assert_eq!(app_lines(&lines), [AppLine { index: 0, pid: 7, name: "ticker", text: "tick 1 | more" }]);

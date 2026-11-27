@@ -178,6 +178,10 @@ fn an_audit_record_has_its_fields_where_the_spec_puts_them() {
     let mut wrong = bytes;
     wrong[72] = 137;
     assert_eq!(AuditRecord::decode(&wrong), None);
+    // One that fills the field is.
+    let mut full = bytes;
+    full[72] = 136;
+    assert_eq!(AuditRecord::decode(&full).map(|record| record.label_len), Some(136));
 }
 
 #[test]

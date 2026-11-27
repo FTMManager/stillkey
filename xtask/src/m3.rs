@@ -816,6 +816,7 @@ mod run_tests {
         ReleasedMissing,
         ReleasedTwice,
         ReleasedBeforeExit,
+        ReleasedByPermd,
         PolicyLineLate,
         ServiceLineFromApp,
         RevokeLineOtherGrant,
@@ -857,6 +858,7 @@ mod run_tests {
         NineInTwoSeconds,
         NoEntries,
         Granted,
+        OtherKind,
         OtherPath,
     }
 
@@ -934,8 +936,12 @@ mod run_tests {
                     _ => format!("read /docs/none-{at}.txt"),
                 };
                 self.flood("asked", &object, "permd");
-                let granted = flaw == Flood::Granted && at == 3;
-                self.flood(if granted { "granted" } else { "denied" }, &object, "policy:m3-prober");
+                let answer = match flaw {
+                    Flood::Granted if at == 3 => "granted",
+                    Flood::OtherKind if at == 3 => "revoked",
+                    _ => "denied",
+                };
+                self.flood(answer, &object, "policy:m3-prober");
             }
             if flaw != Flood::NoEntries {
                 self.seq += 1;
@@ -1055,7 +1061,8 @@ mod run_tests {
         }
         log.audit("released", Some(2), LARGE, "kernel", None);
         if flaw != Flaw::ReleasedMissing {
-            log.audit("released", Some(third), WELCOME, "kernel", None);
+            let actor = if flaw == Flaw::ReleasedByPermd { "permd" } else { "kernel" };
+            log.audit("released", Some(third), WELCOME, actor, None);
         }
         if flaw == Flaw::ReleasedTwice {
             log.audit("released", Some(2), LARGE, "kernel", None);
@@ -1098,6 +1105,7 @@ mod run_tests {
             (Flaw::ReleasedMissing, "no `released` audit entry for grant 3"),
             (Flaw::ReleasedTwice, "should not have: seq=15 kind=released"),
             (Flaw::ReleasedBeforeExit, "on the wrong side of the EXIT line"),
+            (Flaw::ReleasedByPermd, "should not have: seq=14 kind=released"),
             (Flaw::PolicyLineLate, "before the SK:PERMD:POLICY line"),
             (Flaw::ServiceLineFromApp, "a service line from pid 4 (ticker)"),
             (Flaw::RevokeLineOtherGrant, "permd printed"),
@@ -1350,6 +1358,7 @@ mod run_tests {
             (Flood::NineInASecond, "left 9 `asked` and 10 `denied` lines, more than 8 of a kind"),
             (Flood::NoEntries, "left 0 `asked` and 0 `denied` lines"),
             (Flood::Granted, "should not have: seq=8 kind=granted"),
+            (Flood::OtherKind, "should not have: seq=8 kind=revoked"),
             (Flood::OtherPath, "should not have: seq=7 kind=asked"),
         ];
         for (flood, why) in flaws {

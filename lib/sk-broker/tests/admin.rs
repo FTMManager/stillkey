@@ -181,6 +181,26 @@ fn a_list_message_never_passes_512_bytes() {
 }
 
 #[test]
+fn a_list_message_ends_at_the_first_entry_that_does_not_fit() {
+    let mut table = Table::new();
+    // Five entries with the longest path take 437 of a message's 512
+    // bytes. The sixth does not fit. The seventh is short and would, but
+    // a reader asks on from the last id it was given, so an entry that is
+    // passed over is never listed.
+    let long = format!("/{}", "p".repeat(64));
+    for id in 1..=6 {
+        table.add(issued(id, 5, &long));
+    }
+    table.add(issued(7, 5, "/a"));
+    let mut out = [0u8; MAX_MESSAGE];
+    let part = grant_list(&table, 0, &mut out).unwrap();
+    assert_eq!((part.last, part.remaining), (5, 2));
+    let (all, messages) = whole_list(|after, out| grant_list(&table, after, out));
+    assert_eq!(messages, 2);
+    assert_eq!(all.iter().map(|entry| entry.0).collect::<Vec<_>>(), [1, 2, 3, 4, 5, 6, 7]);
+}
+
+#[test]
 fn the_waiting_list_is_in_request_id_order() {
     let mut clients = Clients::new();
     let slots: Vec<usize> = (0..5).map(|n| clients.add(20 + n, 0, 0x1000 + n as u32).unwrap()).collect();
