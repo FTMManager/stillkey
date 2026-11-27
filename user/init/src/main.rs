@@ -8,14 +8,15 @@
 #![no_main]
 
 use libstill::abi::msg::{
-    EVENT_REVOKE_WELCOME, LAUNCH_SELF_TEST, MAX_MESSAGE, Msg, SCENARIO_M3, SCENARIO_M3_DUP, SCENARIO_NONE,
+    EVENT_KILL_BROKER, EVENT_REVOKE_WELCOME, LAUNCH_SELF_TEST, MAX_MESSAGE, Msg, SCENARIO_M3, SCENARIO_M3_BROKERKILL,
+    SCENARIO_M3_BROKERLOOP, SCENARIO_M3_DUP, SCENARIO_NONE,
 };
 use libstill::abi::rights::{EXECUTE, GRANT, INSPECT, LOOKUP, READ, TRANSFER, WRITE};
-use libstill::abi::signals::{PEER_CLOSED, READABLE};
-use libstill::abi::{DEADLINE_NEVER, FIRST_HANDLE, HandleItem, Status, WaitItem};
+use libstill::abi::signals::{EXITED, PEER_CLOSED, READABLE};
+use libstill::abi::{DEADLINE_NEVER, FIRST_HANDLE, HandleItem, Status, WaitItem, actor};
 use libstill::{
-    Dir, channel_create, channel_read, file_stat, handle_close, handle_duplicate, out, process_spawn, recv, send, wait,
-    wait_many,
+    Dir, channel_create, channel_read, exit, file_stat, handle_close, handle_duplicate, out, process_kill,
+    process_spawn, recv, send, wait, wait_many,
 };
 
 libstill::entry!(main);
@@ -30,6 +31,9 @@ const CMDLINE_MAX: usize = 1024;
 const CHILDREN_MAX: usize = 15;
 /// The rights a channel end is handed on with.
 const BOTH_WAYS: u32 = READ | WRITE;
+/// How often `init` starts `permd` again in one boot. At the next end of
+/// `permd` it gives up (D-S-9).
+const RESTARTS_MAX: u32 = 5;
 
 /// What a program is to `init`, which decides what its launch message brings.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -88,6 +92,8 @@ const GRANT_RUN: &[Program] = &[PERMD, SHELL, app("bin/ticker"), tested("bin/not
 const ROWS: &[Row] = &[
     Row { name: "m3", scenario: SCENARIO_M3, programs: GRANT_RUN },
     Row { name: "m3-dup", scenario: SCENARIO_M3_DUP, programs: GRANT_RUN },
+    Row { name: "m3-brokerkill", scenario: SCENARIO_M3_BROKERKILL, programs: GRANT_RUN },
+    Row { name: "m3-brokerloop", scenario: SCENARIO_M3_BROKERLOOP, programs: GRANT_RUN },
     Row { name: EXIT, scenario: SCENARIO_NONE, programs: &[] },
     // The scenarios of Milestone 2 (docs/10 section 9), which `init` starts
     // now (D-K-20).
@@ -138,7 +144,13 @@ struct Child {
     pid: u64,
     /// `init`'s end of the program's bootstrap channel; 0 once it is closed.
     channel: u32,
+    role: Role,
+    /// The index of the program's entry in the image, which `permd` is told.
+    registry_id: u32,
 }
+
+/// The place of a program that was not started yet.
+const NO_CHILD: Child = Child { pid: 0, channel: 0, role: Role::App, registry_id: 0 };
 
 /// Where a start went wrong, and how.
 type Failed = (&'static str, Status);
@@ -155,6 +167,10 @@ struct Init {
     for_shell: Option<(u32, u32)>,
     /// Where `permd` is among the children, once it was started.
     permd: Option<usize>,
+    /// The handle to the process of the `permd` that runs; 0 when none does.
+    permd_process: u32,
+    /// How often `permd` was started again.
+    restarts: u32,
     children: [Child; CHILDREN_MAX],
     count: usize,
 }
@@ -205,22 +221,31 @@ impl Init {
                 ];
                 Ok(4)
             }
-            Role::App => {
-                let Some(permd) = self.permd_channel() else {
-                    return Ok(0);
-                };
-                // `permd` has the serving end before the app can ask, so the
-                // end holds no message when it is sent (D-K-23).
-                let (request, serving) = channel()?;
-                let serving = HandleItem { handle: serving, rights: BOTH_WAYS };
-                if send(permd, &Msg::NewClient { pid, registry_id }, &[serving]) != Status::Ok {
-                    // Nobody serves: the app finds its request end closed.
-                    handle_close(serving.handle);
+            Role::App => match self.connect(pid, registry_id)? {
+                Some(request) => {
+                    items[0] = HandleItem { handle: request, rights: BOTH_WAYS };
+                    Ok(1)
                 }
-                items[0] = HandleItem { handle: request, rights: BOTH_WAYS };
-                Ok(1)
-            }
+                None => Ok(0),
+            },
         }
+    }
+
+    /// A request channel for the app `pid`: `permd` is sent the serving end,
+    /// and the other end is for the app. `None` while no `permd` runs.
+    fn connect(&self, pid: u64, registry_id: u32) -> Result<Option<u32>, Failed> {
+        let Some(permd) = self.permd_channel() else {
+            return Ok(None);
+        };
+        // `permd` has the serving end before the app can ask, so the end
+        // holds no message when it is sent (D-K-23).
+        let (request, serving) = channel_create().map_err(|status| ("channel", status))?;
+        let serving = HandleItem { handle: serving, rights: BOTH_WAYS };
+        if send(permd, &Msg::NewClient { pid, registry_id }, &[serving]) != Status::Ok {
+            // Nobody serves: the app finds its request end closed.
+            handle_close(serving.handle);
+        }
+        Ok(Some(request))
     }
 
     /// Starts the program and sends it its launch message. The `Process`
@@ -230,20 +255,29 @@ impl Init {
         let file = self.root.file(program.path.as_bytes(), READ | EXECUTE).map_err(|status| ("open", status))?;
         let registry_id = file_stat(file.value()).map_err(|status| ("stat", status))?.entry;
         let (mine, theirs) = channel_create().map_err(|status| ("channel", status))?;
-        let pid = match process_spawn(file.value(), theirs) {
-            Ok((_process, pid)) => u64::from(pid),
+        let (process, pid) = match process_spawn(file.value(), theirs) {
+            Ok((process, pid)) => (process, u64::from(pid)),
             Err(status) => {
                 handle_close(mine);
                 handle_close(theirs);
                 return Err(("spawn", status));
             }
         };
-        if self.count < CHILDREN_MAX {
-            if program.role == Role::Permd {
-                self.permd = Some(self.count);
+        let child = Child { pid, channel: mine, role: program.role, registry_id };
+        match (program.role, self.permd) {
+            // A `permd` that is started again takes the place of the last.
+            (Role::Permd, Some(index)) => self.children[index] = child,
+            _ if self.count < CHILDREN_MAX => {
+                if program.role == Role::Permd {
+                    self.permd = Some(self.count);
+                }
+                self.children[self.count] = child;
+                self.count += 1;
             }
-            self.children[self.count] = Child { pid, channel: mine };
-            self.count += 1;
+            _ => {}
+        }
+        if program.role == Role::Permd {
+            self.permd_process = process;
         }
 
         let mut items = [HandleItem::default(); 4];
@@ -270,8 +304,50 @@ impl Init {
 
     /// Stops listening to a program.
     fn forget(&mut self, index: usize) {
-        handle_close(self.children[index].channel);
-        self.children[index].channel = 0;
+        if self.children[index].channel != 0 {
+            handle_close(self.children[index].channel);
+            self.children[index].channel = 0;
+        }
+    }
+
+    /// `permd` has ended. A new one takes its place, with a new root and new
+    /// channels to the shell, which is told first; then every app that runs
+    /// gets a new request channel, `permd`'s end before its own. At the
+    /// sixth end `init` gives up, and the kernel stops with it (D-S-9).
+    fn restart(&mut self) {
+        handle_close(self.permd_process);
+        self.permd_process = 0;
+        if let Some(index) = self.permd {
+            self.forget(index);
+        }
+        if self.restarts == RESTARTS_MAX {
+            out!("SK:INIT:PERMD_LOST restarts={}", self.restarts);
+            exit(1);
+        }
+        self.restarts += 1;
+        if let Err((step, status)) = self.start(&PERMD) {
+            out!("SK:INIT:FAILED path={} step={} status={}", PERMD.path, step, status.name());
+        }
+
+        let shell = self.children[..self.count].iter().find(|child| child.role == Role::Shell && child.channel != 0);
+        if let Some((decide, admin)) = self.for_shell.take() {
+            let ends = [decide, admin].map(|handle| HandleItem { handle, rights: BOTH_WAYS });
+            if shell.is_none_or(|shell| send(shell.channel, &Msg::NewChannels, &ends) != Status::Ok) {
+                ends.iter().for_each(|end| _ = handle_close(end.handle));
+            }
+        }
+        for index in 0..self.count {
+            let app = self.children[index];
+            if app.role != Role::App || app.channel == 0 {
+                continue;
+            }
+            if let Ok(Some(request)) = self.connect(app.pid, app.registry_id) {
+                let end = HandleItem { handle: request, rights: BOTH_WAYS };
+                if send(app.channel, &Msg::NewChannels, &[end]) != Status::Ok {
+                    handle_close(request);
+                }
+            }
+        }
     }
 
     /// A test event from a program. It counts only under a test.
@@ -279,12 +355,19 @@ impl Init {
         if self.scenario == SCENARIO_NONE {
             return;
         }
-        if code == EVENT_REVOKE_WELCOME {
-            if let Some(permd) = self.permd_channel() {
-                // The PID is the one `init` started on this channel; the
-                // message could not name another.
-                let _ = send(permd, &Msg::TestCue { pid: from.pid, code }, &[]);
+        match code {
+            EVENT_REVOKE_WELCOME => {
+                if let Some(permd) = self.permd_channel() {
+                    // The PID is the one `init` started on this channel; the
+                    // message could not name another.
+                    let _ = send(permd, &Msg::TestCue { pid: from.pid, code }, &[]);
+                }
             }
+            // The test run has the broker ended, in `init`'s name.
+            EVENT_KILL_BROKER if self.permd_process != 0 => {
+                let _ = process_kill(self.permd_process, actor::INIT);
+            }
+            _ => {}
         }
     }
 
@@ -306,12 +389,18 @@ impl Init {
         }
     }
 
-    /// Listens to the programs for as long as the system runs.
+    /// Listens to the programs, and watches `permd`, for as long as the
+    /// system runs.
     fn serve(&mut self) -> ! {
         loop {
-            let mut items = [WaitItem::default(); CHILDREN_MAX];
-            let mut who = [0usize; CHILDREN_MAX];
+            let mut items = [WaitItem::default(); CHILDREN_MAX + 1];
+            let mut who = [0usize; CHILDREN_MAX + 1];
             let mut count = 0;
+            if self.permd_process != 0 {
+                items[0] = WaitItem { handle: self.permd_process, signals: EXITED, observed: 0 };
+                count = 1;
+            }
+            let watched = count;
             for (index, child) in self.children[..self.count].iter().enumerate() {
                 if child.channel != 0 {
                     items[count] = WaitItem { handle: child.channel, signals: READABLE | PEER_CLOSED, observed: 0 };
@@ -326,7 +415,13 @@ impl Init {
                 out!("SK:INIT:FAILED step=wait status={}", status.name());
                 rest();
             }
-            for (item, &index) in items[..count].iter().zip(&who) {
+            if watched == 1 && items[0].observed & EXITED != 0 {
+                // What was seen on the channels in the same moment is taken
+                // up at the next turn: the places have changed.
+                self.restart();
+                continue;
+            }
+            for (item, &index) in items[watched..count].iter().zip(&who[watched..count]) {
                 if item.observed != 0 {
                     self.hear(index, item.observed);
                 }
@@ -369,7 +464,9 @@ fn main() -> i32 {
         scenario: row.scenario,
         for_shell: None,
         permd: None,
-        children: [Child { pid: 0, channel: 0 }; CHILDREN_MAX],
+        permd_process: 0,
+        restarts: 0,
+        children: [NO_CHILD; CHILDREN_MAX],
         count: 0,
     };
     for program in row.programs {

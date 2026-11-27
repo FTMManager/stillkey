@@ -16,7 +16,7 @@ use crate::{bootfs, check, image, m2, m3, screen};
 pub const NAMES: &str =
     "m1-unit, m1-repro, m1-screen, m1-boot, m1-panic, m1-pge, m1-reject, m1-serial, m1-stalekey, m1, \
      m2-unit, m2-repro, m2-screen, m2-hello, m2-crash, m2-preempt, m2-prober, m2-kwrite, m2-kexec, m2-badfs, \
-     m2, m3-grant, m3-dup, m3-initexit or all";
+     m2, m3-grant, m3-dup, m3-brokerkill, m3-brokerloop, m3-initexit or all";
 
 pub struct TestOpts {
     pub release: bool,
@@ -72,6 +72,8 @@ pub fn run(name: &str, o: &TestOpts) -> Result<(), String> {
         "m2-badfs" => boots(&[badfs_boot]),
         "m3-grant" => boots(&[m3::grant_boot]),
         "m3-dup" => boots(&[m3::dup_boot]),
+        "m3-brokerkill" => boots(&[m3::brokerkill_boot]),
+        "m3-brokerloop" => boots(&[brokerloop_boot]),
         "m3-initexit" => boots(&[initexit_boot]),
         "m1" => check::require_present().and_then(|_| m1_suite(o)),
         "m2" => check::require_present().and_then(|_| m2_suite(o)),
@@ -671,6 +673,32 @@ fn initexit_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String
         expect_status(&outcome, 37)?;
         loader_digest(lines, art)?;
         frames_add_up(lines)?;
+        let why = "system service lost: init";
+        if !lines.iter().any(|line| line.starts_with("SK:KERNEL:PANIC") && line.contains(why)) {
+            return Err(format!("no PANIC line with `{why}`"));
+        }
+        Ok(())
+    })();
+    report(o, name, round, &outcome, &kept, &verdict);
+    verdict
+}
+
+/// `m3-brokerloop` (D-S-9): `permd` is ended six times. `init` starts a new
+/// one five times, each the next process of the run; at the sixth end it
+/// gives up and ends, and the kernel stops as in `m3-initexit`.
+fn brokerloop_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String> {
+    let name = "m3-brokerloop";
+    let (outcome, kept) = boot_image(o, art, name, "qemu_exit=on test=m3-brokerloop", true)?;
+    let lines = &outcome.lines;
+    let verdict = (|| {
+        check_expect(lines, name)?;
+        expect_status(&outcome, 37)?;
+        loader_digest(lines, art)?;
+        let count = |start: &str, name: &str| lines.iter().filter(|l| l.starts_with(start) && l.contains(name)).count();
+        let (started, ended) = (count("SK:KERNEL:SPAWN ", " name=permd "), count("SK:KERNEL:KILLED ", " name=permd"));
+        if (started, ended) != (6, 6) {
+            return Err(format!("permd was started {started} times and ended {ended} times, expected 6 and 6"));
+        }
         let why = "system service lost: init";
         if !lines.iter().any(|line| line.starts_with("SK:KERNEL:PANIC") && line.contains(why)) {
             return Err(format!("no PANIC line with `{why}`"));

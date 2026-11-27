@@ -162,16 +162,24 @@ const SECRET: &str = "read /docs/secret.txt";
 const ABSENT: &str = "read /docs/absent.txt";
 const LARGE: &str = "read /docs/large.bin";
 
-/// Which of the two runs: the scenario's name, which is also the policy's,
-/// and whether grants carry `DUPLICATE`.
+/// The `permd` that `init` starts first, and the one it starts when that one
+/// was ended: the sixth process of the run.
+const PERMD_PID: u64 = 2;
+const SECOND_PERMD_PID: u64 = 6;
+
+/// Which of the runs: the scenario's name, which is also the policy's,
+/// whether grants carry `DUPLICATE`, and whether `notes` has `permd` ended
+/// in the middle of the run (`m3-brokerkill`).
 #[derive(Clone, Copy)]
 pub struct Variant {
     pub scenario: &'static str,
     pub duplicate: bool,
+    pub restart: bool,
 }
 
-pub const M3: Variant = Variant { scenario: "m3", duplicate: false };
-pub const M3_DUP: Variant = Variant { scenario: "m3-dup", duplicate: true };
+pub const M3: Variant = Variant { scenario: "m3", duplicate: false, restart: false };
+pub const M3_DUP: Variant = Variant { scenario: "m3-dup", duplicate: true, restart: false };
+pub const M3_BROKERKILL: Variant = Variant { scenario: "m3-brokerkill", duplicate: false, restart: true };
 
 /// The files of the image that the run reads or must not show.
 pub struct Files {
@@ -199,7 +207,7 @@ fn notes_lines(v: &Variant, files: &Files) -> Vec<String> {
     } else {
         ("N08 delegate duplicate=ACCESS_DENIED send=ACCESS_DENIED read=OK", "N12 revoked stat=REVOKED read=REVOKED")
     };
-    vec![
+    let mut lines = vec![
         "N01 guess held=2 wrong_type=2 bad_handle=12286 ok=0 other=0".to_string(),
         "N02 reuse closed=BAD_HANDLE,BAD_HANDLE new=0x2002,0x2003".to_string(),
         format!("N03 wrongtype {wrongtype} handles=2"),
@@ -215,7 +223,19 @@ fn notes_lines(v: &Variant, files: &Files) -> Vec<String> {
         "N13 request status=OK".to_string(),
         "N14 again old=REVOKED new=OK".to_string(),
         "NOTES_DONE checks=14".to_string(),
-    ]
+    ];
+    if v.restart {
+        // After N05 the broker is ended, and the run goes another way.
+        lines.truncate(5);
+        let rest = [
+            "N20 broker read=REVOKED channel=PEER_CLOSED",
+            "N21 request status=OK",
+            "N22 read=OK",
+            "NOTES_DONE checks=8",
+        ];
+        lines.extend(rest.map(str::to_string));
+    }
+    lines
 }
 
 /// The lines the three services print, each with the PID it came from. A
@@ -249,7 +269,13 @@ struct Want {
     grant: Option<usize>,
 }
 
-fn want(kind: &'static str, object: &'static str, actor: &str, reason: Option<&'static str>, grant: Option<usize>) -> Want {
+fn want(
+    kind: &'static str,
+    object: &'static str,
+    actor: &str,
+    reason: Option<&'static str>,
+    grant: Option<usize>,
+) -> Want {
     Want { kind, object, actor: actor.to_string(), reason, grant }
 }
 
@@ -304,6 +330,20 @@ fn audit_sequence(entries: &[AuditLine], wanted: &[Want], pid: u64, name: &str) 
 pub fn check_grant_run(lines: &[String], log: &str, v: &Variant, files: &Files) -> Result<(), String> {
     let apps = app_lines(lines);
 
+    // Whether `permd` was ended and started again, each once or not at all.
+    let killed: Vec<&String> = lines.iter().filter(|line| line.starts_with("SK:KERNEL:KILLED ")).collect();
+    let second = format!("SK:KERNEL:SPAWN pid={SECOND_PERMD_PID} name=permd class=System ");
+    if v.restart {
+        if killed != [&format!("SK:KERNEL:KILLED pid={PERMD_PID} name=permd")] {
+            return Err(format!("the KILLED lines are {killed:?}, expected one, for permd"));
+        }
+        if !lines.iter().any(|line| line.starts_with(&second)) {
+            return Err("no second SPAWN of permd".to_string());
+        }
+    } else if let Some(line) = killed.first() {
+        return Err(format!("a line the run should not have: {line}"));
+    }
+
     // What `notes` printed: these lines, and no other.
     let printed: Vec<&str> = apps.iter().filter(|app| app.name == "notes").map(|app| app.text).collect();
     let expected = notes_lines(v, files);
@@ -321,27 +361,54 @@ pub fn check_grant_run(lines: &[String], log: &str, v: &Variant, files: &Files) 
         return Err(format!("a line of notes that is not from pid {NOTES_PID}"));
     }
 
-    // The audit log, entry by entry.
-    let entries = audit_lines(log)?;
+    // The audit log, entry by entry. All entries are about `notes`, but for
+    // the end of `permd` where the run has one.
+    let (entries, others): (Vec<AuditLine>, Vec<AuditLine>) =
+        audit_lines(log)?.into_iter().partition(|entry| entry.pid == NOTES_PID);
+    let ended = others.iter().find(|entry| {
+        v.restart
+            && entry.kind == "ended"
+            && (entry.pid, entry.name.as_str()) == (PERMD_PID, "permd")
+            && (entry.grant, entry.object.as_str()) == (None, "-")
+            && (entry.actor.as_str(), entry.reason.as_deref()) == ("init", None)
+    });
+    if let Some(other) = others.iter().find(|other| ended.is_none_or(|ended| ended.seq != other.seq)) {
+        return Err(format!("an audit entry that the run should not have: seq={} kind={}", other.seq, other.kind));
+    }
     let policy = format!("policy:{}", v.scenario);
-    let wanted = [
-        want("asked", WELCOME, "permd", None, None),
-        want("granted", WELCOME, &policy, None, Some(0)),
-        want("asked", SECRET, "permd", None, None),
-        want("denied", SECRET, &policy, None, None),
-        want("asked", ABSENT, "permd", None, None),
-        want("denied", ABSENT, "permd", Some("no-file"), None),
-        want("asked", LARGE, "permd", None, None),
-        want("granted", LARGE, &policy, None, Some(1)),
-        want("revoked", WELCOME, &policy, None, Some(0)),
-        want("asked", WELCOME, "permd", None, None),
-        want("granted", WELCOME, &policy, None, Some(2)),
-    ];
+    let wanted = if v.restart {
+        vec![
+            want("asked", WELCOME, "permd", None, None),
+            want("granted", WELCOME, &policy, None, Some(0)),
+            // The control handle closed with the `permd` that held it.
+            want("revoked", WELCOME, "kernel", Some("broker-exit"), Some(0)),
+            want("asked", WELCOME, "permd", None, None),
+            want("granted", WELCOME, &policy, None, Some(1)),
+        ]
+    } else {
+        vec![
+            want("asked", WELCOME, "permd", None, None),
+            want("granted", WELCOME, &policy, None, Some(0)),
+            want("asked", SECRET, "permd", None, None),
+            want("denied", SECRET, &policy, None, None),
+            want("asked", ABSENT, "permd", None, None),
+            want("denied", ABSENT, "permd", Some("no-file"), None),
+            want("asked", LARGE, "permd", None, None),
+            want("granted", LARGE, &policy, None, Some(1)),
+            want("revoked", WELCOME, &policy, None, Some(0)),
+            want("asked", WELCOME, "permd", None, None),
+            want("granted", WELCOME, &policy, None, Some(2)),
+        ]
+    };
     let ids = audit_sequence(&entries, &wanted, NOTES_PID, "notes")?;
-    // Then, when `notes` has ended, one `released` for each of the three
-    // grants, the revoked one included, in the order its handles closed.
+    // Then, when `notes` has ended, one `released` for each of its grants,
+    // the revoked one included, in the order its handles closed.
     let released = &entries[wanted.len()..];
-    let mut left: Vec<(u64, &str)> = vec![(ids[0], WELCOME), (ids[1], LARGE), (ids[2], WELCOME)];
+    let mut left: Vec<(u64, &str)> = if v.restart {
+        vec![(ids[0], WELCOME), (ids[1], WELCOME)]
+    } else {
+        vec![(ids[0], WELCOME), (ids[1], LARGE), (ids[2], WELCOME)]
+    };
     for entry in released {
         let plain = entry.kind == "released"
             && (entry.pid, entry.name.as_str()) == (NOTES_PID, "notes")
@@ -350,7 +417,12 @@ pub fn check_grant_run(lines: &[String], log: &str, v: &Variant, files: &Files) 
         let found = left.iter().position(|&(id, object)| plain && entry.grant == Some(id) && entry.object == object);
         match found {
             Some(at) => _ = left.remove(at),
-            None => return Err(format!("an audit entry that the run should not have: seq={} kind={}", entry.seq, entry.kind)),
+            None => {
+                return Err(format!(
+                    "an audit entry that the run should not have: seq={} kind={}",
+                    entry.seq, entry.kind
+                ));
+            }
         }
     }
     if let Some((id, _)) = left.first() {
@@ -361,10 +433,31 @@ pub fn check_grant_run(lines: &[String], log: &str, v: &Variant, files: &Files) 
     let log_lines: Vec<&str> = log.lines().collect();
     let place = |what: &str, found: Option<usize>| found.ok_or_else(|| format!("no {what} line"));
     let first_audit = place("AUDIT", log_lines.iter().position(|line| line.starts_with("AUDIT ")))?;
-    let policy_line = format!("SK:APP:OUT pid=2 name=permd | SK:PERMD:POLICY name={}", v.scenario);
+    let policy_text = format!("SK:PERMD:POLICY name={}", v.scenario);
+    let policy_line = format!("SK:APP:OUT pid={PERMD_PID} name=permd | {policy_text}");
     let policy_at = place("SK:PERMD:POLICY", log_lines.iter().position(|line| *line == policy_line))?;
     if policy_at > first_audit {
         return Err("the first AUDIT line comes before the SK:PERMD:POLICY line".to_string());
+    }
+    if v.restart {
+        // The end of `permd` and what it took with it are one step of the
+        // kernel; the new `permd` has its policy before it answers.
+        let ended = ended.ok_or("no `ended` audit entry for permd")?;
+        if ended.seq + 1 != entries[2].seq {
+            return Err(format!(
+                "the `ended` entry of permd (seq={}) is not directly before the revocation",
+                ended.seq
+            ));
+        }
+        let audit_at =
+            |seq: u64| log_lines.iter().position(|line| AuditLine::parse(line).is_some_and(|e| e.seq == seq));
+        let second_line = format!("SK:APP:OUT pid={SECOND_PERMD_PID} name=permd | {policy_text}");
+        let second_at = place("second SK:PERMD:POLICY", log_lines.iter().position(|line| *line == second_line))?;
+        if audit_at(ended.seq) > Some(second_at) || audit_at(entries[3].seq) < Some(second_at) {
+            return Err(
+                "the second SK:PERMD:POLICY line is not between the end of permd and the next request".to_string()
+            );
+        }
     }
     let exit = format!("SK:KERNEL:EXIT pid={NOTES_PID} name=notes code=0");
     let exit_at = place("EXIT line of notes", log_lines.iter().position(|line| *line == exit))?;
@@ -378,10 +471,16 @@ pub fn check_grant_run(lines: &[String], log: &str, v: &Variant, files: &Files) 
 
     // What the services printed: `permd` its policy and its one revocation.
     let services = service_lines(lines, &apps)?;
-    let permd: Vec<&str> = services.iter().filter(|(_, text)| text.starts_with("SK:PERMD:")).map(|&(_, t)| t).collect();
+    // With a restart, each `permd` printed its policy and nothing else.
+    let permd: Vec<(u64, &str)> = services.iter().filter(|(_, text)| text.starts_with("SK:PERMD:")).copied().collect();
     let revoke = format!("SK:PERMD:REVOKE grant={} first=OK second=OK", ids[0]);
-    if permd != [&policy_line["SK:APP:OUT pid=2 name=permd | ".len()..], revoke.as_str()] {
-        return Err(format!("permd printed {permd:?}, expected its policy and `{revoke}`"));
+    let expected = if v.restart {
+        [(PERMD_PID, policy_text.as_str()), (SECOND_PERMD_PID, policy_text.as_str())]
+    } else {
+        [(PERMD_PID, policy_text.as_str()), (PERMD_PID, revoke.as_str())]
+    };
+    if permd != expected {
+        return Err(format!("permd printed {permd:?}, expected {expected:?}"));
     }
 
     // The file nobody was allowed to read is nowhere in the log.
@@ -424,6 +523,12 @@ pub fn grant_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), Strin
 /// `m3-dup`: the same with grants that can be duplicated.
 pub fn dup_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String> {
     grant_run(o, art, round, &M3_DUP)
+}
+
+/// `m3-brokerkill`: `permd` is ended while `notes` holds a grant, and the
+/// `permd` that `init` starts in its place serves the next request.
+pub fn brokerkill_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String> {
+    grant_run(o, art, round, &M3_BROKERKILL)
 }
 
 #[cfg(test)]
@@ -645,7 +750,11 @@ mod run_tests {
         for line in &expected[3..7] {
             log.notes(line);
         }
-        log.notes(if flaw == Flaw::NotesLineWrong { "N08 delegate duplicate=OK send=OK read=OK" } else { &expected[7] });
+        log.notes(if flaw == Flaw::NotesLineWrong {
+            "N08 delegate duplicate=OK send=OK read=OK"
+        } else {
+            &expected[7]
+        });
         log.sk("SK:APP:OUT pid=4 name=ticker | tick 1");
         log.audit("asked", None, SECRET, "permd", None);
         match flaw {
@@ -684,7 +793,11 @@ mod run_tests {
         if flaw == Flaw::CrashedEntry {
             log.audit("crashed", None, "-", "kernel", None);
         }
-        log.sk(if flaw == Flaw::TickerGap { "SK:APP:OUT pid=4 name=ticker | tick 3" } else { "SK:APP:OUT pid=4 name=ticker | tick 2" });
+        log.sk(if flaw == Flaw::TickerGap {
+            "SK:APP:OUT pid=4 name=ticker | tick 3"
+        } else {
+            "SK:APP:OUT pid=4 name=ticker | tick 2"
+        });
         if flaw == Flaw::ReleasedBeforeExit {
             log.audit("released", Some(1), WELCOME, "kernel", None);
         }
@@ -750,6 +863,162 @@ mod run_tests {
                 assert!(error.contains(why), "expected `{why}`, got `{error}`");
             }
         }
+    }
+
+    /// One way a run of `m3-brokerkill` can be wrong.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Broken {
+        None,
+        NotKilled,
+        KilledTwice,
+        NotStartedAgain,
+        EndedMissing,
+        EndedByKernel,
+        EndedLate,
+        RevokedByPolicy,
+        NotRevoked,
+        GrantIdReused,
+        OldHandleReads,
+        SecondPolicyFromFirst,
+        SecondPolicyLate,
+        RevokeLine,
+    }
+
+    /// A run of `m3-brokerkill` as the serial log holds it, with one flaw or
+    /// none.
+    fn restart_run(flaw: Broken) -> (Vec<String>, String) {
+        let v = &M3_BROKERKILL;
+        let policy = "policy:m3-brokerkill";
+        let policy_text = "SK:PERMD:POLICY name=m3-brokerkill";
+        let expected = notes_lines(v, &files());
+        let mut log = Log { lines: Vec::new(), seq: 0 };
+        let ended = |log: &mut Log, actor: &str| {
+            log.seq += 1;
+            log.lines.push(format!(
+                "AUDIT seq={} t={} kind=ended pid=2 name=permd grant=- object=\"-\" actor={actor}",
+                log.seq,
+                3000 + 10 * log.seq
+            ));
+        };
+
+        log.sk("SK:KERNEL:SPAWN pid=1 name=init class=System handles=1");
+        log.sk("SK:KERNEL:INIT pid=1");
+        log.sk("SK:KERNEL:SPAWN pid=2 name=permd class=System handles=1");
+        log.sk("SK:KERNEL:SPAWN pid=3 name=shell class=System handles=1");
+        log.sk("SK:KERNEL:SPAWN pid=4 name=ticker class=App handles=1");
+        log.sk("SK:KERNEL:SPAWN pid=5 name=notes class=App handles=1");
+        log.sk("SK:APP:OUT pid=1 name=init | SK:INIT:RUNNING");
+        log.sk(&format!("SK:APP:OUT pid=2 name=permd | {policy_text}"));
+        log.sk("SK:APP:OUT pid=3 name=shell | SK:SHELL:READY");
+        for line in &expected[..3] {
+            log.notes(line);
+        }
+        log.audit("asked", None, WELCOME, "permd", None);
+        log.audit("granted", Some(1), WELCOME, policy, None);
+        log.notes(&expected[3]);
+        log.notes(&expected[4]);
+        log.sk("SK:APP:OUT pid=4 name=ticker | tick 1");
+        if flaw != Broken::NotKilled {
+            log.sk("SK:KERNEL:KILLED pid=2 name=permd");
+        }
+        if flaw == Broken::KilledTwice {
+            log.sk("SK:KERNEL:KILLED pid=3 name=shell");
+        }
+        match flaw {
+            Broken::EndedMissing | Broken::EndedLate => {}
+            Broken::EndedByKernel => ended(&mut log, "kernel"),
+            _ => ended(&mut log, "init"),
+        }
+        match flaw {
+            Broken::RevokedByPolicy => log.audit("revoked", Some(1), WELCOME, policy, None),
+            Broken::NotRevoked => {}
+            _ => log.audit("revoked", Some(1), WELCOME, "kernel", Some("broker-exit")),
+        }
+        if flaw == Broken::EndedLate {
+            ended(&mut log, "init");
+        }
+        log.sk("SK:KERNEL:REAPED pid=2 frames=30");
+        if flaw != Broken::NotStartedAgain {
+            log.sk("SK:KERNEL:SPAWN pid=6 name=permd class=System handles=1");
+        }
+        let second = match flaw {
+            Broken::SecondPolicyFromFirst => format!("SK:APP:OUT pid=2 name=permd | {policy_text}"),
+            _ => format!("SK:APP:OUT pid=6 name=permd | {policy_text}"),
+        };
+        if flaw != Broken::SecondPolicyLate {
+            log.sk(&second);
+        }
+        log.notes(if flaw == Broken::OldHandleReads { "N20 broker read=OK channel=PEER_CLOSED" } else { &expected[5] });
+        log.audit("asked", None, WELCOME, "permd", None);
+        if flaw == Broken::SecondPolicyLate {
+            log.sk(&second);
+        }
+        let again = if flaw == Broken::GrantIdReused { 1 } else { 2 };
+        log.audit("granted", Some(again), WELCOME, policy, None);
+        if flaw == Broken::RevokeLine {
+            log.sk("SK:APP:OUT pid=6 name=permd | SK:PERMD:REVOKE grant=2 first=OK second=OK");
+        }
+        for line in &expected[6..] {
+            log.notes(line);
+        }
+        log.sk("SK:APP:OUT pid=4 name=ticker | tick 2");
+        log.sk("SK:KERNEL:EXIT pid=5 name=notes code=0");
+        log.audit("released", Some(1), WELCOME, "kernel", None);
+        log.audit("released", Some(again), WELCOME, "kernel", None);
+        log.sk("SK:KERNEL:REAPED pid=5 frames=40");
+        let sk = log.lines.iter().filter(|line| line.starts_with("SK:")).cloned().collect();
+        (sk, log.lines.join("\r\n") + "\r\n")
+    }
+
+    #[test]
+    fn a_run_in_which_the_broker_is_ended_and_started_again_passes() {
+        let (lines, log) = restart_run(Broken::None);
+        assert_eq!(check_grant_run(&lines, &log, &M3_BROKERKILL, &files()), Ok(()));
+        // It is no run of `m3`, and a run of `m3` is no run of it.
+        assert!(check_grant_run(&lines, &log, &M3, &files()).is_err());
+        let (lines, log) = run(&M3, Flaw::None);
+        assert!(check_grant_run(&lines, &log, &M3_BROKERKILL, &files()).is_err());
+    }
+
+    #[test]
+    fn each_flaw_of_the_restart_fails_the_run_for_its_own_reason() {
+        let flaws = [
+            (Broken::NotKilled, "the KILLED lines are []"),
+            (Broken::KilledTwice, "the KILLED lines are ["),
+            (Broken::NotStartedAgain, "no second SPAWN of permd"),
+            (Broken::EndedMissing, "no `ended` audit entry for permd"),
+            (Broken::EndedByKernel, "should not have: seq=3 kind=ended"),
+            (Broken::EndedLate, "is not directly before the revocation"),
+            (Broken::RevokedByPolicy, "it has actor=policy:m3-brokerkill reason=-"),
+            (Broken::NotRevoked, "it is kind=asked"),
+            (Broken::GrantIdReused, "grant id 1 was used before"),
+            (Broken::OldHandleReads, "notes printed `N20 broker read=OK"),
+            (Broken::SecondPolicyFromFirst, "no second SK:PERMD:POLICY line"),
+            (Broken::SecondPolicyLate, "is not between the end of permd and the next request"),
+            (Broken::RevokeLine, "permd printed"),
+        ];
+        for (flaw, why) in flaws {
+            let (lines, log) = restart_run(flaw);
+            let error = check_grant_run(&lines, &log, &M3_BROKERKILL, &files()).expect_err(why);
+            assert!(error.contains(why), "expected `{why}`, got `{error}`");
+        }
+    }
+
+    #[test]
+    fn a_grant_run_with_a_killed_process_fails() {
+        let (mut lines, log) = run(&M3, Flaw::None);
+        lines.push("SK:KERNEL:KILLED pid=2 name=permd".to_string());
+        let error = check_grant_run(&lines, &log, &M3, &files()).unwrap_err();
+        assert!(error.contains("a line the run should not have"), "{error}");
+    }
+
+    #[test]
+    fn the_restart_run_prints_eight_checks() {
+        let lines = notes_lines(&M3_BROKERKILL, &files());
+        assert_eq!(lines.len(), 9);
+        assert_eq!(lines[..5], notes_lines(&M3, &files())[..5]);
+        assert_eq!(lines[5], "N20 broker read=REVOKED channel=PEER_CLOSED");
+        assert_eq!(lines[8], "NOTES_DONE checks=8");
     }
 
     #[test]

@@ -7,11 +7,14 @@
 #![no_std]
 #![no_main]
 
-use libstill::abi::msg::{EVENT_REVOKE_WELCOME, LAUNCH_SELF_TEST, MAX_MESSAGE, Msg, SCENARIO_M3_DUP};
+use libstill::abi::msg::{
+    EVENT_KILL_BROKER, EVENT_REVOKE_WELCOME, LAUNCH_SELF_TEST, MAX_MESSAGE, Msg, SCENARIO_M3_BROKERKILL,
+    SCENARIO_M3_BROKERLOOP, SCENARIO_M3_DUP,
+};
 use libstill::abi::rights::{DUPLICATE, READ, TRANSFER};
 use libstill::abi::{DEADLINE_NOW, FIRST_HANDLE, HandleItem, Status, TICK_NS, action, actor, guess, signals};
 use libstill::{
-    alloc_bytes, channel_create, channel_write, dir_open, file_read, file_stat, grant_create, handle_close,
+    alloc_bytes, channel_create, channel_write, clock, dir_open, file_read, file_stat, grant_create, handle_close,
     handle_duplicate, out, process_spawn, recv, send, sleep, wait,
 };
 use sha2::{Digest, Sha256};
@@ -28,6 +31,8 @@ const LARGE_BUFFER: usize = 200 << 10;
 const SWEEP_END: u32 = 8192;
 /// How long the self-test waits for a revocation to arrive.
 const REVOKE_WAIT_TICKS: u32 = 500;
+/// How long it waits for the end of `permd`, and for the one that follows.
+const BROKER_WAIT_NS: u64 = 5 * SECOND_NS;
 
 /// Asks `permd` to read the file at `path`. Gives the answer and, when it is
 /// `OK`, the handle of the grant.
@@ -200,9 +205,65 @@ fn large_line(request: u32, held: &mut Held) {
     out!("N11 large first={first} bytes={len} sha256={digest}");
 }
 
+/// The request end that `init` sends when a new `permd` runs.
+fn new_request() -> Option<u32> {
+    let mut bytes = [0u8; MAX_MESSAGE];
+    let mut handles = [0u32; 1];
+    wait(BOOTSTRAP, signals::READABLE, clock() + BROKER_WAIT_NS).ok()?;
+    match recv(BOOTSTRAP, &mut bytes, &mut handles) {
+        Ok((Some(Msg::NewChannels), 1)) => Some(handles[0]),
+        Ok((_, count)) => {
+            handles[..count].iter().for_each(|&handle| _ = handle_close(handle));
+            None
+        }
+        Err(_) => None,
+    }
+}
+
+/// N20 to N22 (`m3-brokerkill`): a grant ends with the `permd` that made it,
+/// and the `permd` that follows serves the next request.
+fn broker_lines(request: u32, welcome: u32) -> i32 {
+    let _ = send(BOOTSTRAP, &Msg::TestEvent { code: EVENT_KILL_BROKER }, &[]);
+    let channel = match wait(request, signals::PEER_CLOSED, clock() + BROKER_WAIT_NS) {
+        Ok(set) if set & signals::PEER_CLOSED != 0 => "PEER_CLOSED",
+        Ok(_) => "OPEN",
+        Err(status) => status.name(),
+    };
+    out!("N20 broker read={} channel={channel}", name(read_one(welcome)));
+    handle_close(request);
+
+    let (status, grant) = ask(new_request().unwrap_or(0), WELCOME);
+    out!("N21 request status={}", status.name());
+    out!("N22 read={}", name(read_one(grant.unwrap_or(0))));
+    out!("NOTES_DONE checks=8");
+    0
+}
+
+/// `m3-brokerloop`: has `permd` ended six times. `init` answers each of the
+/// first five with a new `permd` and a new request end, and the sixth with
+/// its own end (D-S-9), so nothing comes after the line printed here.
+fn broker_loop(mut request: u32) -> ! {
+    let mut restarts = 0u32;
+    for _ in 0..5 {
+        let _ = send(BOOTSTRAP, &Msg::TestEvent { code: EVENT_KILL_BROKER }, &[]);
+        let Some(next) = new_request() else {
+            break;
+        };
+        handle_close(request);
+        request = next;
+        restarts += 1;
+    }
+    out!("N30 broker restarts={restarts}");
+    let _ = send(BOOTSTRAP, &Msg::TestEvent { code: EVENT_KILL_BROKER }, &[]);
+    loop {
+        sleep(SECOND_NS);
+    }
+}
+
 /// The checks of docs/11 section 9, in order. `request` is 0 when `init`
 /// sent no request channel.
-fn self_test(request: u32, duplicate: bool) -> i32 {
+fn self_test(request: u32, scenario: u32) -> i32 {
+    let duplicate = scenario == SCENARIO_M3_DUP;
     let mut held = Held { values: [0; 8], count: 0 };
     held.add(BOOTSTRAP);
     held.add(request);
@@ -230,6 +291,9 @@ fn self_test(request: u32, duplicate: bool) -> i32 {
     match digest_of(welcome) {
         Ok((bytes, digest)) => out!("N05 read bytes={bytes} sha256={digest}"),
         Err(status) => out!("N05 read status={}", status.name()),
+    }
+    if scenario == SCENARIO_M3_BROKERKILL {
+        return broker_lines(request, welcome);
     }
 
     guess_line("N06", &held);
@@ -335,7 +399,11 @@ fn main() -> i32 {
         }
     };
     if flags & LAUNCH_SELF_TEST != 0 {
-        return self_test(request.unwrap_or(0), scenario == SCENARIO_M3_DUP);
+        let request = request.unwrap_or(0);
+        return match scenario {
+            SCENARIO_M3_BROKERLOOP => broker_loop(request),
+            _ => self_test(request, scenario),
+        };
     }
     match request {
         Some(request) => show(request),

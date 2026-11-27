@@ -34,6 +34,7 @@ pub const SCENARIO_M3: u32 = 1;
 pub const SCENARIO_M3_DUP: u32 = 2;
 pub const SCENARIO_M3_BROKERKILL: u32 = 3;
 pub const SCENARIO_M3_PROBER: u32 = 4;
+pub const SCENARIO_M3_BROKERLOOP: u32 = 5;
 
 /// `Launch.flags`: run the self-test before the main work.
 pub const LAUNCH_SELF_TEST: u32 = 1;
