@@ -10,6 +10,8 @@ mod image;
 mod inspect;
 mod m2;
 mod m3;
+#[cfg(test)]
+mod png;
 mod qemu;
 mod screen;
 mod script;
