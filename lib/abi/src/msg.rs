@@ -15,6 +15,9 @@ pub const T_NEW_CLIENT: u32 = 2;
 pub const T_NEW_CHANNELS: u32 = 3;
 pub const T_TEST_EVENT: u32 = 4;
 pub const T_TEST_CUE: u32 = 5;
+/// `desktop` to `init`: the first frame is on the screen (docs/12 section
+/// 8.5).
+pub const T_READY: u32 = 9;
 pub const T_REQUEST: u32 = 10;
 pub const T_REPLY: u32 = 11;
 pub const T_ASK: u32 = 20;
@@ -35,9 +38,28 @@ pub const SCENARIO_M3_DUP: u32 = 2;
 pub const SCENARIO_M3_BROKERKILL: u32 = 3;
 pub const SCENARIO_M3_PROBER: u32 = 4;
 pub const SCENARIO_M3_BROKERLOOP: u32 = 5;
+/// The scenarios of the desktop (docs/12 section 8.5).
+pub const SCENARIO_M4: u32 = 16;
+pub const SCENARIO_M4_TWOGRANTS: u32 = 17;
+pub const SCENARIO_M4_IMPOSTER: u32 = 18;
+pub const SCENARIO_M4_WBPROBE: u32 = 19;
+pub const SCENARIO_M4_DESKTOPKILL: u32 = 20;
+pub const SCENARIO_M4_CONTRAST: u32 = 21;
+pub const SCENARIO_M4_DEBUG: u32 = 22;
+pub const SCENARIO_M4_MODE: u32 = 23;
 
 /// `Launch.flags`: run the self-test before the main work.
 pub const LAUNCH_SELF_TEST: u32 = 1;
+/// A window channel follows the request channel in the handles.
+pub const LAUNCH_WINDOW: u32 = 2;
+/// For `permd`: answers come from the desktop's prompt (D-S-11).
+pub const LAUNCH_DESKTOP: u32 = 4;
+/// `ui.contrast=high` was given.
+pub const LAUNCH_CONTRAST: u32 = 8;
+/// `debug=registers` was given.
+pub const LAUNCH_DEBUG: u32 = 16;
+/// For the Workbench: run the probe.
+pub const LAUNCH_PROBE: u32 = 32;
 
 /// `TestEvent.code` and `TestCue.code`.
 pub const EVENT_REVOKE_WELCOME: u32 = 1;
@@ -61,6 +83,7 @@ pub enum Msg<'a> {
     NewChannels,
     TestEvent { code: u32 },
     TestCue { pid: u64, code: u32 },
+    Ready,
     Request { action: u32, path: &'a [u8] },
     Reply { status: u32 },
     Ask { request_id: u64, pid: u64, registry_id: u32, action: u32, path: &'a [u8] },
@@ -104,6 +127,7 @@ impl<'a> Msg<'a> {
                 w.u64(pid)?;
                 w.u32(code)?;
             }
+            Msg::Ready => w.u32(T_READY)?,
             Msg::Request { action, path } => {
                 w.u32(T_REQUEST)?;
                 w.u32(action)?;
@@ -165,6 +189,7 @@ impl<'a> Msg<'a> {
             T_NEW_CHANNELS => Msg::NewChannels,
             T_TEST_EVENT => Msg::TestEvent { code: r.u32()? },
             T_TEST_CUE => Msg::TestCue { pid: r.u64()?, code: r.u32()? },
+            T_READY => Msg::Ready,
             T_REQUEST => Msg::Request { action: r.u32()?, path: r.path()? },
             T_REPLY => Msg::Reply { status: r.u32()? },
             T_ASK => Msg::Ask {

@@ -24,6 +24,7 @@ fn samples() -> Vec<(Vec<u8>, u32)> {
         (Msg::NewChannels, T_NEW_CHANNELS),
         (Msg::TestEvent { code: 2 }, T_TEST_EVENT),
         (Msg::TestCue { pid: 5, code: 1 }, T_TEST_CUE),
+        (Msg::Ready, T_READY),
         (Msg::Request { action: 1, path: b"/docs/welcome.txt" }, T_REQUEST),
         (Msg::Request { action: 1, path: b"" }, T_REQUEST),
         (Msg::Request { action: 1, path: &long }, T_REQUEST),
@@ -56,7 +57,7 @@ fn every_type_makes_the_round_trip_and_starts_with_its_number() {
     let samples = samples();
     let mut kinds: Vec<u32> = samples.iter().map(|(_, kind)| *kind).collect();
     kinds.dedup();
-    assert_eq!(kinds, [1, 2, 3, 4, 5, 10, 11, 20, 21, 22, 23, 30, 31, 32, 33, 34, 35]);
+    assert_eq!(kinds, [1, 2, 3, 4, 5, 9, 10, 11, 20, 21, 22, 23, 30, 31, 32, 33, 34, 35]);
     for (bytes, kind) in &samples {
         assert_eq!(u32::from_le_bytes(bytes[..4].try_into().unwrap()), *kind);
         assert!(bytes.len() <= MAX_MESSAGE);
@@ -111,7 +112,7 @@ fn what_does_not_fit_is_not_encoded() {
 
 #[test]
 fn a_message_of_an_unknown_type_or_with_a_false_length_is_refused() {
-    for kind in [0u32, 6, 9, 12, 19, 24, 29, 36, u32::MAX] {
+    for kind in [0u32, 6, 8, 12, 19, 24, 29, 36, u32::MAX] {
         assert_eq!(Msg::decode(&kind.to_le_bytes()), None, "type {kind}");
     }
     // path_len says more, less, and far more than the bytes that follow.
@@ -174,6 +175,24 @@ fn a_list_builder_refuses_what_does_not_fit_and_stays_as_it_was() {
 fn the_codes_inside_messages() {
     assert_eq!((SCENARIO_NONE, SCENARIO_M3, SCENARIO_M3_DUP, SCENARIO_M3_BROKERKILL, SCENARIO_M3_PROBER), (0, 1, 2, 3, 4));
     assert_eq!(LAUNCH_SELF_TEST, 1);
+    // docs/12 section 8.5.
+    assert_eq!(
+        (LAUNCH_WINDOW, LAUNCH_DESKTOP, LAUNCH_CONTRAST, LAUNCH_DEBUG, LAUNCH_PROBE),
+        (2, 4, 8, 16, 32)
+    );
+    assert_eq!(
+        [
+            SCENARIO_M4,
+            SCENARIO_M4_TWOGRANTS,
+            SCENARIO_M4_IMPOSTER,
+            SCENARIO_M4_WBPROBE,
+            SCENARIO_M4_DESKTOPKILL,
+            SCENARIO_M4_CONTRAST,
+            SCENARIO_M4_DEBUG,
+            SCENARIO_M4_MODE,
+        ],
+        [16, 17, 18, 19, 20, 21, 22, 23]
+    );
     assert_eq!((EVENT_REVOKE_WELCOME, EVENT_KILL_BROKER, EVENT_FLOOD_IN_PLACE), (1, 2, 3));
     assert_eq!((OUTCOME_GRANTED, OUTCOME_NO_FILE), (1, 2));
 }
