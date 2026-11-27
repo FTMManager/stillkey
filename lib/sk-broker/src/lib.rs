@@ -7,6 +7,7 @@
 
 pub mod admin;
 pub mod clients;
+pub mod operator;
 pub mod policy;
 
 /// The longest path a request can name: `/` and a path of the image.

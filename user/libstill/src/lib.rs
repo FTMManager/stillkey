@@ -13,11 +13,11 @@ pub use stillkey_abi as abi;
 use stillkey_abi::diag::{AuditNote, FileStat};
 use stillkey_abi::msg::{MAX_MESSAGE, Msg};
 use stillkey_abi::{
-    DEBUG_BUDGET_PER_SECOND, DEBUG_WRITE_MAX, HandleItem, MESSAGE_MAX_HANDLES, SYS_ABI_VERSION, SYS_CHANNEL_CREATE, SYS_CHANNEL_READ,
-    SYS_CHANNEL_WRITE, SYS_CLOCK, SYS_DEBUG_WRITE, SYS_DIAG_NOTE, SYS_DIAG_READ, SYS_DIR_OPEN, SYS_EXIT,
-    SYS_FILE_READ, SYS_FILE_STAT, SYS_GRANT_CREATE, SYS_GRANT_REVOKE, SYS_HANDLE_CLOSE, SYS_HANDLE_DUPLICATE,
-    SYS_MEM_ALLOC, SYS_MEM_FREE, SYS_PROCESS_KILL, SYS_PROCESS_SPAWN, SYS_SLEEP, SYS_WAIT, SYS_WAIT_MANY, SYS_YIELD,
-    Status, WAIT_MANY_MAX, WaitItem,
+    DEBUG_BUDGET_PER_SECOND, DEBUG_WRITE_MAX, HandleItem, MESSAGE_MAX_HANDLES, SYS_ABI_VERSION, SYS_CHANNEL_CREATE,
+    SYS_CHANNEL_READ, SYS_CHANNEL_WRITE, SYS_CLOCK, SYS_CONSOLE_READ, SYS_DEBUG_WRITE, SYS_DIAG_NOTE, SYS_DIAG_READ,
+    SYS_DIR_OPEN, SYS_EXIT, SYS_FILE_READ, SYS_FILE_STAT, SYS_GRANT_CREATE, SYS_GRANT_REVOKE, SYS_HANDLE_CLOSE,
+    SYS_HANDLE_DUPLICATE, SYS_MEM_ALLOC, SYS_MEM_FREE, SYS_PROCESS_KILL, SYS_PROCESS_SPAWN, SYS_SLEEP, SYS_WAIT,
+    SYS_WAIT_MANY, SYS_YIELD, Status, WAIT_MANY_MAX, WaitItem,
 };
 
 /// One system call: `int 0x80`, number in `RAX`, arguments in `RDI`, `RSI`,
@@ -262,6 +262,14 @@ pub fn grant_revoke(control: u32, actor: u32) -> Status {
 pub fn diag_note(diag: u32, kind: u32, note: &AuditNote) -> Status {
     let raw = note.encode();
     status(syscall(SYS_DIAG_NOTE, [u64::from(diag), u64::from(kind), raw.as_ptr() as u64, raw.len() as u64, 0]).0)
+}
+
+/// Takes the bytes that were typed on the serial console and that nobody
+/// has read yet: at most `buf.len()` of them, and at most 256 with one
+/// call. Waits while there is none.
+pub fn console_read(console: u32, buf: &mut [u8]) -> Result<usize, Status> {
+    let args = [u64::from(console), buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0];
+    value(syscall(SYS_CONSOLE_READ, args).0).map(|count| count as usize)
 }
 
 /// Takes the next message of `channel` and reads it as one of the messages

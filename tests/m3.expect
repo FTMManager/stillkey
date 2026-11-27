@@ -24,6 +24,7 @@ SK:KERNEL:APIC mode=
 SK:KERNEL:TIMER hz=100 clock=ticks
 SK:KERNEL:SCHED_OK switches=6
 SK:KERNEL:BOOTFS entries=
+SK:KERNEL:CONSOLE irq=4 vector=0x24
 SK:KERNEL:SPAWN pid=1 name=init class=System handles=1
 SK:KERNEL:INIT pid=1
 SK:APP:OUT pid=1 name=init | SK:INIT:SCENARIO name=m3 programs=4

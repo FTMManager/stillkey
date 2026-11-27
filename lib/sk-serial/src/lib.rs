@@ -1,4 +1,5 @@
-//! Minimal 16550 driver: initialise, check that a port answers, blocking write.
+//! Minimal 16550 driver: initialise, check that a port answers, blocking write,
+//! and the bytes that arrive, announced by the chip's interrupt.
 //!
 //! Loader and kernel both write their log lines through this, by port I/O
 //! only, never through a firmware protocol.
@@ -21,6 +22,7 @@ const LCR: u16 = 3; // line control
 const MCR: u16 = 4; // modem control
 const LSR: u16 = 5; // line status
 
+const IER_RECEIVED: u8 = 1 << 0;
 const LSR_DATA_READY: u8 = 1 << 0;
 const LSR_THR_EMPTY: u8 = 1 << 5;
 
@@ -90,6 +92,30 @@ impl Port {
         }
         self.out(MCR, 0x03); // normal operation: DTR and RTS, no interrupt gate
         echoed
+    }
+
+    /// Lets the chip raise its interrupt for the bytes that arrive: the
+    /// receive FIFO emptied, with its trigger at one byte; the "data
+    /// available" interrupt on; and `OUT2`, which on a PC lets the chip's
+    /// interrupt line through to the 8259. Bytes still being sent are left
+    /// alone.
+    pub fn enable_receive(&self) {
+        self.out(FCR, 0x03); // FIFOs on, the receive FIFO cleared, trigger at one byte
+        self.out(IER, IER_RECEIVED);
+        self.out(MCR, 0x0B); // DTR, RTS and OUT2
+    }
+
+    /// A byte that has arrived, if one has.
+    pub fn read_byte(&self) -> Option<u8> {
+        (self.inp(LSR) & LSR_DATA_READY != 0).then(|| self.inp(THR))
+    }
+
+    /// Takes the interrupt request back and makes it again at once if
+    /// bytes wait: an interrupt controller that looks at edges sees a new
+    /// one.
+    pub fn rearm_receive(&self) {
+        self.out(IER, 0x00);
+        self.out(IER, IER_RECEIVED);
     }
 
     /// Sends one byte, waiting a bounded time for the transmitter.

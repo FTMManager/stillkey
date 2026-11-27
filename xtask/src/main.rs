@@ -12,6 +12,8 @@ mod m2;
 mod m3;
 mod qemu;
 mod screen;
+mod script;
+mod shell;
 mod tests;
 mod util;
 

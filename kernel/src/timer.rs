@@ -146,8 +146,27 @@ pub fn init_pit() {
 /// are on, which is when the first program starts or the kernel idles.
 pub fn start() {
     EPOCH.store(TICKS.load(Ordering::Relaxed), Ordering::Relaxed);
-    // SAFETY: unmasks line 0 of the master 8259 and nothing else.
-    unsafe { outb(PIC1_DATA, 0xFE) };
+    unmask(0);
+}
+
+/// Lets line `line` of the master 8259 through; the other lines stay as
+/// they are. With the tick and the console the mask is
+/// `stillkey_abi::PIC_MASTER_MASK`.
+pub fn unmask(line: u8) {
+    // SAFETY: reads the mask of the master 8259 and writes it back with
+    // one bit cleared, in ring 0 with interrupts off.
+    unsafe {
+        let mask = inb(PIC1_DATA);
+        outb(PIC1_DATA, mask & !(1 << line));
+    }
+}
+
+/// Ends an interrupt of the master 8259 that is being served.
+pub fn end_of_interrupt() {
+    // SAFETY: the caller serves an interrupt the master 8259 raised. An
+    // ExtINT interrupt is not recorded in the local APIC, so nothing is
+    // owed there.
+    unsafe { outb(PIC1_COMMAND, PIC_EOI) };
 }
 
 /// Vector 0x20.
@@ -156,10 +175,7 @@ pub fn on_tick() {
     if ticks == HZ {
         log!("SK:KERNEL:TIMER_OK ticks={}", ticks);
     }
-    // SAFETY: ends the interrupt at the master 8259, which raised it. An
-    // ExtINT interrupt is not recorded in the local APIC, so nothing is
-    // owed there.
-    unsafe { outb(PIC1_COMMAND, PIC_EOI) };
+    end_of_interrupt();
 }
 
 /// Vectors 0x27 and 0x2F: line 7 of an 8259, which it also raises when an

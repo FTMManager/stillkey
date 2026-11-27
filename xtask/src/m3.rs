@@ -9,7 +9,8 @@ use stillkey_abi::{actor, reason};
 
 use crate::bootfs;
 use crate::build::Artifacts;
-use crate::m2::{self, AppLine, app_lines, ticks, ticks_after};
+use crate::m2::{self, AppLine, Boot, app_lines, ticks, ticks_after};
+use crate::script::{Step, step};
 use crate::tests::TestOpts;
 use crate::util::{sha256_hex, workspace_root};
 
@@ -188,6 +189,15 @@ pub const M3_DUP: Variant = Variant { scenario: "m3-dup", duplicate: true, ..PLA
 pub const M3_BROKERKILL: Variant = Variant { scenario: "m3-brokerkill", restart: true, ..PLAIN };
 pub const M3_PROBER: Variant = Variant { scenario: "m3-prober", flood: true, ..PLAIN };
 
+/// What the harness types in `m3-brokerkill`: once the second `permd` runs,
+/// a question that only it can answer. `shell` reaches it over the channels
+/// that `init` handed out after the restart, or not at all.
+const RESTART_SCRIPT: [Step; 1] = [step("SK:APP:OUT pid=6 name=permd | SK:PERMD:POLICY name=m3-brokerkill", "grants")];
+
+/// What `shell` prints when it has an answer to that question, or none.
+const SHELL_ANSWERS: [&str; 2] =
+    ["SK:APP:OUT pid=3 name=shell | SK:SHELL:GRANTS count=", "SK:APP:OUT pid=3 name=shell | SK:SHELL:ERROR "];
+
 impl Variant {
     /// `notes` is the fifth process of a run (docs/11 section 7), and the
     /// eighth where the three probes come before it.
@@ -256,7 +266,7 @@ fn notes_lines(v: &Variant, files: &Files) -> Vec<String> {
 /// The lines the three services print, each with the PID it came from. A
 /// line that looks like one is accepted only from the System-class process
 /// of that name (docs/11 section 7); from any other process it fails the run.
-fn service_lines<'a>(lines: &'a [String], apps: &[AppLine<'a>]) -> Result<Vec<(u64, &'a str)>, String> {
+pub fn service_lines<'a>(lines: &'a [String], apps: &[AppLine<'a>]) -> Result<Vec<(u64, &'a str)>, String> {
     let mut found = Vec::new();
     for app in apps.iter().filter(|app| app.text.starts_with("SK:")) {
         let service = [("SK:INIT:", "init"), ("SK:PERMD:", "permd"), ("SK:SHELL:", "shell")]
@@ -274,7 +284,7 @@ fn service_lines<'a>(lines: &'a [String], apps: &[AppLine<'a>]) -> Result<Vec<(u
 }
 
 /// One audit entry a run must have.
-struct Want {
+pub struct Want {
     kind: &'static str,
     object: &'static str,
     actor: String,
@@ -284,7 +294,7 @@ struct Want {
     grant: Option<usize>,
 }
 
-fn want(
+pub fn want(
     kind: &'static str,
     object: &'static str,
     actor: &str,
@@ -296,7 +306,7 @@ fn want(
 
 /// Checks `entries` against `wanted`, in order, for the process `pid`.
 /// Returns the grant ids in the order the run made them.
-fn audit_sequence(entries: &[AuditLine], wanted: &[Want], pid: u64, name: &str) -> Result<Vec<u64>, String> {
+pub fn audit_sequence(entries: &[AuditLine], wanted: &[Want], pid: u64, name: &str) -> Result<Vec<u64>, String> {
     let mut ids: Vec<u64> = Vec::new();
     for (place, wanted) in wanted.iter().enumerate() {
         let entry = entries.get(place).ok_or_else(|| {
@@ -579,6 +589,28 @@ pub fn check_grant_run(lines: &[String], log: &str, v: &Variant, files: &Files) 
     if permd != expected {
         return Err(format!("permd printed {permd:?}, expected {expected:?}"));
     }
+    // With a restart the harness asks `shell` for the grants once the second
+    // `permd` runs. The list is empty, or holds the grant made since.
+    if v.restart {
+        let shell: Vec<&str> =
+            services.iter().map(|&(_, text)| text).filter(|text| text.starts_with("SK:SHELL:")).collect();
+        let unexpected = || format!("shell printed {shell:?}, expected its first line, `grants` and the list");
+        let [ready, command, head, rows @ ..] = shell.as_slice() else {
+            return Err(unexpected());
+        };
+        let count = head.strip_prefix("SK:SHELL:GRANTS count=").and_then(number).ok_or_else(unexpected)?;
+        if (*ready, *command) != ("SK:SHELL:READY", "SK:SHELL:CMD text=\"grants\"") {
+            return Err(unexpected());
+        }
+        if count != rows.len() as u64 || count > 1 {
+            return Err(format!("shell counted {count} grants and listed {}, of at most one", rows.len()));
+        }
+        let path = WELCOME.trim_start_matches("read ");
+        let row = format!("SK:SHELL:GRANT id={} pid={notes_pid} path=\"{path}\"", ids[1]);
+        if let Some(other) = rows.iter().find(|line| **line != row) {
+            return Err(format!("shell listed `{other}`, expected the grant made after the restart"));
+        }
+    }
 
     // The file nobody was allowed to read is nowhere in the log.
     for secret in String::from_utf8_lossy(&files.secret).lines().filter(|line| line.len() >= 8) {
@@ -603,13 +635,17 @@ fn grant_run(o: &TestOpts, art: &Artifacts, round: u32, v: &'static Variant) -> 
             .iter()
             .position(|line| line.starts_with(&reaped))
             .is_some_and(|at| ticks_after(&app_lines(lines), at).is_ok_and(|more| more >= 2))
+            // With a restart, `shell` has also said what came of the question.
+            && (!v.restart || lines.iter().any(|line| SHELL_ANSWERS.iter().any(|answer| line.starts_with(answer))))
     };
     let check = |_: &[String], strays: &[String]| match strays.first() {
         Some(stray) => Err(format!("a line that is neither the kernel's nor an audit line: {stray}")),
         None => Ok(()),
     };
     let audit = |lines: &[String], log: &str| check_grant_run(lines, log, v, &files);
-    m2::scenario(o, art, round, v.scenario, &enough, &check, &audit)
+    let script: &[Step] = if v.restart { &RESTART_SCRIPT } else { &[] };
+    let boot = Boot { name: v.scenario, cmdline: &format!("qemu_exit=on test={}", v.scenario), script };
+    m2::scenario_of(o, art, round, &boot, &enough, &check, &audit)
 }
 
 /// `m3-grant`: the run `test=m3` (docs/11 section 10, test `m3`).
@@ -1094,11 +1130,27 @@ mod run_tests {
         SecondPolicyFromFirst,
         SecondPolicyLate,
         RevokeLine,
+        ShellNotAsked,
+        ShellCutOff,
+        ShellCountWrong,
+        ShellListsOldGrant,
+        ShellListsTwice,
+    }
+
+    /// What `shell` answers to `grants` after the restart.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Listed {
+        Nothing,
+        NewGrant,
     }
 
     /// A run of `m3-brokerkill` as the serial log holds it, with one flaw or
     /// none.
     fn restart_run(flaw: Broken) -> (Vec<String>, String) {
+        restart_run_with(flaw, Listed::Nothing)
+    }
+
+    fn restart_run_with(flaw: Broken, listed: Listed) -> (Vec<String>, String) {
         let v = &M3_BROKERKILL;
         let policy = "policy:m3-brokerkill";
         let policy_text = "SK:PERMD:POLICY name=m3-brokerkill";
@@ -1160,6 +1212,30 @@ mod run_tests {
         if flaw != Broken::SecondPolicyLate {
             log.sk(&second);
         }
+        // The harness asks the new `permd` through `shell`.
+        let shell = |log: &mut Log, text: &str| log.sk(&format!("SK:APP:OUT pid=3 name=shell | {text}"));
+        let row = |id: u64| format!("SK:SHELL:GRANT id={id} pid=5 path=\"/docs/welcome.txt\"");
+        if flaw != Broken::ShellNotAsked {
+            shell(&mut log, "SK:SHELL:CMD text=\"grants\"");
+        }
+        match (flaw, listed) {
+            (Broken::ShellCutOff, _) => shell(&mut log, "SK:SHELL:ERROR text=\"no broker\""),
+            (Broken::ShellCountWrong, _) => shell(&mut log, "SK:SHELL:GRANTS count=1"),
+            (Broken::ShellListsOldGrant, _) => {
+                shell(&mut log, "SK:SHELL:GRANTS count=1");
+                shell(&mut log, &row(1));
+            }
+            (Broken::ShellListsTwice, _) => {
+                shell(&mut log, "SK:SHELL:GRANTS count=2");
+                shell(&mut log, &row(2));
+                shell(&mut log, &row(2));
+            }
+            (_, Listed::NewGrant) => {
+                shell(&mut log, "SK:SHELL:GRANTS count=1");
+                shell(&mut log, &row(2));
+            }
+            (_, Listed::Nothing) => shell(&mut log, "SK:SHELL:GRANTS count=0"),
+        }
         log.notes(if flaw == Broken::OldHandleReads { "N20 broker read=OK channel=PEER_CLOSED" } else { &expected[5] });
         log.audit("asked", None, WELCOME, "permd", None);
         if flaw == Broken::SecondPolicyLate {
@@ -1193,6 +1269,12 @@ mod run_tests {
     }
 
     #[test]
+    fn the_new_broker_may_already_list_the_grant_it_made() {
+        let (lines, log) = restart_run_with(Broken::None, Listed::NewGrant);
+        assert_eq!(check_grant_run(&lines, &log, &M3_BROKERKILL, &files()), Ok(()));
+    }
+
+    #[test]
     fn each_flaw_of_the_restart_fails_the_run_for_its_own_reason() {
         let flaws = [
             (Broken::NotKilled, "the KILLED lines are []"),
@@ -1208,6 +1290,11 @@ mod run_tests {
             (Broken::SecondPolicyFromFirst, "no second SK:PERMD:POLICY line"),
             (Broken::SecondPolicyLate, "is not between the end of permd and the next request"),
             (Broken::RevokeLine, "permd printed"),
+            (Broken::ShellNotAsked, "shell printed [\"SK:SHELL:READY\", \"SK:SHELL:GRANTS count=0\"]"),
+            (Broken::ShellCutOff, "SK:SHELL:ERROR text="),
+            (Broken::ShellCountWrong, "shell counted 1 grants and listed 0"),
+            (Broken::ShellListsOldGrant, "shell listed `SK:SHELL:GRANT id=1 "),
+            (Broken::ShellListsTwice, "shell counted 2 grants"),
         ];
         for (flaw, why) in flaws {
             let (lines, log) = restart_run(flaw);

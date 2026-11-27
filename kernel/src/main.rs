@@ -10,6 +10,7 @@ mod arch;
 mod audit;
 mod boot;
 mod bootcheck;
+mod console_in;
 mod fb;
 mod fbcon;
 mod fsobj;

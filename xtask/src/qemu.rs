@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
 use crate::check::{OVMF_CODE, OVMF_VARS, kvm_usable, report_once};
@@ -42,6 +42,15 @@ pub enum Serial {
     File,
     /// The terminal.
     Stdio,
+    /// A socket in the run directory, `socket_path`, on which the guest's
+    /// bytes go out and typed bytes come in; what the guest writes is also
+    /// in `serial.log` (docs/11 section 6, D-W-9).
+    Socket,
+}
+
+/// The socket of `Serial::Socket` for a run directory.
+pub fn socket_path(dir: &Path) -> PathBuf {
+    dir.join("serial.sock")
 }
 
 pub struct Vm<'a> {
@@ -87,10 +96,20 @@ fn command(vm: &Vm) -> Result<(String, Vec<String>), String> {
     args.push(format!("if=none,id=disk0,format=raw,file={}", path(&dir.join("disk.img"))?));
     args.extend(["-device", "virtio-blk-pci,drive=disk0", "-device", "VGA"].map(String::from));
     args.extend(["-display", if vm.gui { "gtk" } else { "none" }].map(String::from));
-    args.push("-serial".into());
     match vm.serial {
-        Serial::File => args.push(format!("file:{}", path(&serial_log)?)),
-        Serial::Stdio => args.push("stdio".into()),
+        Serial::File => args.extend(["-serial".into(), format!("file:{}", path(&serial_log)?)]),
+        Serial::Stdio => args.extend(["-serial", "stdio"].map(String::from)),
+        Serial::Socket => {
+            let socket = socket_path(dir);
+            let _ = fs::remove_file(&socket); // of a run before this one
+            args.push("-chardev".into());
+            args.push(format!(
+                "socket,id=ser0,path={},server=on,wait=off,logfile={},logappend=off",
+                path(&socket)?,
+                path(&serial_log)?
+            ));
+            args.extend(["-serial", "chardev:ser0"].map(String::from));
+        }
     }
     if vm.monitor {
         args.extend(["-monitor", "stdio"].map(String::from));
@@ -157,11 +176,11 @@ pub fn quit_after(vm: &Vm, marker: &str) -> Result<i32, String> {
 }
 
 /// Starts a VM whose monitor reads from the returned child's standard
-/// input. `vm` must have a time limit, the serial port in a file and the
-/// monitor on.
+/// input. `vm` must have a time limit, a serial port that leaves
+/// `serial.log` (a file or the socket) and the monitor on.
 pub fn spawn_monitored(vm: &Vm) -> Result<Child, String> {
-    if vm.timeout.is_none() || vm.serial != Serial::File || !vm.monitor {
-        return Err("this run needs a time limit, a serial file and the monitor".to_string());
+    if vm.timeout.is_none() || vm.serial == Serial::Stdio || !vm.monitor {
+        return Err("this run needs a time limit, a serial log and the monitor".to_string());
     }
     let (program, args) = command(vm)?;
     let log = open_log(vm, &program, &args)?;

@@ -11,12 +11,12 @@ use crate::build::{self, Artifacts};
 use crate::inspect::{self, Corruption};
 use crate::qemu::{self, Accel, Serial, Vm};
 use crate::util::{cache_dir, sha256_hex, workspace_root};
-use crate::{bootfs, check, image, m2, m3, screen};
+use crate::{bootfs, check, image, m2, m3, screen, shell};
 
 pub const NAMES: &str =
     "m1-unit, m1-repro, m1-screen, m1-boot, m1-panic, m1-pge, m1-reject, m1-serial, m1-stalekey, m1, \
      m2-unit, m2-repro, m2-screen, m2-hello, m2-crash, m2-preempt, m2-prober, m2-kwrite, m2-kexec, m2-badfs, \
-     m2, m3-grant, m3-dup, m3-prober, m3-brokerkill, m3-brokerloop, m3-table, m3-initexit or all";
+     m2, m3-grant, m3-dup, m3-prober, m3-brokerkill, m3-brokerloop, m3-table, m3-initexit, m3-shell or all";
 
 pub struct TestOpts {
     pub release: bool,
@@ -77,6 +77,7 @@ pub fn run(name: &str, o: &TestOpts) -> Result<(), String> {
         "m3-table" => boots(&[table_boot]),
         "m3-brokerloop" => boots(&[brokerloop_boot]),
         "m3-initexit" => boots(&[initexit_boot]),
+        "m3-shell" => boots(&[shell::shell_boot]),
         "m1" => check::require_present().and_then(|_| m1_suite(o)),
         "m2" => check::require_present().and_then(|_| m2_suite(o)),
         "all" => check::require_present().and_then(|_| m1_suite(o)).and_then(|_| m2_suite(o)),

@@ -2,6 +2,8 @@
 //! fixed size and little-endian fields with no padding other than what is
 //! named, so a reader needs no knowledge of the kernel's own structures.
 
+use core::fmt;
+
 /// `kind` of `diag_read`.
 pub const KIND_PROCESSES: u64 = 1;
 pub const KIND_TOTALS: u64 = 2;
@@ -309,6 +311,55 @@ pub const fn audit_kind_name(kind: u32) -> Option<&'static str> {
         AUDIT_ENDED => "ended",
         _ => return None,
     })
+}
+
+/// Text that came from a program, as it stands between the quotes of a
+/// line: every byte outside 0x20 to 0x7E, the backslash and the double
+/// quote as `\xNN` (docs/04 section 8).
+pub struct Escaped<'a>(pub &'a [u8]);
+
+impl fmt::Display for Escaped<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for &byte in self.0 {
+            if (0x20..=0x7E).contains(&byte) && byte != b'\\' && byte != b'"' {
+                f.write_str(core::str::from_utf8(&[byte]).unwrap_or("?"))?;
+            } else {
+                write!(f, "\\x{byte:02X}")?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The fields of an entry as its `AUDIT` line has them, after that word:
+/// `seq= t= kind= pid= name= grant= object="" actor= [reason=]`. The kernel
+/// writes the line with it, and so does whoever shows the log to a person.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AuditFields(pub AuditRecord);
+
+impl fmt::Display for AuditFields {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let entry = &self.0;
+        let kind = audit_kind_name(entry.kind).unwrap_or("?");
+        write!(f, "seq={} t={} kind={} pid={} name=", entry.seq, entry.time_ms, kind, entry.pid)?;
+        match name_of(&entry.name) {
+            "" => f.write_str("-")?,
+            name => f.write_str(name)?,
+        }
+        match entry.grant {
+            0 => f.write_str(" grant=-")?,
+            id => write!(f, " grant={id}")?,
+        }
+        match entry.label() {
+            [] => f.write_str(" object=\"-\"")?,
+            label => write!(f, " object=\"{}\"", Escaped(label))?,
+        }
+        write!(f, " actor={}", crate::actor::name(entry.actor).unwrap_or("?"))?;
+        match crate::reason::name(entry.reason) {
+            Some("") => Ok(()),
+            why => write!(f, " reason={}", why.unwrap_or("?")),
+        }
+    }
 }
 
 /// Kind 8: how many handles of each object type a process holds.

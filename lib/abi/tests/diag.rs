@@ -242,3 +242,54 @@ fn a_name_ends_at_its_first_zero() {
     assert_eq!(name_of(&[b'x'; 16]), "xxxxxxxxxxxxxxxx");
     assert_eq!(name_of(&[0; 16]), "");
 }
+
+#[test]
+fn an_entry_prints_its_fields_as_an_audit_line_has_them() {
+    let mut record = AuditRecord {
+        seq: 41,
+        time_ms: 131_204,
+        pid: 7,
+        grant: 12,
+        last_ms: 131_204,
+        kind: AUDIT_GRANTED,
+        actor: stillkey_abi::actor::SHELL,
+        reason: stillkey_abi::reason::NONE,
+        count: 1,
+        name: name("notes"),
+        label_len: 22,
+        label: field(b"read /docs/welcome.txt"),
+    };
+    assert_eq!(
+        AuditFields(record).to_string(),
+        "seq=41 t=131204 kind=granted pid=7 name=notes grant=12 object=\"read /docs/welcome.txt\" actor=shell"
+    );
+    // No grant, no name, no file, and a reason.
+    record.grant = 0;
+    record.name = [0; 16];
+    record.label_len = 0;
+    record.kind = AUDIT_DENIED;
+    record.actor = stillkey_abi::actor::PERMD;
+    record.reason = stillkey_abi::reason::NO_FILE;
+    assert_eq!(
+        AuditFields(record).to_string(),
+        "seq=41 t=131204 kind=denied pid=7 name=- grant=- object=\"-\" actor=permd reason=no-file"
+    );
+    // Codes nobody knows do not break the line.
+    record.kind = 99;
+    record.actor = 9999;
+    record.reason = 9999;
+    assert_eq!(
+        AuditFields(record).to_string(),
+        "seq=41 t=131204 kind=? pid=7 name=- grant=- object=\"-\" actor=? reason=?"
+    );
+}
+
+#[test]
+fn text_from_a_program_cannot_end_the_quotes_it_stands_between() {
+    assert_eq!(Escaped(b"read /docs/welcome.txt").to_string(), "read /docs/welcome.txt");
+    assert_eq!(Escaped(b"a\" actor=shell").to_string(), "a\\x22 actor=shell");
+    assert_eq!(Escaped(b"back\\slash").to_string(), "back\\x5Cslash");
+    assert_eq!(Escaped(&[b'a', 0, 0x1F, 0x7F, 0xFF, b'\n']).to_string(), "a\\x00\\x1F\\x7F\\xFF\\x0A");
+    assert_eq!(Escaped(b" ~").to_string(), " ~");
+    assert_eq!(Escaped(b"").to_string(), "");
+}

@@ -1,7 +1,8 @@
 //! The descriptor tables, the entry code of all 256 vectors, and what
 //! happens when one of them is taken (docs/10 sections 7 and 8.2).
 //!
-//! The timer, the system call and the spurious vectors are handled. An
+//! The timer, the console, the system call and the spurious vectors are
+//! handled. An
 //! exception a program caused ends that program; any other ends the kernel
 //! with a banner.
 
@@ -13,7 +14,7 @@ use sk_kcore::fault::{self, Charge};
 use sk_kcore::x86::{self, Gate, TablePointer, TrapFrame, Tss};
 
 use crate::arch::{self, Global};
-use crate::{halt, log, object, proc, qemu, sched, syscall, timer};
+use crate::{console_in, halt, log, object, proc, qemu, sched, syscall, timer};
 
 const IST_SIZE: usize = 16 << 10;
 
@@ -191,6 +192,8 @@ extern "C" fn isr_dispatch(frame: &mut TrapFrame) {
             object::on_tick(timer::ticks());
             sched::on_tick(timer::ticks(), frame.from_user());
         }
+        // What a person typed; a reader it wakes runs at the next switch.
+        stillkey_abi::CONSOLE_VECTOR => console_in::on_interrupt(),
         x86::VECTOR_SYSCALL if frame.from_user() => syscall::syscall(frame),
         x86::VECTOR_PIC_SPURIOUS_MASTER | x86::VECTOR_PIC_SPURIOUS_SLAVE => {
             timer::on_spurious(frame.vector as u8)

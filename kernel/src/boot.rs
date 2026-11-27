@@ -20,7 +20,7 @@ use stillkey_abi::{HANDLE_PAGE_SLOTS, HandleItem};
 use stillkey_bootinfo::{Accepted, DIRECT_MAP_BASE};
 
 use crate::arch::{self, Global};
-use crate::{fbcon, fsobj, log, object, phys, proc, sched, selftest, tables, timer, virt};
+use crate::{console_in, fbcon, fsobj, log, object, phys, proc, sched, selftest, tables, timer, virt};
 
 /// The first program, and the only one the kernel starts.
 const INIT: &str = "bin/init";
@@ -182,6 +182,7 @@ extern "C" fn on_own_tables() -> ! {
     // ---- Step 19: the image as objects, the process table, and `init` ----
     fsobj::init(image);
     proc::init();
+    console_in::init();
     start_init(info.cmdline());
 
     // The mappings made since step 12 obey the same rules.

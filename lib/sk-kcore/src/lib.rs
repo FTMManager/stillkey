@@ -20,6 +20,7 @@ pub mod ipc;
 pub mod logfmt;
 pub mod objects;
 pub mod paging;
+pub mod rxring;
 pub mod sched;
 pub mod usercopy;
 pub mod waits;

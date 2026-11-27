@@ -11,6 +11,7 @@ use crate::follow::{self, Verdict};
 use crate::m3::{self, AuditLine};
 use crate::{image, screen};
 use crate::qemu::{self, Serial, Vm};
+use crate::script::{Runner, Step};
 use crate::tests::{Outcome, TestOpts, check_expect, expect_status, frames_add_up, keep_evidence, report, sk_lines};
 use crate::util::cache_dir;
 
@@ -634,13 +635,40 @@ pub fn scenario(
     check: &dyn Fn(&[String], &[String]) -> Result<(), String>,
     audit: &dyn Fn(&[String], &str) -> Result<(), String>,
 ) -> Result<(), String> {
+    let boot = Boot { name, cmdline: &format!("qemu_exit=on test={name}"), script: &[] };
+    scenario_of(o, art, round, &boot, enough, check, audit)
+}
+
+/// What a scenario boots.
+pub struct Boot<'a> {
+    /// Names the run directory, the evidence folder and the expect file.
+    pub name: &'a str,
+    pub cmdline: &'a str,
+    /// What the harness types on the serial console, which is then on a
+    /// socket; empty for a run nobody types in.
+    pub script: &'a [Step],
+}
+
+/// `scenario` for any boot options, with or without a script.
+pub fn scenario_of(
+    o: &TestOpts,
+    art: &Artifacts,
+    round: u32,
+    boot: &Boot,
+    enough: &dyn Fn(&[String]) -> bool,
+    check: &dyn Fn(&[String], &[String]) -> Result<(), String>,
+    audit: &dyn Fn(&[String], &str) -> Result<(), String>,
+) -> Result<(), String> {
+    let name = boot.name;
     let dir = cache_dir().join(name);
-    image::make(&dir, art, Some(&format!("qemu_exit=on test={name}")), true)?;
+    image::make(&dir, art, Some(boot.cmdline), true)?;
+    let typed = !boot.script.is_empty();
+    let mut script = Runner::new(boot.script);
     let vm = Vm {
         dir: &dir,
         accel: o.accel,
         timeout: Some(o.timeout),
-        serial: Serial::File,
+        serial: if typed { Serial::Socket } else { Serial::File },
         gui: false,
         monitor: true,
         trace: false,
@@ -649,6 +677,7 @@ pub fn scenario(
     let mut seen = Vec::new();
     let followed = follow::follow(
         &vm,
+        typed.then_some(&mut script),
         &mut |lines| {
             if lines.iter().any(|l| l.starts_with("SK:KERNEL:PANIC")) {
                 Verdict::Failed("the kernel stopped".to_string())
@@ -669,7 +698,13 @@ pub fn scenario(
     let outcome = Outcome { status: *followed.as_ref().unwrap_or(&-1), lines, firmware_lines };
     let lines = &outcome.lines;
 
-    let verdict = followed.and_then(|_| {
+    let verdict = followed.and_then(|status| {
+        // A script that did not get to its end says where it stopped,
+        // which is the first thing a reader wants to know.
+        if let Some(line) = script.waits_for() {
+            let waits = format!("the script waits for a line starting with `{line}`");
+            return Err(format!("QEMU exit status {status}; {waits}"));
+        }
         check_expect(lines, name)?;
         // The harness ended the VM: the kernel neither panicked nor stopped.
         // If the time limit ended it instead, say what was still missing.

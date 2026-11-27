@@ -5,12 +5,17 @@
 //!
 //! A client is the channel `init` sent with *new client*. Nothing in a
 //! request says who asks.
+//!
+//! Under a test a policy decides. Otherwise a person does: `permd` asks
+//! `shell` on the prompt channel and waits for its answer, and on the
+//! grant-admin channel it tells `shell` what it issued and what waits,
+//! and revokes a grant when told to.
 
 #![no_std]
 #![no_main]
 
 use libstill::abi::diag::{AUDIT_ASKED, AUDIT_DENIED, AuditNote};
-use libstill::abi::msg::{MAX_MESSAGE, MAX_PATH, Msg};
+use libstill::abi::msg::{MAX_MESSAGE, MAX_PATH, Msg, OUTCOME_GRANTED, OUTCOME_NO_FILE};
 use libstill::abi::rights::{DUPLICATE, GRANT, READ};
 use libstill::abi::signals::{PEER_CLOSED, READABLE};
 use libstill::abi::{
@@ -18,10 +23,11 @@ use libstill::abi::{
     WaitItem, action, actor, reason,
 };
 use libstill::{
-    Dir, StaticCell, clock, diag_note, grant_create, grant_revoke, handle_close, out, recv, send, sleep, wait_many,
+    Dir, StaticCell, channel_write, clock, diag_note, grant_create, grant_revoke, handle_close, out, recv, send, sleep,
+    wait_many,
 };
 use sk_broker::Path;
-use sk_broker::admin::{Issued, Room, Table};
+use sk_broker::admin::{self, Issued, Room, Table};
 use sk_broker::clients::{CLIENTS_MAX, Clients, Step};
 use sk_broker::policy::{Action, Policy};
 
@@ -34,6 +40,9 @@ const BOOTSTRAP: u32 = FIRST_HANDLE;
 const INBOX: usize = MESSAGE_MAX_BYTES as usize;
 const HANDLES: usize = MESSAGE_MAX_HANDLES as usize;
 const WAIT_ITEMS: usize = WAIT_MANY_MAX as usize;
+/// The ticks `permd` gives `shell` to take a part of a list off a full
+/// queue before it gives the list up.
+const LIST_PATIENCE_TICKS: u32 = 100;
 
 // The tables are too large for the stack.
 static CLIENTS: StaticCell<Clients> = StaticCell::new(Clients::new());
@@ -44,6 +53,10 @@ static MESSAGE: StaticCell<[u8; INBOX]> = StaticCell::new([0; INBOX]);
 #[derive(Clone, Copy)]
 enum Source {
     Init,
+    /// `shell`, with an answer.
+    Prompt,
+    /// `shell`, with a question about grants or an order to revoke one.
+    Admin,
     /// The client at this place of the table.
     Client(usize),
 }
@@ -55,6 +68,17 @@ enum FromInit {
     Nothing,
 }
 
+/// How a decision came out.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Decided {
+    Refused,
+    Granted,
+    /// Allowed, but the path names no file.
+    NoFile,
+    /// Allowed, and it came to nothing; the audit log says why.
+    Failed,
+}
+
 struct Broker {
     root: Dir,
     /// A `Diag` handle that writes audit notes.
@@ -63,6 +87,10 @@ struct Broker {
     policy: Option<Policy>,
     /// `false` once `init`'s end of the bootstrap channel is gone.
     init: bool,
+    /// The asking end of the prompt channel; `None` once `shell` is gone.
+    prompt: Option<u32>,
+    /// This side of the grant-admin channel.
+    admin: Option<u32>,
     clients: &'static mut Clients,
     issued: &'static mut Table,
     message: &'static mut [u8; INBOX],
@@ -118,21 +146,25 @@ impl Broker {
     }
 
     /// The decision on the request that waits for the client at `place`.
-    fn decide(&mut self, place: usize, allow: bool, who: u32) {
+    fn decide(&mut self, place: usize, allow: bool, who: u32) -> Decided {
         let Some(client) = self.clients.get(place).copied() else {
-            return;
+            return Decided::Failed;
         };
         let Some(waiting) = self.clients.decided(place) else {
-            return;
+            return Decided::Failed;
         };
         let path = waiting.path;
         if !allow {
-            return self.refuse(client.pid, client.channel, who, reason::NONE, path.bytes());
+            self.refuse(client.pid, client.channel, who, reason::NONE, path.bytes());
+            return Decided::Refused;
         }
         let rights = if self.policy.is_some_and(|policy| policy.with_duplicate()) { READ | DUPLICATE } else { READ };
         let (grant, grant_id) = match self.issue(client.pid, &path, rights, who) {
             Ok(made) => made,
-            Err(why) => return self.refuse(client.pid, client.channel, actor::PERMD, why, path.bytes()),
+            Err(why) => {
+                self.refuse(client.pid, client.channel, actor::PERMD, why, path.bytes());
+                return if why == reason::NO_FILE { Decided::NoFile } else { Decided::Failed };
+            }
         };
         // The handle arrives with exactly these rights: without `TRANSFER`
         // the app cannot pass it on.
@@ -145,6 +177,163 @@ impl Broker {
             self.give_up(grant_id);
             let why = if sent == Status::PeerClosed { reason::REQUESTER_EXIT } else { reason::BUSY };
             self.note(AUDIT_DENIED, client.pid, actor::PERMD, why, path.bytes());
+            return Decided::Failed;
+        }
+        Decided::Granted
+    }
+
+    /// Sends `shell` a message about a request. `false` when it did not go.
+    fn tell(&self, msg: &Msg) -> bool {
+        self.prompt.is_some_and(|prompt| send(prompt, msg, &[]) == Status::Ok)
+    }
+
+    /// Puts the request that waits for the client at `place` to the person
+    /// at the shell. If nobody can be asked, the request is refused.
+    fn ask(&mut self, place: usize, request_id: u64, path: &Path) {
+        let Some(client) = self.clients.get(place).copied() else {
+            return;
+        };
+        let ask = Msg::Ask {
+            request_id,
+            pid: client.pid,
+            registry_id: client.registry_id,
+            action: action::READ,
+            path: path.bytes(),
+        };
+        if !self.tell(&ask) && self.clients.decided(place).is_some() {
+            self.refuse(client.pid, client.channel, actor::PERMD, reason::BUSY, path.bytes());
+        }
+    }
+
+    /// The person's answer to the request `request_id`. An answer to a
+    /// request that no longer waits changes nothing.
+    fn answered(&mut self, request_id: u64, allow: bool) {
+        let Some(place) = self.clients.by_request(request_id) else {
+            return;
+        };
+        // What became of an allowance, for the person who gave it.
+        let told = match self.decide(place, allow, actor::SHELL) {
+            Decided::Refused => return,
+            Decided::Granted => Msg::Outcome { request_id, outcome: OUTCOME_GRANTED },
+            Decided::NoFile => Msg::Outcome { request_id, outcome: OUTCOME_NO_FILE },
+            Decided::Failed => Msg::Cancel { request_id },
+        };
+        let _ = self.tell(&told);
+    }
+
+    /// `shell` is gone and `init` starts no other: what waits is refused,
+    /// as every later request will be.
+    fn nobody_decides(&mut self) {
+        if let Some(prompt) = self.prompt.take() {
+            handle_close(prompt);
+        }
+        while let Some((place, _)) = self.clients.oldest_waiting() {
+            let (Some(client), Some(waiting)) = (self.clients.get(place).copied(), self.clients.decided(place)) else {
+                break;
+            };
+            self.refuse(client.pid, client.channel, actor::PERMD, reason::BUSY, waiting.path.bytes());
+        }
+    }
+
+    /// Something happened on the prompt channel.
+    fn from_prompt(&mut self, observed: u32) {
+        let Some(prompt) = self.prompt else {
+            return;
+        };
+        if observed & READABLE == 0 {
+            return self.nobody_decides();
+        }
+        let mut handles = [0u32; HANDLES];
+        let answer = match recv(prompt, &mut self.message[..], &mut handles) {
+            Ok((msg, count)) => {
+                // An answer brings no handle.
+                handles[..count].iter().for_each(|&handle| _ = handle_close(handle));
+                match msg {
+                    Some(Msg::Answer { request_id, allow }) if count == 0 => Some((request_id, allow != 0)),
+                    _ => None,
+                }
+            }
+            Err(failed) if failed.status == Status::PeerClosed => return self.nobody_decides(),
+            Err(_) => None,
+        };
+        if let Some((request_id, allow)) = answer {
+            self.answered(request_id, allow);
+        }
+    }
+
+    /// Sends `shell` the whole list of the issued grants, or of the
+    /// requests that wait, in as many messages as it takes.
+    fn list(&mut self, admin: u32, grants: bool) {
+        let mut after = 0;
+        loop {
+            let mut bytes = [0u8; MAX_MESSAGE];
+            let part = match grants {
+                true => admin::grant_list(self.issued, after, &mut bytes),
+                false => admin::waiting_list(self.clients, after, &mut bytes),
+            };
+            let Some(part) = part else {
+                return;
+            };
+            // `shell` reads the parts as they come. A full queue is given
+            // a moment; a list that does not go is given up, and `shell`
+            // sees that it has no end.
+            let mut sent = Status::NoMemory;
+            for _ in 0..LIST_PATIENCE_TICKS {
+                sent = channel_write(admin, &bytes[..part.len], &[]);
+                if sent != Status::NoMemory {
+                    break;
+                }
+                sleep(TICK_NS);
+            }
+            if sent != Status::Ok || part.remaining == 0 || part.last <= after {
+                return;
+            }
+            after = part.last;
+        }
+    }
+
+    /// Something happened on the grant-admin channel.
+    fn from_admin(&mut self, observed: u32) {
+        let Some(admin) = self.admin else {
+            return;
+        };
+        let mut gone = observed & READABLE == 0;
+        let mut handles = [0u32; HANDLES];
+        let mut revoke = None;
+        let mut list = None;
+        if !gone {
+            match recv(admin, &mut self.message[..], &mut handles) {
+                Ok((msg, count)) => {
+                    handles[..count].iter().for_each(|&handle| _ = handle_close(handle));
+                    match msg {
+                        Some(Msg::ListGrants) if count == 0 => list = Some(true),
+                        Some(Msg::ListWaiting) if count == 0 => list = Some(false),
+                        Some(Msg::RevokeGrant { grant_id }) if count == 0 => revoke = Some(grant_id),
+                        _ => {}
+                    }
+                }
+                Err(failed) => gone = failed.status == Status::PeerClosed,
+            }
+        }
+        if gone {
+            handle_close(admin);
+            self.admin = None;
+            return;
+        }
+        if let Some(grants) = list {
+            self.list(admin, grants);
+        }
+        if let Some(grant_id) = revoke {
+            // The grant is over, so `permd` no longer lists it.
+            let status = match self.issued.get(grant_id).copied() {
+                Some(entry) => {
+                    let status = grant_revoke(entry.control, actor::SHELL);
+                    self.give_up(grant_id);
+                    status
+                }
+                None => Status::NotFound,
+            };
+            let _ = send(admin, &Msg::RevokeResult { status: status as u32 }, &[]);
         }
     }
 
@@ -156,11 +345,12 @@ impl Broker {
         };
         match self.clients.request(place, clock(), path) {
             Step::Refuse(why) => self.refuse(client.pid, client.channel, actor::PERMD, why, path),
-            Step::Ask { path, .. } => {
+            Step::Ask { request_id, path } => {
                 self.note(AUDIT_ASKED, client.pid, actor::PERMD, reason::NONE, path.bytes());
-                // Without a policy the request waits for a person.
-                if let Some(policy) = self.policy {
-                    self.decide(place, policy.decide(path.bytes()), policy.actor());
+                match self.policy {
+                    Some(policy) => _ = self.decide(place, policy.decide(path.bytes()), policy.actor()),
+                    // Without a policy the request waits for a person.
+                    None => self.ask(place, request_id, &path),
                 }
             }
         }
@@ -174,6 +364,8 @@ impl Broker {
         };
         if let Some(waiting) = client.waiting() {
             self.note(AUDIT_DENIED, client.pid, actor::PERMD, reason::REQUESTER_EXIT, waiting.path.bytes());
+            // The person at the shell need not answer it any more.
+            let _ = self.tell(&Msg::Cancel { request_id: waiting.request_id });
         }
         handle_close(client.channel);
         while let Some(entry) = self.issued.take_of(client.pid) {
@@ -264,14 +456,22 @@ impl Broker {
         }
     }
 
-    /// Waits on `init` and on every client, and serves whoever has something.
+    /// Waits on `init`, on `shell` and on every client, and serves whoever
+    /// has something.
     fn serve(&mut self) -> ! {
         loop {
-            let mut sources = [(Source::Init, 0u32); CLIENTS_MAX + 1];
+            let mut sources = [(Source::Init, 0u32); CLIENTS_MAX + 3];
             let mut total = 0;
-            if self.init {
-                sources[total] = (Source::Init, BOOTSTRAP);
-                total += 1;
+            let fixed = [
+                (Source::Init, self.init.then_some(BOOTSTRAP)),
+                (Source::Prompt, self.prompt),
+                (Source::Admin, self.admin),
+            ];
+            for (source, handle) in fixed {
+                if let Some(handle) = handle {
+                    sources[total] = (source, handle);
+                    total += 1;
+                }
             }
             for (place, client) in self.clients.iter() {
                 sources[total] = (Source::Client(place), client.channel);
@@ -300,6 +500,8 @@ impl Broker {
                     match source {
                         _ if item.observed == 0 => {}
                         Source::Init => self.from_init(item.observed),
+                        Source::Prompt => self.from_prompt(item.observed),
+                        Source::Admin => self.from_admin(item.observed),
                         Source::Client(place) => self.from_client(place, handle, item.observed),
                     }
                 }
@@ -323,13 +525,13 @@ fn main() -> i32 {
     let (Some(clients), Some(issued), Some(message)) = (CLIENTS.take(), ISSUED.take(), MESSAGE.take()) else {
         return 1;
     };
-    // The prompt channel and the grant-admin channel, `handles[2]` and
-    // `handles[3]`, stay open; the shell's side of them is not written yet.
     let mut broker = Broker {
         root: Dir::of(handles[0]),
         diag: handles[1],
         policy: Policy::of_scenario(scenario),
         init: true,
+        prompt: Some(handles[2]),
+        admin: Some(handles[3]),
         clients,
         issued,
         message,

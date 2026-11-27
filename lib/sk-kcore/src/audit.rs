@@ -6,8 +6,8 @@
 
 use core::fmt;
 
-use stillkey_abi::diag::{AUDIT_DENIED, AuditRecord, audit_kind_name, name_of};
-use stillkey_abi::{AUDIT_DENIED_ENTRIES, AUDIT_MAIN_ENTRIES, AUDIT_PATH_MAX, DENIED_PER_SECOND, actor, reason};
+use stillkey_abi::diag::{AUDIT_DENIED, AuditFields, AuditRecord};
+use stillkey_abi::{AUDIT_DENIED_ENTRIES, AUDIT_MAIN_ENTRIES, AUDIT_PATH_MAX, DENIED_PER_SECOND};
 
 use crate::MAX_PROCESSES;
 
@@ -196,24 +196,6 @@ impl Log {
     }
 }
 
-/// Text that came from a program, as it stands between the quotes of a
-/// line: every byte outside 0x20 to 0x7E, the backslash and the double
-/// quote as `\xNN` (docs/04 section 8).
-struct Escaped<'a>(&'a [u8]);
-
-impl fmt::Display for Escaped<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for &byte in self.0 {
-            if (0x20..=0x7E).contains(&byte) && byte != b'\\' && byte != b'"' {
-                f.write_str(core::str::from_utf8(&[byte]).unwrap_or("?"))?;
-            } else {
-                write!(f, "\\x{byte:02X}")?;
-            }
-        }
-        Ok(())
-    }
-}
-
 /// An entry as the one line it is mirrored as:
 /// `AUDIT seq= t= kind= pid= name= grant= object="" actor= [reason=]`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -221,33 +203,16 @@ pub struct Line(pub AuditRecord);
 
 impl fmt::Display for Line {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let entry = &self.0;
-        let kind = audit_kind_name(entry.kind).unwrap_or("?");
-        write!(f, "AUDIT seq={} t={} kind={} pid={} name=", entry.seq, entry.time_ms, kind, entry.pid)?;
-        match name_of(&entry.name) {
-            "" => f.write_str("-")?,
-            name => f.write_str(name)?,
-        }
-        match entry.grant {
-            0 => f.write_str(" grant=-")?,
-            id => write!(f, " grant={id}")?,
-        }
-        match entry.label() {
-            [] => f.write_str(" object=\"-\"")?,
-            label => write!(f, " object=\"{}\"", Escaped(label))?,
-        }
-        write!(f, " actor={}", actor::name(entry.actor).unwrap_or("?"))?;
-        match reason::name(entry.reason) {
-            Some("") => Ok(()),
-            why => write!(f, " reason={}", why.unwrap_or("?")),
-        }
+        // The fields are the abi's, so that a program that shows the log
+        // prints an entry exactly as this line has it.
+        write!(f, "AUDIT {}", AuditFields(self.0))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use stillkey_abi::diag::{AUDIT_ASKED, AUDIT_CRASHED, AUDIT_GRANTED, AUDIT_REVOKED};
-    use stillkey_abi::{AUDIT_DENIED_ENTRIES, AUDIT_MAIN_ENTRIES};
+    use stillkey_abi::{AUDIT_DENIED_ENTRIES, AUDIT_MAIN_ENTRIES, actor, reason};
 
     use super::*;
 

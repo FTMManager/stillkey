@@ -23,6 +23,27 @@ pub fn init() {
     PRESENT.store(port().init(), Ordering::Relaxed);
 }
 
+/// Whether a port answered. Without one nothing is written, and nothing
+/// can be typed.
+pub fn present() -> bool {
+    PRESENT.load(Ordering::Relaxed)
+}
+
+/// The port raises its interrupt for the bytes that arrive from now on.
+pub fn enable_receive() {
+    port().enable_receive();
+}
+
+/// A byte that has arrived on the port, if one has.
+pub fn read_byte() -> Option<u8> {
+    port().read_byte()
+}
+
+/// The port makes its interrupt request anew if bytes still wait.
+pub fn rearm_receive() {
+    port().rearm_receive();
+}
+
 pub struct Writer;
 
 impl fmt::Write for Writer {
