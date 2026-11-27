@@ -226,7 +226,7 @@ fn notes_lines(v: &Variant, files: &Files) -> Vec<String> {
     let wrongtype = "dir_open=WRONG_TYPE process_spawn=WRONG_TYPE grant_create=WRONG_TYPE";
     let (delegate, revoked) = if v.duplicate {
         (
-            "N08 duplicate wide=INVALID_ARGS narrow=OK read=OK send=ACCESS_DENIED",
+            "N08 duplicate wide=INVALID_ARGS narrow=OK read=OK send=ACCESS_DENIED spare=OK closed=OK after=OK",
             "N12 revoked stat=REVOKED read=REVOKED dup=REVOKED",
         )
     } else {
@@ -1381,7 +1381,10 @@ mod run_tests {
         assert_eq!(plain.len(), 15);
         let differ: Vec<usize> = (0..15).filter(|&at| plain[at] != dup[at]).collect();
         assert_eq!(differ, [7, 11]);
-        assert_eq!(dup[7], "N08 duplicate wide=INVALID_ARGS narrow=OK read=OK send=ACCESS_DENIED");
+        // A third handle is made and closed, and the grant still reads: a
+        // duplicate counts as a handle of the grant.
+        let third = "spare=OK closed=OK after=OK";
+        assert_eq!(dup[7], format!("N08 duplicate wide=INVALID_ARGS narrow=OK read=OK send=ACCESS_DENIED {third}"));
         assert_eq!(dup[11], "N12 revoked stat=REVOKED read=REVOKED dup=REVOKED");
         assert!(plain[4].starts_with("N05 read bytes=27 sha256="));
         assert_eq!(plain[4].len(), "N05 read bytes=27 sha256=".len() + 64);

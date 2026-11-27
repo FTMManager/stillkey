@@ -308,12 +308,20 @@ fn self_test(request: u32, scenario: u32) -> i32 {
         let narrow = handle_duplicate(welcome, READ);
         copy = narrow.ok();
         let read = read_one(copy.unwrap_or(0));
+        let sent = send_on(welcome);
+        // A third handle, closed again: the grant has two handles left
+        // and is not released by the close.
+        let spare = handle_duplicate(welcome, READ);
+        let closed = handle_close(spare.unwrap_or(0));
         out!(
-            "N08 duplicate wide={} narrow={} read={} send={}",
+            "N08 duplicate wide={} narrow={} read={} send={} spare={} closed={} after={}",
             name(wide),
             name(narrow),
             name(read),
-            send_on(welcome).name()
+            sent.name(),
+            name(spare),
+            closed.name(),
+            name(read_one(welcome))
         );
     } else {
         let copied = handle_duplicate(welcome, READ);

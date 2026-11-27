@@ -66,8 +66,8 @@ Every technical claim is tagged by where it comes from:
 | D-W-6 | The VM uses `-cpu max` (every feature the accelerator offers), 256 MiB of memory and one processor | A named CPU model, for identical features under KVM and software emulation |
 | D-W-7 | From Milestone 2 a scenario run ends when the harness has seen every line it requires: it follows the serial log, then tells QEMU to quit through the monitor, and the expected status is 0 ([10 §6](10-milestone-2-spec.md#6-vm-launch-and-how-a-run-ends)) | The guest ends the VM |
 | D-W-8 | `cargo xtask test m2` is the whole suite of Milestone 2, as `m1` is for Milestone 1, and `cargo xtask test all` runs both. The crash-containment scenario alone is `cargo xtask test m2-crash` ([10 §11.4](10-milestone-2-spec.md#114-checkpoint-3-result-2026-11-11)) | One word, `m2`, for both the scenario and the suite |
-| D-W-9 | The operator shell is also tested by the tool (`m3-shell`), through a serial socket the harness writes to; D-K-10 stands for every other test ([11 §2](11-milestone-3-spec.md#2-decisions-this-specification-adds)) | Leave the shell to a person |
-| D-W-10 | Milestone 3 adds the tests `m3-unit`, `m3-initexit` and `m3-shell`; `abi_version()` returns 3 ([11 §2](11-milestone-3-spec.md#2-decisions-this-specification-adds)) | Only the four scenarios of 06 |
+| D-W-9 | The operator shell is also tested by the tool (`m3-shell`, and one typed line in `m3-brokerkill`), through a serial socket the harness writes to; D-K-10 stands for every other test ([11 §2](11-milestone-3-spec.md#2-decisions-this-specification-adds)) | Leave the shell to a person |
+| D-W-10 | Milestone 3 adds the tests `m3-unit`, `m3-initexit`, `m3-shell`, `m3-brokerloop` and `m3-table`; `abi_version()` returns 3 ([11 §2](11-milestone-3-spec.md#2-decisions-this-specification-adds)) | Only the four scenarios of 06 |
 | **Boot** | | |
 | D-B-1 | Kernel is a fixed-address static executable in the top 2 GiB; no relocation, no address randomisation | Position-independent kernel with relocation in the loader |
 | D-B-2 | The loader implements the `GetMemoryMap`/`ExitBootServices` loop itself on the raw service table: bounded retries and our own diagnostics. The `uefi` crate's helper retries once and resets the machine on failure | Call the crate's helper |
@@ -105,6 +105,7 @@ Every technical claim is tagged by where it comes from:
 | D-K-26 | A blocked system call starts again from its first check when a signal it waits for changes or its deadline passes; a wait covers at most 16 objects ([11 §2](11-milestone-3-spec.md#2-decisions-this-specification-adds)) | Wait queues per object |
 | D-K-27 | Under a `test=` option a program may send `init` a test event on its bootstrap channel, which drives the scripted scenarios; without the option `init` ignores it ([11 §2](11-milestone-3-spec.md#2-decisions-this-specification-adds)) | Scripts driven by time |
 | D-K-28 | The kernel keeps a record of the last 256 grants; with 256 Active grants `grant_create` returns `NO_MEMORY` ([11 §2](11-milestone-3-spec.md#2-decisions-this-specification-adds)) | Keep every record |
+| D-K-29 | A grant that never had a grantee leaves no trace: when its last handle closes, its record is dropped and no audit entry is written ([11 §2](11-milestone-3-spec.md#2-decisions-this-specification-adds)) | Write `released` for it too |
 | **Security** | | |
 | D-S-1 | File grants cannot be duplicated or transferred by default | Allow delegation (revocation still follows the grant) |
 | D-S-2 | "Denied" and "no such file" are indistinguishable to apps: one status code, and the prompt is shown for any well-formed path with existence checked only after the decision, so the time to an answer does not reveal it either | Distinct codes |
@@ -114,6 +115,7 @@ Every technical claim is tagged by where it comes from:
 | D-S-6 | In each second the first 8 refusals of a process each make a `denied` entry; further ones are added to its newest `denied` entry as a repeat count ([11 §2](11-milestone-3-spec.md#2-decisions-this-specification-adds)) | One entry per process and reason, whatever the path |
 | D-S-7 | `permd` takes at most 8 requests per second from one app for a decision and refuses more at once with `reason=busy` ([11 §2](11-milestone-3-spec.md#2-decisions-this-specification-adds)) | Make test policies slow |
 | D-S-8 | A grant whose `GrantControl` handle is closed by a running process is revoked with `reason=control-closed`; `broker-exit` is for a process that is ending ([11 §2](11-milestone-3-spec.md#2-decisions-this-specification-adds)) | One reason for both |
+| D-S-9 | `init` restarts `permd` at most 5 times in one boot; at the sixth end of `permd`, `init` exits and the kernel stops with "system service lost" ([11 §2](11-milestone-3-spec.md#2-decisions-this-specification-adds)) | Go on without a broker: no new grants, the existing ones revoked |
 | **Interface** | | |
 | D-UI-1 | Palette and tokens in [05 §2](05-ui-design.md#2-design-tokens) | Any |
 | D-UI-2 | Spleen bitmap font first; Inter and JetBrains Mono (OFL, no reserved font name) when anti-aliased text arrives | IBM Plex (its reserved name means a pre-rasterized build must be renamed); Terminus |
