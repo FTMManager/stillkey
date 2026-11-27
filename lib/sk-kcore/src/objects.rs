@@ -157,6 +157,8 @@ pub enum Object {
     Process(u32),
     Diag,
     Console,
+    /// The place of a `Memory` object in `memory::Memories`.
+    Memory(Ref),
 }
 
 impl Object {
@@ -171,6 +173,7 @@ impl Object {
             Object::Process(_) => object::PROCESS,
             Object::Diag => object::DIAG,
             Object::Console => object::CONSOLE,
+            Object::Memory(_) => object::MEMORY,
         }
     }
 }
@@ -266,6 +269,7 @@ mod tests {
             (Object::Process(1), object::PROCESS),
             (Object::Diag, object::DIAG),
             (Object::Console, object::CONSOLE),
+            (Object::Memory(Ref { index: 2, generation: 5 }), object::MEMORY),
         ];
         for (thing, number) in all {
             assert_eq!(thing.type_number(), number);

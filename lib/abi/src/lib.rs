@@ -35,9 +35,12 @@ pub const SYS_GRANT_REVOKE: u64 = 19;
 pub const SYS_PROCESS_SPAWN: u64 = 20;
 pub const SYS_PROCESS_KILL: u64 = 21;
 pub const SYS_DIAG_NOTE: u64 = 22;
-// 23, 24, 25 and 28 belong to Milestone 4 and return INVALID_ARGS until then.
+pub const SYS_MEMORY_CREATE: u64 = 23;
+pub const SYS_MEMORY_MAP: u64 = 24;
+pub const SYS_INPUT_READ: u64 = 25;
 pub const SYS_WAIT_MANY: u64 = 26;
 pub const SYS_CONSOLE_READ: u64 = 27;
+pub const SYS_MEMORY_UNMAP: u64 = 28;
 
 /// Status codes (docs/04 section 3). A failing call returns `-(code)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -164,6 +167,8 @@ pub mod object {
     pub const PROCESS: u32 = 6;
     pub const DIAG: u32 = 7;
     pub const CONSOLE: u32 = 8;
+    pub const MEMORY: u32 = 9;
+    pub const INPUT: u32 = 10;
 }
 
 /// What `wait` and `wait_many` report (docs/11 section 8.4).
@@ -192,6 +197,17 @@ pub const CHARGE_CHANNEL: u64 = 512;
 pub const CHARGE_GRANT: u64 = 256;
 pub const CHARGE_MESSAGE_BASE: u64 = 64;
 pub const CHARGE_MESSAGE_HANDLE: u64 = 24;
+
+/// A `Memory` object costs its maker this for the object and this for
+/// each page: the page, and its place in the list of frames (docs/12
+/// section 4).
+pub const CHARGE_MEMORY: u64 = 256;
+pub const CHARGE_MEMORY_PAGE: u64 = 4096 + 8;
+
+/// What a `Memory` object of `pages` pages costs its maker.
+pub const fn memory_charge(pages: u64) -> u64 {
+    CHARGE_MEMORY + CHARGE_MEMORY_PAGE * pages
+}
 
 /// What a queued message of `len` bytes with `handles` handles costs its sender.
 pub const fn message_charge(len: u64, handles: u64) -> u64 {
@@ -368,6 +384,17 @@ pub const DEBUG_WRITE_MAX: u64 = 256;
 /// Bytes of `debug_write` text a process may have printed per second.
 pub const DEBUG_BUDGET_PER_SECOND: u64 = 4096;
 pub const MEM_ALLOC_MAX: u64 = 1 << 20;
+/// The largest `Memory` object a program can make.
+pub const MEMORY_MAX: u64 = 16 << 20;
+/// What `memory_create` backs between two timer ticks (D-K-30).
+pub const MEMORY_STEP: u64 = 1 << 20;
+/// Mappings one process can have (D-K-31).
+pub const MAPPINGS_MAX: usize = 32;
+/// `memory_map` flags: 1 maps read-only, 3 for reading and writing.
+pub const MAP_READ: u64 = 1;
+pub const MAP_WRITE: u64 = 2;
+/// A framebuffer above this is not handed to a program (D-K-35).
+pub const FRAMEBUFFER_MAX: u64 = 64 << 20;
 pub const DIAG_READ_MAX: u64 = 4096;
 
 /// User address layout (D-K-14). The image lies in
@@ -377,6 +404,11 @@ pub const USER_IMAGE_FIRST: u64 = 0x40_0000;
 pub const USER_IMAGE_END: u64 = 0x8000_0000;
 pub const USER_HEAP_BASE: u64 = 0x1_0000_0000;
 pub const USER_STACK_TOP: u64 = 0x0000_7FFF_FFFF_F000;
+/// Mapping `slot` of a process starts at `USER_SHARED_BASE + slot *
+/// USER_SHARED_SLOT`. The largest thing mapped is `FRAMEBUFFER_MAX`, so
+/// the upper half of every slot is never mapped.
+pub const USER_SHARED_BASE: u64 = 0x2_0000_0000;
+pub const USER_SHARED_SLOT: u64 = 128 << 20;
 pub const USER_STACK_SIZE: u64 = 64 << 10;
 
 /// Memory limit of an App process whose table entry says 0 (D-K-6).

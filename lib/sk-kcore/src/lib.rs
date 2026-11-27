@@ -18,6 +18,7 @@ pub mod handles;
 pub mod heap;
 pub mod ipc;
 pub mod logfmt;
+pub mod memory;
 pub mod objects;
 pub mod paging;
 pub mod rxring;
