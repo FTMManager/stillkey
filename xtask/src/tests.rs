@@ -1,7 +1,8 @@
 //! `test`: the acceptance tests of docs/07 section 9. `m1-unit`, `m1-repro`
 //! and `m1-screen` run once; `m1-boot`, `m1-panic`, `m1-pge`, `m1-reject`,
 //! `m1-serial` and `m1-stalekey` are the boot tests that `--repeat` repeats;
-//! `m1` is all of them.
+//! `m1` is all of them. `m2` and `m3` are the suites of docs/10 and docs/11,
+//! and `all` is the three in a row.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,7 +17,8 @@ use crate::{bootfs, check, image, m2, m3, screen, shell};
 pub const NAMES: &str =
     "m1-unit, m1-repro, m1-screen, m1-boot, m1-panic, m1-pge, m1-reject, m1-serial, m1-stalekey, m1, \
      m2-unit, m2-repro, m2-screen, m2-hello, m2-crash, m2-preempt, m2-prober, m2-kwrite, m2-kexec, m2-badfs, \
-     m2, m3-grant, m3-dup, m3-prober, m3-brokerkill, m3-brokerloop, m3-table, m3-initexit, m3-shell or all";
+     m2, m3-unit, m3-grant, m3-dup, m3-prober, m3-brokerkill, m3-brokerloop, m3-table, m3-initexit, m3-shell, \
+     m3 or all";
 
 pub struct TestOpts {
     pub release: bool,
@@ -49,7 +51,7 @@ pub fn run(name: &str, o: &TestOpts) -> Result<(), String> {
         "m1-repro" => repro("m1-repro", &M1_PARTS),
         "m2-unit" => host_tests("m2-unit", &M2_CRATES)
             .and_then(|_| build::build(o.release))
-            .and_then(|art| bootfs_artifact(&art)),
+            .and_then(|art| bootfs_artifact("m2-unit", &art, None)),
         "m2-repro" => repro("m2-repro", &M2_PARTS),
         "m1-screen" => check::require_present()
             .and_then(|_| build::build(o.release))
@@ -70,6 +72,7 @@ pub fn run(name: &str, o: &TestOpts) -> Result<(), String> {
         "m2-kwrite" => boots(&[kwrite_boot]),
         "m2-kexec" => boots(&[kexec_boot]),
         "m2-badfs" => boots(&[badfs_boot]),
+        "m3-unit" => m3_unit(o).map(|_| ()),
         "m3-grant" => boots(&[m3::grant_boot]),
         "m3-dup" => boots(&[m3::dup_boot]),
         "m3-prober" => boots(&[m3::prober_boot]),
@@ -80,14 +83,18 @@ pub fn run(name: &str, o: &TestOpts) -> Result<(), String> {
         "m3-shell" => boots(&[shell::shell_boot]),
         "m1" => check::require_present().and_then(|_| m1_suite(o)),
         "m2" => check::require_present().and_then(|_| m2_suite(o)),
-        "all" => check::require_present().and_then(|_| m1_suite(o)).and_then(|_| m2_suite(o)),
+        "m3" => check::require_present().and_then(|_| m3_suite(o)),
+        "all" => check::require_present()
+            .and_then(|_| m1_suite(o))
+            .and_then(|_| m2_suite(o))
+            .and_then(|_| m3_suite(o)),
         other => Err(format!("unknown test `{other}`: expected {NAMES}")),
     };
     // `m1-repro` always builds the release profile; neither it nor the host
     // tests start a VM.
     let profile = if matches!(name, "m1-repro" | "m2-repro") { "release" } else { o.profile() };
     let accel = match name {
-        "m1-unit" | "m1-repro" | "m2-unit" | "m2-repro" => "none",
+        "m1-unit" | "m1-repro" | "m2-unit" | "m2-repro" | "m3-unit" => "none",
         // Software emulation is the only accelerator this user can use.
         _ if o.accel == Accel::Tcg && !check::kvm_usable() => "tcg only",
         _ => o.accel.as_str(),
@@ -229,19 +236,131 @@ fn check_bootfs(image: &[u8], host_paths: &[(&'static str, PathBuf)]) -> Result<
     Ok(format!("entries={entries} programs={programs} refused=bad-elf:wx host_paths=none"))
 }
 
-fn bootfs_artifact(art: &Artifacts) -> Result<(), String> {
+/// `pinned` is the count of entries the image must hold, where a milestone
+/// fixes one.
+fn bootfs_artifact(test: &str, art: &Artifacts, pinned: Option<usize>) -> Result<(), String> {
     let image = fs::read(&art.bootfs).map_err(|e| format!("{}: {e}", art.bootfs.display()))?;
-    match check_bootfs(&image, &host_paths()?) {
+    let checked = check_bootfs(&image, &host_paths()?)
+        .and_then(|fields| pinned.map_or(Ok(()), |want| entries_pinned(&image, want)).map(|()| fields));
+    match checked {
         Ok(fields) => {
-            println!("RESULT test=m2-unit artifact=BOOTFS.IMG profile={} {fields} result=pass", art.profile);
+            println!("RESULT test={test} artifact=BOOTFS.IMG profile={} {fields} result=pass", art.profile);
             Ok(())
         }
         Err(why) => {
-            println!("RESULT test=m2-unit artifact=BOOTFS.IMG profile={} result=fail", art.profile);
+            println!("RESULT test={test} artifact=BOOTFS.IMG profile={} result=fail", art.profile);
             println!("  FAILED: {why}");
             Err(format!("BOOTFS.IMG: {why}"))
         }
     }
+}
+
+// ---- m3-unit ---------------------------------------------------------------
+
+/// The crates whose host tests `m3-unit` runs (docs/11 section 10).
+const M3_CRATES: [&str; 7] =
+    ["stillkey-abi", "sk-bootfs", "sk-kcore", "sk-broker", "sk-elf", "stillkey-bootinfo", "xtask"];
+
+/// The entries of `BOOTFS.IMG` in Milestone 3 (docs/11 section 7).
+const M3_ENTRIES: usize = 34;
+
+/// The types `libstill` has for the handle of a file and of a directory.
+const HANDLE_TYPES: [&str; 2] = ["File", "Dir"];
+
+/// The directories whose sources may name them: the two programs that hold
+/// the directory of the boot files, and the library that declares the types.
+const MAY_NAME_HANDLE_TYPES: [&str; 3] = ["user/init/", "user/permd/", "user/libstill/"];
+
+/// The first line of `source`, counted from 1, that has one of
+/// [`HANDLE_TYPES`] as a whole word, and that word. This is a check by text:
+/// a comment counts like code.
+fn names_handle_type(source: &str) -> Option<(usize, &'static str)> {
+    let in_a_name = |c: char| c.is_alphanumeric() || c == '_';
+    let whole = |line: &str, word: &str| {
+        line.match_indices(word).any(|(start, _)| {
+            let before = line[..start].chars().next_back();
+            let after = line[start + word.len()..].chars().next();
+            !before.is_some_and(in_a_name) && !after.is_some_and(in_a_name)
+        })
+    };
+    source.lines().enumerate().find_map(|(at, line)| {
+        let word = HANDLE_TYPES.into_iter().find(|word| whole(line, *word))?;
+        Some((at + 1, word))
+    })
+}
+
+/// Of the sources under `user/`, each given by its path from the workspace
+/// root and its text, only those in [`MAY_NAME_HANDLE_TYPES`] name a handle
+/// type. Returns how many sources were read for it.
+fn check_handle_types(sources: &[(String, String)]) -> Result<usize, String> {
+    let mut read = 0;
+    for (path, text) in sources {
+        if MAY_NAME_HANDLE_TYPES.iter().any(|dir| path.starts_with(dir)) {
+            continue;
+        }
+        read += 1;
+        if let Some((line, word)) = names_handle_type(text) {
+            return Err(format!("{path}:{line} names the handle type `{word}`"));
+        }
+    }
+    if read == 0 {
+        return Err("no source of a user program was read".to_string());
+    }
+    Ok(read)
+}
+
+/// Every `.rs` file under `dir`, with its path from `root` and its text.
+fn rust_sources(root: &Path, dir: &Path, found: &mut Vec<(String, String)>) -> Result<(), String> {
+    for entry in fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+        let path = entry.map_err(|e| format!("{}: {e}", dir.display()))?.path();
+        if path.is_dir() {
+            rust_sources(root, &path, found)?;
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let name = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+            found.push((name, text));
+        }
+    }
+    Ok(())
+}
+
+/// Part 2 of `m3-unit`: no user program but `init` and `permd` names the
+/// handle type of a file or a directory.
+fn handle_types() -> Result<(), String> {
+    let root = workspace_root();
+    let mut sources = Vec::new();
+    rust_sources(&root, &root.join("user"), &mut sources)?;
+    sources.sort();
+    match check_handle_types(&sources) {
+        Ok(read) => {
+            println!("RESULT test=m3-unit check=handle-types sources={read} result=pass");
+            Ok(())
+        }
+        Err(why) => {
+            println!("RESULT test=m3-unit check=handle-types result=fail");
+            println!("  FAILED: {why}");
+            Err(why)
+        }
+    }
+}
+
+/// Part 3 of `m3-unit`: the image holds as many entries as the milestone
+/// lists.
+fn entries_pinned(image: &[u8], want: usize) -> Result<(), String> {
+    let parsed = sk_bootfs::parse(image).map_err(|reason| format!("the image is refused: {}", reason.as_str()))?;
+    match parsed.entries().count() {
+        found if found == want => Ok(()),
+        found => Err(format!("the image holds {found} entries, the milestone lists {want}")),
+    }
+}
+
+/// `m3-unit`: the host tests, the check of the sources, and the image.
+fn m3_unit(o: &TestOpts) -> Result<Artifacts, String> {
+    host_tests("m3-unit", &M3_CRATES)?;
+    handle_types()?;
+    let art = build::build(o.release)?;
+    bootfs_artifact("m3-unit", &art, Some(M3_ENTRIES))?;
+    Ok(art)
 }
 
 // ---- The suites ------------------------------------------------------------
@@ -261,13 +380,33 @@ fn m1_suite(o: &TestOpts) -> Result<(), String> {
 fn m2_suite(o: &TestOpts) -> Result<(), String> {
     host_tests("m2-unit", &M2_CRATES)?;
     let art = build::build(o.release)?;
-    bootfs_artifact(&art)?;
+    bootfs_artifact("m2-unit", &art, None)?;
     repro("m2-repro", &M2_PARTS)?;
     m2::screen_boot(o, &art)?;
     repeated(
         o,
         &art,
         &[hello_boot, m2::crash_boot, m2::preempt_boot, m2::prober_boot, kwrite_boot, kexec_boot, badfs_boot],
+    )
+}
+
+/// `m3`: every test of Milestone 3 in the order of docs/11 section 10:
+/// `m3-unit` once, then the boot tests `--repeat` times.
+fn m3_suite(o: &TestOpts) -> Result<(), String> {
+    let art = m3_unit(o)?;
+    repeated(
+        o,
+        &art,
+        &[
+            m3::grant_boot,
+            m3::dup_boot,
+            m3::prober_boot,
+            m3::brokerkill_boot,
+            brokerloop_boot,
+            table_boot,
+            initexit_boot,
+            shell::shell_boot,
+        ],
     )
 }
 
@@ -1207,6 +1346,97 @@ mod bootfs_tests {
         let at = image.windows(4).rposition(|window| window == b"text").unwrap();
         image[at] ^= 1;
         assert!(check_bootfs(&image, &[]).unwrap_err().contains("digest"));
+    }
+
+    #[test]
+    fn the_image_must_hold_the_entries_the_milestone_lists() {
+        let image =
+            pack(&[source("licenses/a.txt", KIND_FILE, b"a"), source("licenses/b.txt", KIND_FILE, b"b")]).unwrap();
+        assert_eq!(entries_pinned(&image, 2), Ok(()));
+        assert_eq!(entries_pinned(&image, 3).unwrap_err(), "the image holds 2 entries, the milestone lists 3");
+        assert_eq!(entries_pinned(&image, 1).unwrap_err(), "the image holds 2 entries, the milestone lists 1");
+    }
+}
+
+#[cfg(test)]
+mod m3_unit_tests {
+    use super::*;
+
+    fn sources(files: &[(&str, &str)]) -> Vec<(String, String)> {
+        files.iter().map(|(path, text)| (path.to_string(), text.to_string())).collect()
+    }
+
+    #[test]
+    fn a_handle_type_is_found_as_a_whole_word_with_its_line() {
+        assert_eq!(names_handle_type("use libstill::{Dir, out};\n"), Some((1, "Dir")));
+        assert_eq!(names_handle_type("fn main() {\n    let file: File = open();\n}\n"), Some((2, "File")));
+        assert_eq!(names_handle_type("// reads a File\n"), Some((1, "File")));
+        assert_eq!(names_handle_type("open(File)"), Some((1, "File")));
+        assert_eq!(names_handle_type("Directory of a Dir"), Some((1, "Dir")));
+    }
+
+    #[test]
+    fn longer_names_and_other_cases_are_not_handle_types() {
+        for text in ["Directory", "FileName", "MyFile", "file dir", "DIR FILE", "a_File", "Dir_", "Dirs", "File2", ""] {
+            assert_eq!(names_handle_type(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_program_other_than_init_and_permd_may_not_name_one() {
+        let files = sources(&[
+            ("user/samples/hello/src/main.rs", "fn main() {}\n"),
+            ("user/shell/src/main.rs", "\n\nuse libstill::Dir;\n"),
+        ]);
+        assert_eq!(check_handle_types(&files).unwrap_err(), "user/shell/src/main.rs:3 names the handle type `Dir`");
+    }
+
+    #[test]
+    fn init_permd_and_the_library_may() {
+        let files = sources(&[
+            ("user/init/src/main.rs", "Dir"),
+            ("user/permd/src/main.rs", "File"),
+            ("user/libstill/src/lib.rs", "pub struct File;"),
+            ("user/shell/src/main.rs", "fn main() {}"),
+        ]);
+        assert_eq!(check_handle_types(&files), Ok(1));
+    }
+
+    #[test]
+    fn a_directory_whose_name_only_starts_like_theirs_is_not_excused() {
+        let error = check_handle_types(&sources(&[("user/initial/src/main.rs", "Dir")])).unwrap_err();
+        assert!(error.starts_with("user/initial/src/main.rs:1 "), "{error}");
+    }
+
+    #[test]
+    fn a_check_that_read_nothing_fails() {
+        let error = check_handle_types(&sources(&[("user/init/src/main.rs", "")])).unwrap_err();
+        assert_eq!(error, "no source of a user program was read");
+    }
+
+    #[test]
+    fn the_sources_of_this_workspace_are_found_and_pass() {
+        let root = workspace_root();
+        let mut found = Vec::new();
+        rust_sources(&root, &root.join("user"), &mut found).unwrap();
+        // The three that are excused do name the types: the check can see them.
+        for dir in MAY_NAME_HANDLE_TYPES {
+            let named = found.iter().any(|(path, text)| path.starts_with(dir) && names_handle_type(text).is_some());
+            assert!(named, "{dir}");
+        }
+        assert!(found.iter().any(|(path, _)| path == "user/shell/src/main.rs"));
+        let read = check_handle_types(&found).unwrap();
+        assert!(read >= 8, "{read}");
+    }
+
+    #[test]
+    fn the_usage_names_every_test() {
+        // The list of tests runs over two lines there.
+        let usage: String = crate::USAGE.split_whitespace().collect();
+        for name in NAMES.replace(" or ", ", ").split(", ").map(str::trim) {
+            let listed = [format!("<{name}|"), format!("|{name}|"), format!("|{name}>")];
+            assert!(listed.iter().any(|form| usage.contains(form.as_str())), "{name}");
+        }
     }
 }
 

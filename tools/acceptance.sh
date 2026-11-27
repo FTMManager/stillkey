@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The acceptance matrix of Milestone 2 (docs/10 section 10, D-W-5): the four
+# The acceptance matrix (docs/10 and docs/11, section 10, D-W-5): the four
 # commands, one after the other, each with its whole output in a log file.
 # Prints the SUMMARY line of each and the lines of any failure. Every row
 # runs even if an earlier one failed. Run inside WSL from the workspace root:

@@ -2,7 +2,8 @@
 host tests of its crate. A change no test notices is printed as SURVIVED.
 Before any change the host tests of each crate are run as they are: a crate
 whose tests do not pass unchanged would make every mutant look KILLED.
-Run inside WSL from the workspace root: python3 tools/mutate.py [part of a path]"""
+Run inside WSL from the workspace root: python3 tools/mutate.py [part of a path]...
+With parts of paths, only the files that contain one of them are taken."""
 import os
 import re
 import subprocess
@@ -13,7 +14,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + "/"
 # optionally where it starts (the first line that contains the text)
 TARGETS = [
     ("lib/abi/src/lib.rs", "stillkey-abi", 4, None),
-    ("lib/abi/src/diag.rs", "stillkey-abi", 4, None),
+    ("lib/abi/src/diag.rs", "stillkey-abi", 6, None),
+    ("lib/abi/src/msg.rs", "stillkey-abi", 8, None),
+    ("lib/abi/src/path.rs", "stillkey-abi", 3, None),
     ("lib/sk-bootfs/src/lib.rs", "sk-bootfs", 7, None),
     ("lib/sk-bootfs/src/build.rs", "sk-bootfs", 3, "cfg(test)"),
     ("lib/sk-kcore/src/paging.rs", "sk-kcore", 8, "cfg(test)"),
@@ -25,13 +28,27 @@ TARGETS = [
     ("lib/sk-kcore/src/usercopy.rs", "sk-kcore", 4, "cfg(test)"),
     ("lib/sk-kcore/src/logfmt.rs", "sk-kcore", 2, "cfg(test)"),
     ("lib/sk-kcore/src/console.rs", "sk-kcore", 6, "cfg(test)"),
+    ("lib/sk-kcore/src/objects.rs", "sk-kcore", 5, "cfg(test)"),
+    ("lib/sk-kcore/src/ipc.rs", "sk-kcore", 10, "cfg(test)"),
+    ("lib/sk-kcore/src/grants.rs", "sk-kcore", 8, "cfg(test)"),
+    ("lib/sk-kcore/src/audit.rs", "sk-kcore", 6, "cfg(test)"),
+    ("lib/sk-kcore/src/waits.rs", "sk-kcore", 4, "cfg(test)"),
+    ("lib/sk-kcore/src/rxring.rs", "sk-kcore", 3, "cfg(test)"),
+    ("lib/sk-broker/src/clients.rs", "sk-broker", 5, None),
+    ("lib/sk-broker/src/policy.rs", "sk-broker", 3, None),
+    ("lib/sk-broker/src/admin.rs", "sk-broker", 5, None),
+    ("lib/sk-broker/src/operator.rs", "sk-broker", 5, "cfg(test)"),
     ("xtask/src/m2.rs", "xtask", 16, "fn scenario("),
     ("xtask/src/follow.rs", "xtask", 2, "/// Starts the VM"),
     ("xtask/src/tests.rs", "xtask", 6, "/// The value of `key=`", "/// Removes terminal escape"),
     ("xtask/src/tests.rs", "xtask", 5, "/// The mode in the kernel", "/// Whether a page fault in the kernel"),
+    ("xtask/src/tests.rs", "xtask", 3, "/// Part 2 of `m3-unit`: no user program", "/// The first line of `source`"),
     ("xtask/src/font.rs", "xtask", 5, "cfg(test)"),
     ("xtask/src/screen.rs", "xtask", 5, "cfg(test)"),
     ("xtask/src/bootfs.rs", "xtask", 4, "cfg(test)"),
+    ("xtask/src/m3.rs", "xtask", 16, "cfg(test)"),
+    ("xtask/src/script.rs", "xtask", 3, "cfg(test)"),
+    ("xtask/src/shell.rs", "xtask", 8, "cfg(test)"),
 ]
 OPS = [
     (" == ", " != "), (" != ", " == "), (" >= ", " > "), (" <= ", " < "),
@@ -77,8 +94,8 @@ def run(crate):
     return "KILLED"
 
 
-only = sys.argv[1] if len(sys.argv) > 1 else ""
-TARGETS = [target for target in TARGETS if only in target[0]]
+only = sys.argv[1:] or [""]
+TARGETS = [target for target in TARGETS if any(part in target[0] for part in only)]
 for crate in sorted({target[1] for target in TARGETS}):
     verdict = run(crate)
     print(f"BASELINE {crate} {'pass' if verdict == 'SURVIVED' else verdict}", flush=True)
