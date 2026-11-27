@@ -350,6 +350,11 @@ pub fn read(
     let state = channels.end_mut(end).expect("an end with a message");
     let message = state.queue.pop_front().expect("a message that was seen");
     state.queued_bytes -= message.bytes.len() as u64;
+    // Nobody pays for an empty queue (D-K-22), so it keeps no buffer: with
+    // one, a program could leave a page of the kernel behind every end.
+    if state.queue.is_empty() {
+        state.queue = VecDeque::new();
+    }
     let mut received = Received {
         bytes: message.bytes,
         sender: message.sender,
@@ -445,6 +450,26 @@ mod tests {
         // It arrives with exactly the rights of its item.
         assert_eq!(side.table.get(0x2002), Ok((FILE, READ)));
         assert_eq!(channels.signals(b), 0);
+    }
+
+    #[test]
+    fn a_queue_that_was_read_empty_keeps_no_memory() {
+        let mut channels = Channels::new();
+        let mut side = Side::new(64);
+        let (_ha, _hb, a, b) = side.channel(&mut channels);
+        // 33 messages make the queue's buffer a whole page of the kernel.
+        for _ in 0..33 {
+            assert_eq!(send(&mut channels, &mut side, a, b"", &[]), Ok(b));
+        }
+        assert!(channels.end(b).unwrap().queue.capacity() >= 33);
+        for _ in 0..33 {
+            receive(&mut channels, &mut side, b, 0, 0).unwrap();
+        }
+        // Nobody pays for an empty queue (D-K-22), so it holds nothing.
+        assert_eq!(channels.end(b).unwrap().queue.capacity(), 0);
+        // The end still takes messages.
+        assert_eq!(send(&mut channels, &mut side, a, b"again", &[]), Ok(b));
+        assert_eq!(receive(&mut channels, &mut side, b, 5, 0).unwrap().bytes, b"again");
     }
 
     #[test]

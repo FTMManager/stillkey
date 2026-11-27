@@ -116,6 +116,7 @@ Every technical claim is tagged by where it comes from:
 | D-S-7 | `permd` takes at most 8 requests per second from one app for a decision and refuses more at once with `reason=busy` ([11 §2](11-milestone-3-spec.md#2-decisions-this-specification-adds)) | Make test policies slow |
 | D-S-8 | A grant whose `GrantControl` handle is closed by a running process is revoked with `reason=control-closed`; `broker-exit` is for a process that is ending ([11 §2](11-milestone-3-spec.md#2-decisions-this-specification-adds)) | One reason for both |
 | D-S-9 | `init` restarts `permd` at most 5 times in one boot; at the sixth end of `permd`, `init` exits and the kernel stops with "system service lost" ([11 §2](11-milestone-3-spec.md#2-decisions-this-specification-adds)) | Go on without a broker: no new grants, the existing ones revoked |
+| D-S-10 | In the Milestone 3 `shell`, `grant` names its request (`grant <id>`); only `deny` may come without an id ([11 §2](11-milestone-3-spec.md#2-decisions-this-specification-adds)) | A bare `grant` for the oldest waiting request: two apps can change which one that is while the line is typed |
 | **Interface** | | |
 | D-UI-1 | Palette and tokens in [05 §2](05-ui-design.md#2-design-tokens) | Any |
 | D-UI-2 | Spleen bitmap font first; Inter and JetBrains Mono (OFL, no reserved font name) when anti-aliased text arrives | IBM Plex (its reserved name means a pre-rasterized build must be renamed); Terminus |

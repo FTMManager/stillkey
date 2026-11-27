@@ -29,7 +29,7 @@ const GROW_PAGES: u64 = 4;
 /// The heap's window: one slot of the top-level table, from `HEAP_BASE`.
 /// It must hold the messages that programs can queue up to their memory
 /// limits (docs/11 section 4), and it ends below the kernel stacks.
-const WINDOW: u64 = 1 << 39;
+pub const WINDOW: u64 = 1 << 39;
 const _: () = assert!(WINDOW >= 64 << 20 && HEAP_BASE + WINDOW <= sk_kcore::KSTACK_BASE);
 
 // SAFETY: `Heap` hands out blocks that do not overlap, of at least the size

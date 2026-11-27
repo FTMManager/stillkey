@@ -102,8 +102,8 @@ unsafe fn push_words(top: u64, words: &[u64]) -> u64 {
     start
 }
 
-fn new_thread(root: u64, pid: u32, prepare: impl FnOnce(u64) -> u64) -> usize {
-    let top = virt::map_kstack();
+/// A thread on the kernel stack with top `top`, from `virt::map_kstack`.
+fn new_thread(top: u64, root: u64, pid: u32, prepare: impl FnOnce(u64) -> u64) -> usize {
     let saved_rsp = prepare(top);
     let state = state();
     assert!(state.count < MAX_THREADS, "more threads than the scheduler holds");
@@ -116,7 +116,8 @@ fn new_thread(root: u64, pid: u32, prepare: impl FnOnce(u64) -> u64) -> usize {
 
 /// A thread of the kernel itself, ready to run `entry`.
 fn spawn_kernel(entry: extern "C" fn() -> !) -> usize {
-    new_thread(virt::kernel_space().root, 0, |top| {
+    let stack = virt::map_kstack().expect("no memory for a kernel stack");
+    new_thread(stack, virt::kernel_space().root, 0, |top| {
         // What `context_switch` pops: six registers, then the address it
         // returns to. The word above stands where a caller's return address
         // would be, which also leaves the stack aligned as at a call.
@@ -125,10 +126,12 @@ fn spawn_kernel(entry: extern "C" fn() -> !) -> usize {
     })
 }
 
-/// The thread of a process: its first run restores `frame` and so enters
-/// ring 3 in the address space `root`.
-pub fn spawn_user(root: u64, pid: u32, frame: &TrapFrame) -> usize {
-    new_thread(root, pid, |top| {
+/// The thread of a process, on the kernel stack with top `stack`: its
+/// first run restores `frame` and so enters ring 3 in the address space
+/// `root`. The caller maps the stack, because that can fail and this
+/// cannot.
+pub fn spawn_user(stack: u64, root: u64, pid: u32, frame: &TrapFrame) -> usize {
+    new_thread(stack, root, pid, |top| {
         let frame_at = top - size_of::<TrapFrame>() as u64;
         // SAFETY: a fresh stack. The frame lies at its top, where the
         // processor would have built it for an interrupt from ring 3;

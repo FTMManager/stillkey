@@ -18,7 +18,7 @@ pub const NAMES: &str =
     "m1-unit, m1-repro, m1-screen, m1-boot, m1-panic, m1-pge, m1-reject, m1-serial, m1-stalekey, m1, \
      m2-unit, m2-repro, m2-screen, m2-hello, m2-crash, m2-preempt, m2-prober, m2-kwrite, m2-kexec, m2-badfs, \
      m2, m3-unit, m3-grant, m3-dup, m3-prober, m3-brokerkill, m3-brokerloop, m3-table, m3-initexit, m3-shell, \
-     m3 or all";
+     m3-frames, m3 or all";
 
 pub struct TestOpts {
     pub release: bool,
@@ -81,6 +81,7 @@ pub fn run(name: &str, o: &TestOpts) -> Result<(), String> {
         "m3-brokerloop" => boots(&[brokerloop_boot]),
         "m3-initexit" => boots(&[initexit_boot]),
         "m3-shell" => boots(&[shell::shell_boot]),
+        "m3-frames" => boots(&[frames_boot]),
         "m1" => check::require_present().and_then(|_| m1_suite(o)),
         "m2" => check::require_present().and_then(|_| m2_suite(o)),
         "m3" => check::require_present().and_then(|_| m3_suite(o)),
@@ -406,6 +407,7 @@ fn m3_suite(o: &TestOpts) -> Result<(), String> {
             table_boot,
             initexit_boot,
             shell::shell_boot,
+            frames_boot,
         ],
     )
 }
@@ -798,6 +800,56 @@ fn hello_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String> {
             return Err(format!("REAPED frames={reaped}, expected {want} ({image_pages} image pages)"));
         }
         Ok(())
+    })();
+    report(o, name, round, &outcome, &kept, &verdict);
+    verdict
+}
+
+/// What `m3-frames` asks of the lines of its run, besides its expect file:
+/// the program the kernel's check started is started once, like the one
+/// `init` starts, and the two give back the same number of frames.
+fn check_frames(lines: &[String]) -> Result<(), String> {
+    let starts = |pid: u32| lines.iter().filter(|l| l.starts_with(&format!("SK:KERNEL:SPAWN pid={pid} "))).count();
+    if (starts(2), starts(3), starts(4)) != (1, 1, 0) {
+        return Err("the programs with PID 2 and 3 are not each started once, and no other".to_string());
+    }
+    let reaped = |pid: u32| lines.iter().find_map(|l| l.strip_prefix(&format!("SK:KERNEL:REAPED pid={pid} ")));
+    match (reaped(2), reaped(3)) {
+        (Some(first), Some(second)) if first == second => m3::one_handle_each(lines),
+        (first, second) => Err(format!("the two programs gave back {first:?} and {second:?}")),
+    }
+}
+
+/// `m3-frames` (docs/11 section 10): the kernel is short of frames in three
+/// places a system call reaches, refuses each time and goes on; then the
+/// boot is that of `m2-hello`, with one more `hello`.
+fn frames_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String> {
+    let name = "m3-frames";
+    let dir = cache_dir().join(name);
+    image::make(&dir, art, Some("qemu_exit=on test=m2-hello check=frames"), true)?;
+    let vm = Vm {
+        dir: &dir,
+        accel: o.accel,
+        timeout: Some(o.timeout),
+        serial: Serial::File,
+        gui: false,
+        monitor: true,
+        trace: false,
+        gdb: false,
+    };
+    let status = qemu::quit_after(&vm, "SK:KERNEL:TIMER_OK")?;
+    let raw = fs::read(dir.join("serial.log")).unwrap_or_default();
+    let (lines, firmware_lines) = sk_lines(crate::follow::whole(&raw));
+    let kept = keep_evidence(&dir, name, art, &lines)?;
+    let outcome = Outcome { status, lines, firmware_lines };
+    let lines = &outcome.lines;
+    let verdict = (|| {
+        check_expect(lines, name)?;
+        // The harness ended the VM: the kernel neither panicked nor stopped.
+        expect_status(&outcome, 0)?;
+        loader_digest(lines, art)?;
+        frames_add_up(lines)?;
+        check_frames(lines)
     })();
     report(o, name, round, &outcome, &kept, &verdict);
     verdict
@@ -1670,7 +1722,9 @@ mod m3_run_tests {
         let five_ends = brokerloop(|lines| _ = lines.remove(12));
         refused(&five_ends, check_brokerloop, "started 6 times and ended 5 times");
         // A seventh `permd`: `init` did not give up.
-        let permd = |pid: u64, handles: u64| format!("SK:KERNEL:SPAWN pid={pid} name=permd class=System handles={handles}");
+        let permd = |pid: u64, handles: u64| {
+            format!("SK:KERNEL:SPAWN pid={pid} name=permd class=System handles={handles}")
+        };
         let seven = brokerloop(|lines| lines.push(permd(11, 1)));
         refused(&seven, check_brokerloop, "started 7 times and ended 6 times");
         // Another program that was ended does not count.
@@ -1680,6 +1734,43 @@ mod m3_run_tests {
         refused(&not_lost, check_brokerloop, "no PANIC line with `system service lost: init`");
         let handles = brokerloop(|lines| lines[3] = permd(6, 10));
         refused(&handles, check_brokerloop, "other than its one handle: SK:KERNEL:SPAWN pid=6");
+    }
+
+    /// The lines of a run of `m3-frames` that `check_frames` reads.
+    fn frames(change: impl Fn(&mut Vec<String>)) -> Vec<String> {
+        let mut lines: Vec<String> = [
+            "SK:KERNEL:SPAWN pid=1 name=init class=System handles=1",
+            "SK:KERNEL:SPAWN pid=2 name=hello class=App handles=1",
+            "SK:KERNEL:SPAWN pid=3 name=hello class=App handles=1",
+            "SK:KERNEL:REAPED pid=2 frames=27",
+            "SK:KERNEL:REAPED pid=3 frames=27",
+        ]
+        .iter()
+        .map(|line| line.to_string())
+        .collect();
+        change(&mut lines);
+        lines
+    }
+
+    #[test]
+    fn a_refused_start_leaves_no_second_start_and_no_frame_behind() {
+        assert_eq!(check_frames(&frames(|_| {})), Ok(()));
+        // A start that is refused after its line was printed shows as a second line.
+        let twice = frames(|lines| {
+            let again = lines[1].clone();
+            lines.insert(1, again);
+        });
+        refused(&twice, check_frames, "not each started once");
+        let fourth = "SK:KERNEL:SPAWN pid=4 name=hello class=App handles=1";
+        refused(&frames(|lines| lines.push(fourth.to_string())), check_frames, "not each started once");
+        let unstarted = frames(|lines| drop(lines.remove(2)));
+        refused(&unstarted, check_frames, "not each started once");
+        // The program started at the edge of memory gives back what the other does.
+        let fewer = frames(|lines| lines[3] = "SK:KERNEL:REAPED pid=2 frames=26".to_string());
+        refused(&fewer, check_frames, "gave back");
+        refused(&frames(|lines| drop(lines.pop())), check_frames, "gave back");
+        let handles = frames(|lines| lines[1] = lines[1].replace("handles=1", "handles=2"));
+        refused(&handles, check_frames, "other than its one handle");
     }
 
     #[test]

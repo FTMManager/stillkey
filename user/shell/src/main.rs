@@ -18,7 +18,7 @@ use libstill::abi::{
 };
 use libstill::{StaticCell, clock, console_read, diag_read, handle_close, out, recv, send, sleep, wait, wait_many};
 use sk_broker::clients::CLIENTS_MAX;
-use sk_broker::operator::{Command, LINE_MAX, LineEditor, Typed, parse};
+use sk_broker::operator::{Command, LINE_MAX, LineEditor, Seen, Typed, parse};
 
 libstill::entry!(main);
 
@@ -32,8 +32,6 @@ const HANDLES: usize = MESSAGE_MAX_HANDLES as usize;
 const PROCESSES_MAX: usize = 64;
 /// How long `shell` waits for `permd` to answer a question about grants.
 const ANSWER_NS: u64 = 2_000_000_000;
-/// The entries of each ring that `audit` shows without `all`.
-const AUDIT_LAST: u64 = 20;
 /// Records read with one call.
 const BATCH: usize = 4;
 
@@ -42,22 +40,36 @@ static MESSAGE: StaticCell<[u8; INBOX]> = StaticCell::new([0; INBOX]);
 static COUNTS: StaticCell<[HandleCounts; PROCESSES_MAX]> =
     StaticCell::new([HandleCounts { pid: 0, counts: [0; 12] }; PROCESSES_MAX]);
 
-/// Reads every record of one kind, a few at a time, and hands each to
-/// `each`. Returns false if a call failed.
-fn read_all<const N: usize>(diag: u32, kind: u64, size: usize, each: &mut dyn FnMut(&[u8])) -> bool {
+/// Reads the records of one kind from `cursor` on, a few at a time, and
+/// hands each to `each` until it returns false. Returns false if a call
+/// failed.
+fn read_from<const N: usize>(
+    diag: u32,
+    kind: u64,
+    mut cursor: u64,
+    size: usize,
+    each: &mut dyn FnMut(&[u8]) -> bool,
+) -> bool {
     let mut buf = [0u8; N];
-    let mut cursor = 0;
     loop {
         let (ret, next) = diag_read(diag, kind, cursor, buf.as_mut_ptr(), buf.len());
         if ret > buf.len() as u64 {
             return false;
         }
-        buf[..ret as usize].chunks_exact(size).for_each(&mut *each);
-        if next == 0 {
+        if !buf[..ret as usize].chunks_exact(size).all(|raw| each(raw)) || next == 0 {
             return true;
         }
         cursor = next;
     }
+}
+
+/// Reads every record of one kind and hands each to `each`. Returns false
+/// if a call failed.
+fn read_all<const N: usize>(diag: u32, kind: u64, size: usize, each: &mut dyn FnMut(&[u8])) -> bool {
+    read_from::<N>(diag, kind, 0, size, &mut |raw| {
+        each(raw);
+        true
+    })
 }
 
 fn each_process(diag: u32, each: &mut dyn FnMut(&ProcessRecord)) -> bool {
@@ -68,11 +80,11 @@ fn each_process(diag: u32, each: &mut dyn FnMut(&ProcessRecord)) -> bool {
     })
 }
 
-fn each_entry(diag: u32, ring: u64, each: &mut dyn FnMut(&AuditRecord)) -> bool {
-    read_all::<{ BATCH * AuditRecord::SIZE }>(diag, ring, AuditRecord::SIZE, &mut |raw| {
-        if let Some(record) = AuditRecord::decode(raw) {
-            each(&record);
-        }
+/// The entries of a ring from the one numbered `from` on, until `each`
+/// returns false.
+fn each_entry(diag: u32, ring: u64, from: u64, each: &mut dyn FnMut(&AuditRecord) -> bool) -> bool {
+    read_from::<{ BATCH * AuditRecord::SIZE }>(diag, ring, from, AuditRecord::SIZE, &mut |raw| {
+        AuditRecord::decode(raw).is_none_or(|record| each(&record))
     })
 }
 
@@ -328,7 +340,8 @@ impl Shell {
         }
     }
 
-    /// `grant [id]` and `deny [id]`: the person's word on a request.
+    /// `grant <id>` and `deny [id]`: the person's word on a request. Only a
+    /// `deny` comes without an id, and then means the oldest.
     fn decide(&mut self, allow: bool, request: Option<u64>) {
         let id = match request {
             Some(id) if self.asked.has(id) => id,
@@ -417,16 +430,24 @@ impl Shell {
     /// the last 20 of each or all, with the count each stands for.
     fn audit(&mut self, all: bool) {
         for ring in [diag::KIND_AUDIT_MAIN, diag::KIND_AUDIT_DENIED] {
-            let mut total = 0u64;
-            let mut whole = each_entry(self.diag, ring, &mut |_| total += 1);
-            let skip = if all { 0 } else { total.saturating_sub(AUDIT_LAST) };
-            let mut at = 0u64;
-            whole &= each_entry(self.diag, ring, &mut |entry| {
-                if at >= skip {
-                    out!("SK:SHELL:AUDIT {} count={}", AuditFields(*entry), entry.count);
-                }
-                at += 1;
+            // First what there is, then the printing, which is slow. An
+            // entry that comes meanwhile is not shown: programs that keep
+            // adding entries would otherwise keep the shell here, where it
+            // reads neither the console nor a request.
+            let mut seen = Seen::new();
+            let mut whole = each_entry(self.diag, ring, 0, &mut |entry| {
+                seen.note(entry.seq);
+                true
             });
+            if let Some((first, last)) = seen.span(all) {
+                whole &= each_entry(self.diag, ring, first, &mut |entry| {
+                    if entry.seq > last {
+                        return false;
+                    }
+                    out!("SK:SHELL:AUDIT {} count={}", AuditFields(*entry), entry.count);
+                    true
+                });
+            }
             if !whole {
                 error("the log could not be read");
             }

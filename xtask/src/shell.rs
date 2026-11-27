@@ -19,7 +19,7 @@ pub const SCRIPT: [Step; 7] = [
         "SK:APP:OUT pid=3 name=shell | SK:SHELL:ASK id=1 pid=5 name=notes path=\"/docs/welcome.txt\" action=read",
         "grants",
     ),
-    step("SK:APP:OUT pid=3 name=shell | SK:SHELL:GRANTS count=0", "grant"),
+    step("SK:APP:OUT pid=3 name=shell | SK:SHELL:GRANTS count=0", "grant 1"),
     step("SK:APP:OUT pid=5 name=notes | NOTES line=\"Welcome to Stillkey.\"", "grants"),
     Step { after: "SK:APP:OUT pid=3 name=shell | SK:SHELL:GRANT id=", text: "revoke {}", key: Some("id") },
     step("SK:APP:OUT pid=3 name=shell | SK:SHELL:ASK id=2 ", "deny"),
@@ -87,7 +87,7 @@ pub fn check_shell_run(lines: &[String], log: &str) -> Result<(), String> {
         ask(1),
         "SK:SHELL:CMD text=\"grants\"".to_string(),
         "SK:SHELL:GRANTS count=0".to_string(),
-        "SK:SHELL:CMD text=\"grant\"".to_string(),
+        "SK:SHELL:CMD text=\"grant 1\"".to_string(),
         "SK:SHELL:CMD text=\"grants\"".to_string(),
         "SK:SHELL:GRANTS count=1".to_string(),
         format!("SK:SHELL:GRANT id={grant} pid={NOTES_PID} path=\"/docs/welcome.txt\""),
@@ -122,7 +122,7 @@ pub fn check_shell_run(lines: &[String], log: &str) -> Result<(), String> {
     };
     let revoke = format!("SK:SHELL:CMD text=\"revoke {grant}\"");
     let steps = [
-        ("SK:SHELL:CMD text=\"grant\"", 1, "NOTES line=\"Welcome to Stillkey.\""),
+        ("SK:SHELL:CMD text=\"grant 1\"", 1, "NOTES line=\"Welcome to Stillkey.\""),
         (revoke.as_str(), 2, "NOTES read=REVOKED"),
         ("SK:SHELL:CMD text=\"deny\"", 5, "NOTES denied"),
     ];
@@ -304,7 +304,7 @@ mod tests {
         if flaw == Flaw::GrantedBeforeTheCommand {
             printed.push(log.audit("granted", Some(7), "shell"));
         }
-        log.shell("SK:SHELL:CMD text=\"grant\"");
+        log.shell("SK:SHELL:CMD text=\"grant 1\"");
         if flaw != Flaw::GrantedBeforeTheCommand {
             printed.push(log.audit(
                 "granted",
@@ -446,7 +446,7 @@ mod tests {
         let (lines, _) = run(Flaw::None);
         let mut runner = Runner::new(&SCRIPT);
         let typed = runner.advance(&lines).unwrap();
-        assert_eq!(typed, ["grants", "grant", "grants", "revoke 7", "deny", "audit", "ps"]);
+        assert_eq!(typed, ["grants", "grant 1", "grants", "revoke 7", "deny", "audit", "ps"]);
         assert_eq!(runner.waits_for(), None);
     }
 

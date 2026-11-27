@@ -5,7 +5,7 @@
 
 use core::arch::asm;
 
-use sk_kcore::paging::{ENTRIES, Flags, LARGE_PAGE, Mapping, PAGE, PhysMem, Space};
+use sk_kcore::paging::{ENTRIES, Flags, LARGE_PAGE, MapError, Mapping, PAGE, PhysMem, Space};
 use sk_kcore::{KSTACK_BASE, KSTACK_SIZE, KSTACK_SLOT, MMIO_BASE};
 use stillkey_bootinfo::{
     Accepted, DIRECT_MAP_BASE, KIND_ACPI_RECLAIM, KIND_BOOT_SERVICES, KIND_LOADER, KIND_RUNTIME, KIND_USABLE,
@@ -165,13 +165,22 @@ pub fn build(info: &Accepted<'_>) -> Built {
         }
     }
 
-    Built { direct_map_regions, stack_top: map_kstack() }
+    Built { direct_map_regions, stack_top: map_kstack().expect("no memory for the first kernel stack") }
 }
+
+/// The frames a new kernel stack can take: its pages, and a page directory
+/// and a page table for them. The two levels above those exist for every
+/// address of the kernel half once it is sealed.
+pub const KSTACK_FRAMES: u64 = KSTACK_SIZE / PAGE + 2;
 
 /// Maps the next kernel stack and returns its top. A stack is the upper
 /// half of its slot; the lower half stays unmapped, so running off the end
-/// of a stack is a page fault, not a write into the stack below.
-pub fn map_kstack() -> u64 {
+/// of a stack is a page fault, not a write into the stack below. `None`,
+/// and nothing is changed, unless the frames it can take are all free.
+pub fn map_kstack() -> Option<u64> {
+    if phys::free_count() < KSTACK_FRAMES {
+        return None;
+    }
     // SAFETY: one processor, interrupts off.
     let slot = unsafe {
         let state = state();
@@ -180,10 +189,16 @@ pub fn map_kstack() -> u64 {
     };
     let top = KSTACK_BASE + (slot + 1) * KSTACK_SLOT;
     for virt in (top - KSTACK_SIZE..top).step_by(PAGE as usize) {
-        let frame = phys::alloc().expect("no memory for a kernel stack");
+        let frame = phys::alloc().expect("a frame that was counted");
         map(virt, frame, DATA);
     }
-    top
+    Some(top)
+}
+
+/// Kernel stacks mapped so far.
+pub fn kstacks() -> u64 {
+    // SAFETY: one processor, interrupts off.
+    unsafe { (*state()).stacks }
 }
 
 /// Maps one page of a device and returns the address of `phys` in it.
@@ -206,6 +221,12 @@ pub fn map_heap_page(virt: u64) -> bool {
     };
     match kernel_space().map_4k(&mut DirectMap, &mut table_frame, virt, frame, DATA) {
         Ok(()) => true,
+        // No frame for a page table. The page is not mapped and its frame
+        // goes back: whoever asked the heap is told there is no memory.
+        Err(MapError::NoMemory) => {
+            phys::free(frame);
+            false
+        }
         Err(why) => panic!("heap page {virt:#x}: {why:?}"),
     }
 }

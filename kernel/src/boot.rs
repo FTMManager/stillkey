@@ -184,6 +184,7 @@ extern "C" fn on_own_tables() -> ! {
     proc::init();
     console_in::init();
     start_init(info.cmdline());
+    selftest::frames(info.cmdline());
 
     // The mappings made since step 12 obey the same rules.
     virt::audit();

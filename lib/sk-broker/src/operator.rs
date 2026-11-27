@@ -75,8 +75,10 @@ pub enum Command {
     Ps,
     Grants,
     Requests,
-    /// `grant [id]` and `deny [id]`. Without an id: the request that has
-    /// waited longest.
+    /// `grant <id>` and `deny [id]`. A `deny` without an id: the request
+    /// that has waited longest. A `grant` always names its request,
+    /// because which one has waited longest can change while the line is
+    /// typed.
     Decide {
         allow: bool,
         request: Option<u64>,
@@ -88,6 +90,51 @@ pub enum Command {
     Audit {
         all: bool,
     },
+}
+
+/// How many entries of a ring `audit` shows without `all`.
+pub const AUDIT_LAST: usize = 20;
+
+/// What the first pass of `audit` over a ring saw. The second pass prints
+/// the entries of `span` and stops there: an entry that came after the
+/// first pass is no part of the answer, so a program that keeps adding
+/// entries cannot keep the command going.
+#[derive(Clone, Copy, Debug)]
+pub struct Seen {
+    first: u64,
+    /// The numbers of the last entries, in a ring.
+    recent: [u64; AUDIT_LAST],
+    count: usize,
+}
+
+impl Default for Seen {
+    fn default() -> Seen {
+        Seen::new()
+    }
+}
+
+impl Seen {
+    pub const fn new() -> Seen {
+        Seen { first: 0, recent: [0; AUDIT_LAST], count: 0 }
+    }
+
+    /// An entry of the first pass, by its number, in the order read.
+    pub fn note(&mut self, seq: u64) {
+        if self.count == 0 {
+            self.first = seq;
+        }
+        self.recent[self.count % AUDIT_LAST] = seq;
+        self.count += 1;
+    }
+
+    /// The numbers of the first and of the last entry to print: of all
+    /// that were seen, or of the last 20. `None` if none was seen.
+    pub fn span(&self, all: bool) -> Option<(u64, u64)> {
+        let newest = self.recent[self.count.checked_sub(1)? % AUDIT_LAST];
+        // In a full ring the oldest number stands where the next would go.
+        let oldest = if all || self.count <= AUDIT_LAST { self.first } else { self.recent[self.count % AUDIT_LAST] };
+        Some((oldest, newest))
+    }
 }
 
 /// Reads a line. The error is what `shell` tells the operator.
@@ -103,7 +150,7 @@ pub fn parse(line: &[u8]) -> Result<Command, &'static str> {
         b"ps" => usage("usage: ps", first.is_none().then_some(Command::Ps)),
         b"grants" => usage("usage: grants", first.is_none().then_some(Command::Grants)),
         b"requests" => usage("usage: requests", first.is_none().then_some(Command::Requests)),
-        b"grant" => usage("usage: grant [request id]", decide(true, first)),
+        b"grant" => usage("usage: grant <request id>", first.and_then(|word| decide(true, Some(word)))),
         b"deny" => usage("usage: deny [request id]", decide(false, first)),
         b"revoke" => usage("usage: revoke <grant id>", first.and_then(number).map(|grant| Command::Revoke { grant })),
         b"audit" => usage(
@@ -205,7 +252,6 @@ mod tests {
         assert_eq!(parse(b"ps"), Ok(Command::Ps));
         assert_eq!(parse(b"grants"), Ok(Command::Grants));
         assert_eq!(parse(b"requests"), Ok(Command::Requests));
-        assert_eq!(parse(b"grant"), Ok(Command::Decide { allow: true, request: None }));
         assert_eq!(parse(b"grant 12"), Ok(Command::Decide { allow: true, request: Some(12) }));
         assert_eq!(parse(b"deny"), Ok(Command::Decide { allow: false, request: None }));
         assert_eq!(parse(b"deny 3"), Ok(Command::Decide { allow: false, request: Some(3) }));
@@ -228,8 +274,10 @@ mod tests {
         assert_eq!(parse(b"revoke"), Err("usage: revoke <grant id>"));
         assert_eq!(parse(b"revoke x"), Err("usage: revoke <grant id>"));
         assert_eq!(parse(b"revoke 1 2"), Err("usage: revoke <grant id>"));
-        assert_eq!(parse(b"grant -1"), Err("usage: grant [request id]"));
-        assert_eq!(parse(b"grant 1 2"), Err("usage: grant [request id]"));
+        // A grant names its request: what waits longest can change while the line is typed.
+        assert_eq!(parse(b"grant"), Err("usage: grant <request id>"));
+        assert_eq!(parse(b"grant -1"), Err("usage: grant <request id>"));
+        assert_eq!(parse(b"grant 1 2"), Err("usage: grant <request id>"));
         assert_eq!(parse(b"deny 0x10"), Err("usage: deny [request id]"));
         assert_eq!(parse(b"audit some"), Err("usage: audit [all]"));
         assert_eq!(parse(b"audit all now"), Err("usage: audit [all]"));
@@ -237,5 +285,26 @@ mod tests {
         assert_eq!(parse(b"revoke +7"), Err("usage: revoke <grant id>"));
         assert_eq!(parse(b"revoke 18446744073709551616"), Err("usage: revoke <grant id>"));
         assert_eq!(parse(b"revoke 7\xFF"), Err("usage: revoke <grant id>"));
+    }
+
+    fn seen(numbers: core::ops::RangeInclusive<u64>) -> Seen {
+        let mut seen = Seen::new();
+        numbers.for_each(|seq| seen.note(seq));
+        seen
+    }
+
+    #[test]
+    fn audit_prints_what_its_first_pass_saw() {
+        assert_eq!(Seen::new().span(false), None);
+        assert_eq!(Seen::new().span(true), None);
+        assert_eq!(seen(5..=5).span(false), Some((5, 5)));
+        assert_eq!(seen(5..=9).span(false), Some((5, 9)));
+        assert_eq!(seen(5..=9).span(true), Some((5, 9)));
+        // The last 20, or all; never an entry that came after the pass.
+        assert_eq!(seen(1..=20).span(false), Some((1, 20)));
+        assert_eq!(seen(1..=21).span(false), Some((2, 21)));
+        assert_eq!(seen(5..=47).span(false), Some((28, 47)));
+        assert_eq!(seen(5..=47).span(true), Some((5, 47)));
+        assert_eq!(seen(300..=555).span(false), Some((536, 555)));
     }
 }

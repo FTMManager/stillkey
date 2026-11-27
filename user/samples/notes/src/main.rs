@@ -11,7 +11,7 @@ use libstill::abi::msg::{
     EVENT_KILL_BROKER, EVENT_REVOKE_WELCOME, LAUNCH_SELF_TEST, MAX_MESSAGE, Msg, SCENARIO_M3_BROKERKILL,
     SCENARIO_M3_BROKERLOOP, SCENARIO_M3_DUP,
 };
-use libstill::abi::rights::{DUPLICATE, READ, TRANSFER};
+use libstill::abi::rights::{DUPLICATE, READ, TRANSFER, WRITE};
 use libstill::abi::{DEADLINE_NOW, FIRST_HANDLE, HandleItem, Status, TICK_NS, action, actor, guess, signals};
 use libstill::{
     alloc_bytes, channel_create, channel_write, clock, dir_open, file_read, file_stat, grant_create, handle_close,
@@ -304,7 +304,12 @@ fn self_test(request: u32, scenario: u32) -> i32 {
     if duplicate {
         // A copy can have no right the grant's handle lacks, and cannot be
         // sent on either.
-        let wide = handle_duplicate(welcome, READ | DUPLICATE | TRANSFER);
+        // More than the handle carries, twice over: a right that no grant
+        // has, and a right that only its maker's handle has.
+        let wide = match handle_duplicate(welcome, READ | WRITE) {
+            Err(Status::InvalidArgs) => handle_duplicate(welcome, READ | DUPLICATE | TRANSFER),
+            other => other,
+        };
         let narrow = handle_duplicate(welcome, READ);
         copy = narrow.ok();
         let read = read_one(copy.unwrap_or(0));

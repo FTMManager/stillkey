@@ -105,6 +105,11 @@ pub fn exists(pid: u64) -> bool {
     started(pid).is_some()
 }
 
+/// Processes started in this boot, running or not.
+pub fn started_count() -> usize {
+    state().processes.len()
+}
+
 /// The name of the process with this PID as a record holds it; empty when
 /// there is none.
 pub fn name_of(pid: u64) -> [u8; 16] {
@@ -273,6 +278,11 @@ pub fn spawn(index: u32, bootstrap: End) -> Result<u32, &'static str> {
         destroy(&space);
         return Err("memory");
     }
+    // The kernel stack of its thread is the last thing that can be missing.
+    let Some(stack) = virt::map_kstack() else {
+        destroy(&space);
+        return Err("memory");
+    };
     let first = process.handles.insert(Object::Channel(bootstrap), rights::READ | rights::WRITE);
     assert!(first == Ok(FIRST_HANDLE), "the bootstrap handle of a new process is {first:?}");
     log!(
@@ -284,7 +294,7 @@ pub fn spawn(index: u32, bootstrap: End) -> Result<u32, &'static str> {
     );
     state.processes.push(process);
     state.change += 1;
-    sched::spawn_user(space.root, pid, &TrapFrame::user_entry(image.entry, USER_STACK_TOP));
+    sched::spawn_user(stack, space.root, pid, &TrapFrame::user_entry(image.entry, USER_STACK_TOP));
     Ok(pid)
 }
 

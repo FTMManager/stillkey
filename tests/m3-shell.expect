@@ -25,7 +25,7 @@ SK:KERNEL:SPAWN pid=5 name=notes class=App handles=1
 SK:APP:OUT pid=3 name=shell | SK:SHELL:ASK id=1 pid=5 name=notes path="/docs/welcome.txt" action=read
 SK:APP:OUT pid=3 name=shell | SK:SHELL:CMD text="grants"
 SK:APP:OUT pid=3 name=shell | SK:SHELL:GRANTS count=0
-SK:APP:OUT pid=3 name=shell | SK:SHELL:CMD text="grant"
+SK:APP:OUT pid=3 name=shell | SK:SHELL:CMD text="grant 1"
 SK:APP:OUT pid=5 name=notes | NOTES line="Welcome to Stillkey."
 SK:APP:OUT pid=3 name=shell | SK:SHELL:CMD text="grants"
 SK:APP:OUT pid=3 name=shell | SK:SHELL:GRANTS count=1
