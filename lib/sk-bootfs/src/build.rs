@@ -76,7 +76,7 @@ pub fn pack(files: &[Source]) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CLASS_APP, CLASS_SYSTEM, KIND_FILE, KIND_PROGRAM, Reject, parse};
+    use crate::{CLASS_APP, CLASS_SYSTEM, KIND_FILE, KIND_PROGRAM, Opened, Reject, parse};
 
     fn source(path: &str, name: &str, data: &[u8]) -> Source {
         Source {
@@ -125,6 +125,47 @@ mod tests {
         assert_eq!(entries[0].sha256[..], Sha256::digest(b"first")[..]);
         assert_eq!(parsed.find("bin/inspector").unwrap().name, "inspector");
         assert!(parsed.find("bin/absent").is_none());
+    }
+
+    #[test]
+    fn a_name_below_a_directory_opens_a_file_or_a_directory() {
+        let image = pack(&three()).unwrap();
+        let parsed = parse(&image).unwrap();
+        assert_eq!(parsed.open("", "bin/hello"), Some(Opened::File(0)));
+        assert_eq!(parsed.open("bin/", "inspector"), Some(Opened::File(1)));
+        // A directory is named by the first entry below it and the length
+        // of its path with the `/`.
+        assert_eq!(parsed.open("", "bin"), Some(Opened::Dir { entry: 0, len: 4 }));
+        assert_eq!(parsed.open("", "licenses"), Some(Opened::Dir { entry: 2, len: 9 }));
+        // A part of a component names nothing.
+        assert_eq!(parsed.open("", "bi"), None);
+        assert_eq!(parsed.open("", "bin/hell"), None);
+        assert_eq!(parsed.open("", "bin/hello/x"), None);
+        // A name is taken below the directory, and nothing leads out of it.
+        assert_eq!(parsed.open("licenses/", "hello"), None);
+        assert_eq!(parsed.open("licenses/", "bin/hello"), None);
+        assert_eq!(parsed.open("bin/", "hello"), Some(Opened::File(0)));
+    }
+
+    #[test]
+    fn a_file_whose_path_starts_like_a_directory_is_not_inside_it() {
+        let files = [source("bin/a", "a", b"a"), source("bin2/b", "b", b"b"), source("bina", "c", b"c")];
+        let image = pack(&files).unwrap();
+        let parsed = parse(&image).unwrap();
+        assert_eq!(parsed.open("", "bin"), Some(Opened::Dir { entry: 0, len: 4 }));
+        assert_eq!(parsed.open("", "bin2"), Some(Opened::Dir { entry: 1, len: 5 }));
+        assert_eq!(parsed.open("", "bina"), Some(Opened::File(2)));
+        assert_eq!(parsed.open("bin/", "a"), Some(Opened::File(0)));
+        assert_eq!(parsed.open("bin/", "2/b"), None);
+    }
+
+    #[test]
+    fn an_entry_is_found_by_its_place() {
+        let image = pack(&three()).unwrap();
+        let parsed = parse(&image).unwrap();
+        assert_eq!(parsed.entry(1).unwrap().path, "bin/inspector");
+        assert_eq!(parsed.entry(2).unwrap().path, "licenses/spleen.txt");
+        assert!(parsed.entry(3).is_none());
     }
 
     #[test]

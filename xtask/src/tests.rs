@@ -16,7 +16,7 @@ use crate::{bootfs, check, image, m2, screen};
 pub const NAMES: &str =
     "m1-unit, m1-repro, m1-screen, m1-boot, m1-panic, m1-pge, m1-reject, m1-serial, m1-stalekey, m1, \
      m2-unit, m2-repro, m2-screen, m2-hello, m2-crash, m2-preempt, m2-prober, m2-kwrite, m2-kexec, m2-badfs, \
-     m2 or all";
+     m2, m3-initexit or all";
 
 pub struct TestOpts {
     pub release: bool,
@@ -29,6 +29,11 @@ impl TestOpts {
     pub fn profile(&self) -> &'static str {
         if self.release { "release" } else { "dev" }
     }
+}
+
+/// The seconds a VM gets when `--timeout` is not given (docs/11 section 6).
+pub fn default_timeout(accel: Accel) -> u64 {
+    if accel == Accel::Tcg { 240 } else { 60 }
 }
 
 pub fn run(name: &str, o: &TestOpts) -> Result<(), String> {
@@ -65,7 +70,7 @@ pub fn run(name: &str, o: &TestOpts) -> Result<(), String> {
         "m2-kwrite" => boots(&[kwrite_boot]),
         "m2-kexec" => boots(&[kexec_boot]),
         "m2-badfs" => boots(&[badfs_boot]),
-        "m3-chan" => boots(&[chan_boot]),
+        "m3-initexit" => boots(&[initexit_boot]),
         "m1" => check::require_present().and_then(|_| m1_suite(o)),
         "m2" => check::require_present().and_then(|_| m2_suite(o)),
         "all" => check::require_present().and_then(|_| m1_suite(o)).and_then(|_| m2_suite(o)),
@@ -446,7 +451,9 @@ pub fn sk_lines(raw: &[u8]) -> (Vec<String>, usize) {
 }
 
 /// Each line of the file is a required prefix, in order; other `SK:` lines may
-/// come in between. A line starting with `!` is text no `SK:` line may contain.
+/// come in between. A line starting with `*` is a prefix some line must
+/// have, at any place: for a line whose place among the others is not fixed.
+/// A line starting with `!` is text no `SK:` line may contain.
 pub fn check_expect(lines: &[String], name: &str) -> Result<(), String> {
     let path = workspace_root().join("tests").join(format!("{name}.expect"));
     let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -460,6 +467,12 @@ fn expect_text(lines: &[String], text: &str) -> Result<(), String> {
         if let Some(forbidden) = want.strip_prefix('!') {
             if let Some(line) = lines.iter().find(|l| l.contains(forbidden)) {
                 return Err(format!("forbidden text `{forbidden}` in line: {line}"));
+            }
+            continue;
+        }
+        if let Some(anywhere) = want.strip_prefix('*') {
+            if !lines.iter().any(|l| l.starts_with(anywhere)) {
+                return Err(format!("no line starting with `{anywhere}`"));
             }
             continue;
         }
@@ -644,45 +657,23 @@ fn hello_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String> {
     verdict
 }
 
-/// `m3-chan`, the check of step D of Milestone 3 (docs/11 section 11): one
-/// program sends itself a message with a handle through the kernel's
-/// channels. It exists until `init` starts the programs (step E).
-fn chan_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String> {
-    let name = "m3-chan";
-    let dir = cache_dir().join(name);
-    image::make(&dir, art, Some("qemu_exit=on test=m3-chan"), true)?;
-    let status = qemu::quit_after(
-        &Vm {
-            dir: &dir,
-            accel: o.accel,
-            timeout: Some(o.timeout),
-            serial: Serial::File,
-            gui: false,
-            monitor: true,
-            trace: false,
-            gdb: false,
-        },
-        "SK:KERNEL:TIMER_OK",
-    )?;
-    let raw = fs::read(dir.join("serial.log")).unwrap_or_default();
-    let (lines, firmware_lines) = sk_lines(crate::follow::whole(&raw));
-    let kept = keep_evidence(&dir, name, art, &lines)?;
-    let outcome = Outcome { status, lines, firmware_lines };
+/// `m3-initexit` (docs/11 section 10): `init` ends, and the kernel stops,
+/// because `init` is a service the system cannot be without. The run ends
+/// itself.
+fn initexit_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String> {
+    let name = "m3-initexit";
+    let (outcome, kept) = boot_image(o, art, name, "qemu_exit=on test=m3-initexit", true)?;
     let lines = &outcome.lines;
-
     let verdict = (|| {
-        expect_status(&outcome, 0)?;
-        for want in [
-            "SK:APP:OUT pid=1 name=chan-test | CHAN_OK",
-            "SK:KERNEL:EXIT pid=1 name=chan-test code=0",
-            "SK:KERNEL:REAPED pid=1 ",
-        ] {
-            if !lines.iter().any(|line| line.starts_with(want)) {
-                let said = lines.iter().find(|line| line.starts_with("SK:APP:OUT pid=1 "));
-                return Err(format!("no line `{want}`; the program said {said:?}"));
-            }
+        check_expect(lines, name)?;
+        expect_status(&outcome, 37)?;
+        loader_digest(lines, art)?;
+        frames_add_up(lines)?;
+        let why = "system service lost: init";
+        if !lines.iter().any(|line| line.starts_with("SK:KERNEL:PANIC") && line.contains(why)) {
+            return Err(format!("no PANIC line with `{why}`"));
         }
-        frames_add_up(lines)
+        Ok(())
     })();
     report(o, name, round, &outcome, &kept, &verdict);
     verdict
@@ -1203,6 +1194,26 @@ mod line_checks {
             Err("no line starting with `SK:A` after line 3".to_string())
         );
         assert_eq!(expect_text(&log, "SK:D\n"), Err("no line starting with `SK:D` after line 0".to_string()));
+    }
+
+    #[test]
+    fn a_starred_prefix_may_come_at_any_place_but_must_come() {
+        let log = lines(&["SK:A one", "SK:C", "SK:B two"]);
+        assert_eq!(expect_text(&log, "SK:A\n*SK:C\nSK:B\n"), Ok(()));
+        assert_eq!(expect_text(&log, "SK:A\nSK:B\n*SK:C\n"), Ok(()));
+        // It does not move the place from which the ordered lines are looked for.
+        assert_eq!(expect_text(&log, "*SK:B\nSK:A\nSK:C\n"), Ok(()));
+        assert_eq!(expect_text(&log, "SK:A\n*SK:D\nSK:B\n"), Err("no line starting with `SK:D`".to_string()));
+        // A prefix, as for the ordered lines.
+        assert!(expect_text(&log, "*SK:B three\n").is_err());
+        assert!(expect_text(&log, "*one\n").is_err());
+    }
+
+    #[test]
+    fn software_emulation_gets_four_times_the_time() {
+        use super::default_timeout;
+        use crate::qemu::Accel;
+        assert_eq!((default_timeout(Accel::Kvm), default_timeout(Accel::Tcg)), (60, 240));
     }
 
     #[test]

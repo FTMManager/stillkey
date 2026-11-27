@@ -7,14 +7,15 @@
 extern crate alloc;
 
 mod arch;
+mod boot;
 mod bootcheck;
 mod fb;
 mod fbcon;
+mod fsobj;
 mod heap;
 mod ipc;
 mod log;
 mod lowmap;
-mod m2;
 mod memsum;
 mod object;
 mod panic;
@@ -22,6 +23,7 @@ mod phys;
 mod proc;
 mod qemu;
 mod sched;
+mod selftest;
 mod syscall;
 mod tables;
 mod timer;
@@ -127,5 +129,5 @@ fn kmain(info: &Accepted<'static>) -> ! {
         qemu::exit(qemu::PASS);
         halt()
     }
-    m2::run(info)
+    boot::run(info)
 }

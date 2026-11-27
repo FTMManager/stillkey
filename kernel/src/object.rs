@@ -4,6 +4,7 @@
 
 use sk_kcore::ipc::{Channels, Event};
 use sk_kcore::objects::Object;
+use sk_kcore::sched::Tid;
 use sk_kcore::waits::Waits;
 use stillkey_abi::{diag, signals};
 
@@ -78,6 +79,12 @@ pub fn block(pid: u32, items: &[(Object, u32)], deadline: u64, reason: u32) {
     proc::process(pid).wait = reason;
     sched::park();
     proc::process(pid).wait = diag::WAIT_NONE;
+}
+
+/// A thread was ended while it may have waited: its record goes, and
+/// nothing wakes it.
+pub fn forget(tid: Tid) {
+    waits().clear(tid);
 }
 
 /// One reference to `object` is gone: a handle was closed, or a message

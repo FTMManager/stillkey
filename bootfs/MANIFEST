@@ -5,6 +5,7 @@
 # comma-separated list of critical, display and corrupt:wx. corrupt:wx is
 # for the build: the entry gets the program with a segment made writable
 # and executable, an image the kernel must refuse to start.
+bin/init | program:init | init | Init | system | 0 | critical
 bin/hello | program:hello | hello | Hello | app | 0 | -
 bin/ticker | program:ticker | ticker | Ticker | app | 0 | -
 bin/faulter | program:faulter | faulter | Faulter | app | 0 | -
@@ -27,6 +28,5 @@ bin/prober-edge | program:prober-edge | prober-edge | Probe edge | app | 0 | -
 bin/prober-wtext | program:prober-wtext | prober-wtext | Probe wtext | app | 0 | -
 bin/prober-xstack | program:prober-xstack | prober-xstack | Probe xstack | app | 0 | -
 bin/prober-xheap | program:prober-xheap | prober-xheap | Probe xheap | app | 0 | -
-bin/chan-test | program:prober-chan-test | chan-test | Channel test | app | 0 | -
 bin/bad-elf | program:ticker | bad-elf | Refused image | app | 0 | corrupt:wx
 licenses/spleen.txt | file:assets/spleen-LICENSE | spleen-license | Spleen licence | app | 0 | -

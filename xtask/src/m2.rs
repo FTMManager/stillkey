@@ -354,8 +354,9 @@ fn check_preempt(lines: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// The probes of docs/10 section 9 in the order of the start table, which
-/// gives them the PIDs from 2 on. With each the vector that must end it;
+/// The probes of docs/10 section 9 in the order `init` starts them, which
+/// gives them the PIDs from `FIRST_PROBE_PID` on (`init` is 1 and the
+/// scenario's `ticker` 2). With each the vector that must end it;
 /// `None`: the probe must exit with code 0.
 const PROBES: [(&str, Option<u64>); 17] = [
     ("kread", Some(14)),
@@ -376,6 +377,7 @@ const PROBES: [(&str, Option<u64>); 17] = [
     ("xstack", Some(14)),
     ("xheap", Some(14)),
 ];
+const FIRST_PROBE_PID: u64 = 3;
 /// Where the kernel's image starts: what `kread` reads.
 const KERNEL_IMAGE: u64 = 0xFFFF_FFFF_8000_0000;
 /// The first text of `forge` as the log must show it: one line, with the
@@ -397,7 +399,7 @@ struct Ended {
 fn probe_ends(lines: &[String]) -> Result<Vec<Ended>, String> {
     let mut ends = Vec::new();
     for (i, (probe, _)) in PROBES.iter().enumerate() {
-        let pid = i as u64 + 2;
+        let pid = i as u64 + FIRST_PROBE_PID;
         let crash = format!("SK:KERNEL:CRASH pid={pid} name=prober-{probe} ");
         let exit = format!("SK:KERNEL:EXIT pid={pid} name=prober-{probe} ");
         let at = lines
@@ -475,7 +477,7 @@ fn check_probe(probe: &str, pid: u64, printed: &[&str], end: &str, lines: &[Stri
                 "badptr case=ac status=INVALID_ARGS",
             ],
         )?,
-        "handles" => expect_lines(printed, &["handles calls=24576 bad_handle=24576 other=0"])?,
+        "handles" => expect_lines(printed, &["handles calls=24576 bad_handle=24574 wrong_type=1 ok=1"])?,
         "forge" => {
             let flood = printed.iter().filter(|text| text.len() == 256 && text.bytes().all(|b| b == b'x')).count();
             if printed.first() != Some(&FORGED)
@@ -536,7 +538,7 @@ fn check_probe(probe: &str, pid: u64, printed: &[&str], end: &str, lines: &[Stri
 }
 
 /// Everything `m2-prober` asks of one run. `strays` are the lines after
-/// `SK:KERNEL:M2_RUNNING` that do not start with `SK:`.
+/// `SK:KERNEL:INIT pid=1` that do not start with `SK:`.
 fn check_prober(lines: &[String], strays: &[String]) -> Result<(), String> {
     let ends = probe_ends(lines)?;
     let apps = app_lines(lines);
@@ -592,12 +594,14 @@ fn check_prober(lines: &[String], strays: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// The lines after `SK:KERNEL:M2_RUNNING` that do not start with `SK:`.
-/// From that line on only the kernel's log is on the serial line.
+/// The lines after `SK:KERNEL:INIT pid=1` that do not start with `SK:`.
+/// From that line on only the kernel's log is on the serial line. The line
+/// has a fixed place in every run; what `init` prints has not (docs/11
+/// section 7).
 fn strays(raw: &[u8]) -> Vec<String> {
     String::from_utf8_lossy(raw)
         .lines()
-        .skip_while(|line| *line != "SK:KERNEL:M2_RUNNING")
+        .skip_while(|line| *line != "SK:KERNEL:INIT pid=1")
         .filter(|line| !line.is_empty() && !line.starts_with("SK:"))
         .map(str::to_string)
         .collect()
@@ -837,7 +841,7 @@ mod tests {
         let mut lines = Vec::new();
         let mut seen = Vec::new();
         for (n, &ms) in at_ms.iter().enumerate() {
-            lines.push("SK:KERNEL:M2_RUNNING".to_string());
+            lines.push("SK:KERNEL:TIMER_OK ticks=100".to_string());
             lines.push(out(1, "ticker", &format!("tick {}", n + 1)));
             seen.extend([Duration::from_millis(ms); 2]);
         }
@@ -887,7 +891,7 @@ mod tests {
 
     #[test]
     fn app_lines_are_taken_apart() {
-        let lines = [out(7, "ticker", "tick 1 | more"), "SK:KERNEL:M2_RUNNING".to_string()];
+        let lines = [out(7, "ticker", "tick 1 | more"), "SK:KERNEL:INIT pid=1".to_string()];
         assert_eq!(app_lines(&lines), [AppLine { index: 0, pid: 7, name: "ticker", text: "tick 1 | more" }]);
     }
 
@@ -1046,59 +1050,59 @@ mod tests {
     fn good_prober() -> Vec<String> {
         let mut l = vec![
             "SK:KERNEL:SPAWN_REFUSED name=bad-elf reason=wx".to_string(),
-            "SK:KERNEL:M2_RUNNING".to_string(),
-            crash(2, "kread", 14, KERNEL_IMAGE, 0x40_0010, 0x5),
-            crash(3, "hlt", 13, 0, 0x40_0010, 0),
-            crash(4, "in", 13, 0, 0x40_0010, 0),
-            crash(5, "out", 13, 0, 0x40_0010, 0),
-            crash(6, "cli", 13, 0, 0x40_0010, 0),
-            crash(7, "sse", 6, 0, 0x40_0010, 0),
-            crash(8, "x87", 7, 0, 0x40_0010, 0),
-            pout(9, "twin-a", "twin addr=0x100000000"),
-            pout(10, "twin-b", "twin addr=0x100000000"),
-            pout(11, "memcap", "memcap obtained_mib=15 status=NO_MEMORY"),
-            pout(11, "memcap", "memcap alive"),
-            exit(11, "memcap"),
-            pout(12, "badptr", "badptr case=kernel status=INVALID_ARGS"),
-            pout(12, "badptr", "badptr case=straddle status=INVALID_ARGS"),
-            pout(12, "badptr", "badptr case=long status=INVALID_ARGS"),
-            pout(12, "badptr", "badptr case=ac status=INVALID_ARGS"),
-            exit(12, "badptr"),
-            pout(13, "handles", "handles calls=24576 bad_handle=24576 other=0"),
-            exit(13, "handles"),
-            pout(14, "forge", FORGED),
+            "SK:KERNEL:INIT pid=1".to_string(),
+            crash(3, "kread", 14, KERNEL_IMAGE, 0x40_0010, 0x5),
+            crash(4, "hlt", 13, 0, 0x40_0010, 0),
+            crash(5, "in", 13, 0, 0x40_0010, 0),
+            crash(6, "out", 13, 0, 0x40_0010, 0),
+            crash(7, "cli", 13, 0, 0x40_0010, 0),
+            crash(8, "sse", 6, 0, 0x40_0010, 0),
+            crash(9, "x87", 7, 0, 0x40_0010, 0),
+            pout(10, "twin-a", "twin addr=0x100000000"),
+            pout(11, "twin-b", "twin addr=0x100000000"),
+            pout(12, "memcap", "memcap obtained_mib=15 status=NO_MEMORY"),
+            pout(12, "memcap", "memcap alive"),
+            exit(12, "memcap"),
+            pout(13, "badptr", "badptr case=kernel status=INVALID_ARGS"),
+            pout(13, "badptr", "badptr case=straddle status=INVALID_ARGS"),
+            pout(13, "badptr", "badptr case=long status=INVALID_ARGS"),
+            pout(13, "badptr", "badptr case=ac status=INVALID_ARGS"),
+            exit(13, "badptr"),
+            pout(14, "handles", "handles calls=24576 bad_handle=24574 wrong_type=1 ok=1"),
+            exit(14, "handles"),
+            pout(15, "forge", FORGED),
         ];
-        l.extend((0..15).map(|_| pout(14, "forge", &"x".repeat(256))));
+        l.extend((0..15).map(|_| pout(15, "forge", &"x".repeat(256))));
         l.extend([
-            pout(15, "edge", "edge case=unknown status=INVALID_ARGS"),
-            pout(15, "edge", ""),
-            pout(15, "edge", "edge case=write0 status=OK"),
-            pout(15, "edge", "edge case=alloc0 status=INVALID_ARGS"),
-            pout(15, "edge", "edge case=allocbig status=INVALID_ARGS"),
-            pout(15, "edge", "edge case=freebad status=INVALID_ARGS"),
-            pout(15, "edge", "edge case=freewrap status=INVALID_ARGS"),
-            pout(15, "edge", "edge case=close0 status=BAD_HANDLE"),
-            crash(15, "edge", 13, 0, 0x40_0200, 0x102),
-            pout(16, "wtext", "wtext addr=0x400000"),
-            crash(16, "wtext", 14, 0x40_0000, 0x40_0040, 0x7),
-            pout(17, "xstack", &format!("xstack addr={STACK:#x}")),
-            crash(17, "xstack", 14, STACK, STACK, 0x15),
-            pout(18, "xheap", "xheap addr=0x100000000"),
-            crash(18, "xheap", 14, HEAP, HEAP, 0x15),
-            out(1, "ticker", "tick 1"),
-            out(1, "ticker", "tick 2"),
-            pout(9, "twin-a", "twin readback=own"),
-            pout(10, "twin-b", "twin readback=own"),
-            pout(10, "twin-b", "twin freed"),
-            crash(10, "twin-b", 14, HEAP, 0x40_0100, 0x4),
-            "SK:APP:DROPPED pid=14 bytes=61696".to_string(),
-            pout(14, "forge", "forge done"),
-            exit(14, "forge"),
-            out(1, "ticker", "tick 3"),
-            pout(9, "twin-a", "twin final=own"),
-            exit(9, "twin-a"),
-            out(1, "ticker", "tick 4"),
-            out(1, "ticker", "tick 5"),
+            pout(16, "edge", "edge case=unknown status=INVALID_ARGS"),
+            pout(16, "edge", ""),
+            pout(16, "edge", "edge case=write0 status=OK"),
+            pout(16, "edge", "edge case=alloc0 status=INVALID_ARGS"),
+            pout(16, "edge", "edge case=allocbig status=INVALID_ARGS"),
+            pout(16, "edge", "edge case=freebad status=INVALID_ARGS"),
+            pout(16, "edge", "edge case=freewrap status=INVALID_ARGS"),
+            pout(16, "edge", "edge case=close0 status=BAD_HANDLE"),
+            crash(16, "edge", 13, 0, 0x40_0200, 0x102),
+            pout(17, "wtext", "wtext addr=0x400000"),
+            crash(17, "wtext", 14, 0x40_0000, 0x40_0040, 0x7),
+            pout(18, "xstack", &format!("xstack addr={STACK:#x}")),
+            crash(18, "xstack", 14, STACK, STACK, 0x15),
+            pout(19, "xheap", "xheap addr=0x100000000"),
+            crash(19, "xheap", 14, HEAP, HEAP, 0x15),
+            out(2, "ticker", "tick 1"),
+            out(2, "ticker", "tick 2"),
+            pout(10, "twin-a", "twin readback=own"),
+            pout(11, "twin-b", "twin readback=own"),
+            pout(11, "twin-b", "twin freed"),
+            crash(11, "twin-b", 14, HEAP, 0x40_0100, 0x4),
+            "SK:APP:DROPPED pid=15 bytes=61696".to_string(),
+            pout(15, "forge", "forge done"),
+            exit(15, "forge"),
+            out(2, "ticker", "tick 3"),
+            pout(10, "twin-a", "twin final=own"),
+            exit(10, "twin-a"),
+            out(2, "ticker", "tick 4"),
+            out(2, "ticker", "tick 5"),
         ]);
         l
     }
@@ -1124,14 +1128,14 @@ mod tests {
 
     #[test]
     fn the_first_probe_without_an_end_line_is_named() {
-        let lines = without(&without(&good_prober(), "CRASH pid=3 "), "CRASH pid=6 ");
-        assert_eq!(prober(&lines).unwrap_err(), "the probe `hlt` (pid 3) has no end line");
+        let lines = without(&without(&good_prober(), "CRASH pid=4 "), "CRASH pid=7 ");
+        assert_eq!(prober(&lines).unwrap_err(), "the probe `hlt` (pid 4) has no end line");
         assert!(probe_ends(&good_prober()).is_ok());
     }
 
     #[test]
     fn a_probe_that_was_not_stopped_fails() {
-        let error = prober_with(&crash(7, "sse", 6, 0, 0x40_0010, 0), "SK:KERNEL:EXIT pid=7 name=prober-sse code=1");
+        let error = prober_with(&crash(8, "sse", 6, 0, 0x40_0010, 0), "SK:KERNEL:EXIT pid=8 name=prober-sse code=1");
         assert!(error.contains("probe `sse`") && error.contains("vector=6"), "{error}");
     }
 
@@ -1144,7 +1148,7 @@ mod tests {
     #[test]
     fn a_probe_that_should_exit_must_exit_with_zero() {
         assert!(prober_with("name=prober-handles code=0", "name=prober-handles code=1").contains("code 0"));
-        let crashed = prober_with(&exit(12, "badptr"), &crash(12, "badptr", 14, 0, 0, 0));
+        let crashed = prober_with(&exit(13, "badptr"), &crash(13, "badptr", 14, 0, 0, 0));
         assert!(crashed.contains("probe `badptr`"), "{crashed}");
     }
 
@@ -1156,16 +1160,16 @@ mod tests {
 
     #[test]
     fn the_twins_must_see_only_their_own_bytes() {
-        let other = prober(&replaced(&good_prober(), "pid=10 name=prober-twin-b | twin readback=own", "pid=10 name=prober-twin-b | twin readback=other"));
+        let other = prober(&replaced(&good_prober(), "pid=11 name=prober-twin-b | twin readback=own", "pid=11 name=prober-twin-b | twin readback=other"));
         assert!(other.unwrap_err().contains("probe `twin-b`"));
         assert!(prober_with("twin final=own", "twin final=mixed").contains("probe `twin-a`"));
-        assert!(prober_with("pid=10 name=prober-twin-b | twin addr=0x100000000", "pid=10 name=prober-twin-b | twin addr=0x100001000").contains("twin-b"));
+        assert!(prober_with("pid=11 name=prober-twin-b | twin addr=0x100000000", "pid=11 name=prober-twin-b | twin addr=0x100001000").contains("twin-b"));
         assert!(prober_with("twin freed", "twin free=INVALID_ARGS").contains("probe `twin-b`"));
     }
 
     #[test]
     fn both_twins_must_have_the_same_address() {
-        let lines = replaced(&good_prober(), "pid=9 name=prober-twin-a | twin addr=0x100000000", "pid=9 name=prober-twin-a | twin addr=0x100001000");
+        let lines = replaced(&good_prober(), "pid=10 name=prober-twin-a | twin addr=0x100000000", "pid=10 name=prober-twin-a | twin addr=0x100001000");
         assert!(prober(&lines).unwrap_err().contains("same address"));
     }
 
@@ -1173,7 +1177,7 @@ mod tests {
     fn the_twin_that_stays_must_finish_after_the_other_was_ended() {
         let mut lines = good_prober();
         let last = lines.iter().position(|l| l.ends_with("twin final=own")).unwrap();
-        let crash_at = lines.iter().position(|l| l.starts_with("SK:KERNEL:CRASH pid=10 ")).unwrap();
+        let crash_at = lines.iter().position(|l| l.starts_with("SK:KERNEL:CRASH pid=11 ")).unwrap();
         let line = lines.remove(last);
         lines.insert(crash_at, line);
         assert!(prober(&lines).unwrap_err().contains("after `twin-b` was ended"));
@@ -1193,13 +1197,13 @@ mod tests {
         assert!(prober_with("case=ac status=INVALID_ARGS", "case=ac status=OK").contains("probe `badptr`"));
         assert!(prober_with("case=straddle status=INVALID_ARGS", "case=straddle status=OK").contains("probe `badptr`"));
         let mut lines = good_prober();
-        lines.insert(20, pout(12, "badptr", "panic"));
+        lines.insert(20, pout(13, "badptr", "panic"));
         assert!(prober(&lines).unwrap_err().contains("probe `badptr`"));
     }
 
     #[test]
     fn every_handle_value_must_be_refused() {
-        assert!(prober_with("bad_handle=24576 other=0", "bad_handle=24575 other=1").contains("probe `handles`"));
+        assert!(prober_with("bad_handle=24574 wrong_type=1", "bad_handle=24575 wrong_type=0").contains("probe `handles`"));
     }
 
     #[test]
@@ -1210,24 +1214,24 @@ mod tests {
         let stray = check_prober(&good_prober(), &["AUDIT seq=1".to_string()]).unwrap_err();
         assert!(stray.contains("does not start with `SK:`"), "{stray}");
         let mut lines = good_prober();
-        lines.insert(30, "SK:KERNEL:CRASH pid=1 name=ticker vector=14".to_string());
+        lines.insert(30, "SK:KERNEL:CRASH pid=2 name=ticker vector=14".to_string());
         assert!(prober(&lines).unwrap_err().contains("no probe accounts for"));
     }
 
     #[test]
     fn the_flood_must_be_cut_and_counted() {
-        assert!(prober_with("pid=14 bytes=61696", "pid=14 bytes=61440").contains("do not add up"));
+        assert!(prober_with("pid=15 bytes=61696", "pid=15 bytes=61440").contains("do not add up"));
         // The lines of another program do not count.
-        assert!(prober_with("DROPPED pid=14 bytes=61696", "DROPPED pid=13 bytes=61696").contains("do not add up"));
-        let mut lines = replaced(&good_prober(), "pid=14 bytes=61696", "pid=14 bytes=57088");
+        assert!(prober_with("DROPPED pid=15 bytes=61696", "DROPPED pid=14 bytes=61696").contains("do not add up"));
+        let mut lines = replaced(&good_prober(), "pid=15 bytes=61696", "pid=15 bytes=57088");
         let at = lines.iter().position(|l| l.ends_with("forge done")).unwrap();
         for _ in 0..18 {
-            lines.insert(at, pout(14, "forge", &"x".repeat(256)));
+            lines.insert(at, pout(15, "forge", &"x".repeat(256)));
         }
         assert!(prober(&lines).unwrap_err().contains("more than 32"));
         // 32 lines in two seconds are allowed.
         lines.remove(at);
-        let lines = replaced(&lines, "pid=14 bytes=57088", "pid=14 bytes=57344");
+        let lines = replaced(&lines, "pid=15 bytes=57088", "pid=15 bytes=57344");
         assert_eq!(prober(&lines), Ok(()));
     }
 
@@ -1243,9 +1247,9 @@ mod tests {
     fn the_permission_probes_must_fault_where_they_said() {
         assert!(prober_with("addr=0x400000 rip=0x400040 error=0x7", "addr=0x400000 rip=0x400040 error=0x6").contains("probe `wtext`"));
         assert!(prober_with("wtext addr=0x400000", "wtext addr=0x401000").contains("probe `wtext`"));
-        let rip = prober_with(&crash(17, "xstack", 14, STACK, STACK, 0x15), &crash(17, "xstack", 14, STACK, 0x40_0050, 0x15));
+        let rip = prober_with(&crash(18, "xstack", 14, STACK, STACK, 0x15), &crash(18, "xstack", 14, STACK, 0x40_0050, 0x15));
         assert!(rip.contains("probe `xstack`") && rip.contains("rip"), "{rip}");
-        let error = prober_with(&crash(18, "xheap", 14, HEAP, HEAP, 0x15), &crash(18, "xheap", 14, HEAP, HEAP, 0x14));
+        let error = prober_with(&crash(19, "xheap", 14, HEAP, HEAP, 0x15), &crash(19, "xheap", 14, HEAP, HEAP, 0x14));
         assert!(error.contains("probe `xheap`") && error.contains("error"), "{error}");
     }
 
@@ -1263,8 +1267,8 @@ mod tests {
 
     #[test]
     fn strays_are_the_lines_after_the_start_that_are_not_the_kernels() {
-        let raw = b"BdsDxe: loading\r\nSK:KERNEL:M2_RUNNING\r\nSK:APP:OUT pid=2 name=a | a\\x0D\\x0Ab\r\n\r\nAUDIT seq=1\r\nSK:B\r\n";
+        let raw = b"BdsDxe: loading\r\nstray before\r\nSK:KERNEL:INIT pid=1\r\nSK:APP:OUT pid=2 name=a | a\\x0D\\x0Ab\r\n\r\nAUDIT seq=1\r\nSK:B\r\n";
         assert_eq!(strays(raw), ["AUDIT seq=1"]);
-        assert!(strays(b"firmware\r\nSK:KERNEL:M2_RUNNING\r\nSK:A\r\n").is_empty());
+        assert!(strays(b"firmware\r\nSK:KERNEL:INIT pid=1\r\nSK:A\r\n").is_empty());
     }
 }

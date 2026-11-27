@@ -1,70 +1,29 @@
-//! The boot steps of Milestone 2 (docs/10 section 7).
+//! The boot steps after the Milestone 1 checkpoint (docs/10 section 7), up
+//! to the start of `init` (docs/11 section 7). From there the kernel starts
+//! nothing by itself.
 //!
 //! Steps 9 to 12 run on the loader's tables and stack. The rest runs on the
 //! kernel's own, where nothing of the first part's stack exists any more.
 
+use alloc::vec::Vec;
 use core::slice;
 
+use sk_bootfs::Opened;
+use sk_kcore::account::Account;
+use sk_kcore::handles::Table;
+use sk_kcore::ipc as rules;
+use sk_kcore::objects::{Dir, Object};
 use sk_kcore::paging::ADDRESS;
 use sk_kcore::x86;
+use stillkey_abi::rights::{DUPLICATE, EXECUTE, GRANT, INSPECT, LOOKUP, READ, TRANSFER, WRITE};
+use stillkey_abi::{HANDLE_PAGE_SLOTS, HandleItem};
 use stillkey_bootinfo::{Accepted, DIRECT_MAP_BASE};
 
 use crate::arch::{self, Global};
-use crate::log::Escaped;
-use crate::{fbcon, has_option, log, phys, proc, sched, tables, timer, virt};
+use crate::{fbcon, fsobj, log, object, phys, proc, sched, selftest, tables, timer, virt};
 
-/// A program of a scenario: its path in BOOTFS.IMG, and whether it gets the
-/// handle that reads the system's diagnostics.
-type Start = (&'static str, bool);
-/// A scenario: its name and the programs it starts, in PID order.
-type Scenario = (&'static [u8], &'static [Start]);
-
-/// The start table (docs/10 section 9). The first scenario runs when the
-/// command line selects none.
-const SCENARIOS: &[Scenario] = &[
-    (b"m2", &[("bin/ticker", false), ("bin/faulter", false), ("bin/inspector", true)]),
-    (b"m2-hello", &[("bin/hello", false)]),
-    // Step D of docs/11 section 11 only.
-    (b"m3-chan", &[("bin/chan-test", false)]),
-    (b"m2-preempt", &[("bin/ticker", false), ("bin/spinner", false), ("bin/inspector", true)]),
-    (
-        b"m2-prober",
-        &[
-            // It holds the value `0x1000` while `prober-handles` guesses.
-            ("bin/ticker", true),
-            ("bin/prober-kread", false),
-            ("bin/prober-hlt", false),
-            ("bin/prober-in", false),
-            ("bin/prober-out", false),
-            ("bin/prober-cli", false),
-            ("bin/prober-sse", false),
-            ("bin/prober-x87", false),
-            ("bin/prober-twin-a", false),
-            ("bin/prober-twin-b", false),
-            ("bin/prober-memcap", false),
-            ("bin/prober-badptr", false),
-            ("bin/prober-handles", false),
-            ("bin/prober-forge", false),
-            ("bin/prober-edge", false),
-            ("bin/prober-wtext", false),
-            ("bin/prober-xstack", false),
-            ("bin/prober-xheap", false),
-            ("bin/bad-elf", false),
-        ],
-    ),
-];
-
-/// The first `test=` word that names a scenario selects it. Other `test=`
-/// words are for the loader or for the steps before this one and are
-/// ignored here (docs/10 section 6).
-fn scenario_of(cmdline: &[u8]) -> Scenario {
-    cmdline
-        .split(|&b| b == b' ')
-        .filter_map(|word| word.strip_prefix(b"test="))
-        .find_map(|name| SCENARIOS.iter().find(|(known, _)| *known == name))
-        .copied()
-        .unwrap_or(SCENARIOS[0])
-}
+/// The first program, and the only one the kernel starts.
+const INIT: &str = "bin/init";
 
 /// What the second part needs from the first. The handoff block itself is
 /// loader memory that stays reserved and mapped.
@@ -120,28 +79,42 @@ pub fn run(info: &Accepted<'static>) -> ! {
     unsafe { virt::enter(built.stack_top, on_own_tables) }
 }
 
-/// A byte of data that is also a `ret` instruction. `test=kexec_data` calls
-/// it: data must not run.
-static RET_IN_DATA: Global<[u8; 16]> = Global::new([0xC3; 16]);
+/// Steps 3 and 4 of docs/11 section 7: `init`'s bootstrap channel, holding
+/// the one message the kernel ever sends, and `init` itself.
+fn start_init(cmdline: &[u8]) {
+    let Some(Opened::File(index)) = fsobj::image().open("", INIT) else {
+        panic!("{INIT} is not in BOOTFS.IMG");
+    };
+    // The far end stays with the kernel for the rest of the boot: `init`
+    // never sees its bootstrap channel closed.
+    let (near, far) = object::channels().create(0).expect("no memory for the channel of init");
 
-/// Step 14. Each test must end in a page fault taken by the kernel itself.
-fn selftest(cmdline: &[u8]) {
-    if has_option(cmdline, b"test=kwrite_text") {
-        let addr = virt::text_start();
-        log!("SK:KERNEL:SELFTEST name=kwrite_text addr={:#x}", addr);
-        // SAFETY: none is claimed: the write must fault, because the
-        // kernel's code is mapped read-only and `CR0.WP` is set.
-        unsafe { (addr as *mut u8).write_volatile(0x90) };
-        panic!("the kernel wrote to its own code");
-    }
-    if has_option(cmdline, b"test=kexec_data") {
-        let addr = RET_IN_DATA.get() as u64;
-        log!("SK:KERNEL:SELFTEST name=kexec_data addr={:#x}", addr);
-        // SAFETY: none is claimed: the call must fault, because data is
-        // mapped no-execute and `EFER.NXE` is set.
-        let call: extern "C" fn() = unsafe { core::mem::transmute(addr) };
-        call();
-        panic!("the kernel executed its own data");
+    // The kernel sends as PID 0, which no process has, from a table and an
+    // account that exist for this one message.
+    let mut table = Table::new(HANDLE_PAGE_SLOTS);
+    table.grow().expect("no memory for the kernel's message");
+    let mut account = Account::new(1);
+    let mut item = |object, rights| {
+        let handle = table.insert(object, rights).expect("a table with one page");
+        HandleItem { handle, rights }
+    };
+    let items = [
+        item(Object::Dir(Dir::ROOT), LOOKUP | READ | EXECUTE | GRANT | DUPLICATE | TRANSFER),
+        item(Object::Diag, INSPECT | WRITE | DUPLICATE | TRANSFER),
+        item(Object::Console, READ | TRANSFER),
+    ];
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(cmdline.len()).expect("no memory for the kernel's message");
+    bytes.extend_from_slice(cmdline);
+    rules::write(object::channels(), &mut table, &mut account, far, 0, bytes, &items)
+        .expect("the kernel's message to init");
+
+    match proc::spawn(index as u32, near) {
+        Ok(pid) => log!("SK:KERNEL:INIT pid={}", pid),
+        Err(reason) => {
+            log!("SK:KERNEL:SPAWN_REFUSED name=init reason={}", reason);
+            panic!("{INIT} cannot be started");
+        }
     }
 }
 
@@ -172,7 +145,7 @@ extern "C" fn on_own_tables() -> ! {
     }
 
     // ---- Step 14: self-test, if selected ----
-    selftest(info.cmdline());
+    selftest::run(info.cmdline());
 
     // ---- Step 15: the heap; the kernel half gets its final top level ----
     log!("SK:KERNEL:HEAP base={:#x}", sk_kcore::HEAP_BASE);
@@ -206,25 +179,15 @@ extern "C" fn on_own_tables() -> ! {
     };
     log!("SK:KERNEL:BOOTFS entries={} bytes={}", image.len(), image.size());
 
-    // ---- Step 19: the start table ----
-    let (scenario, programs) = scenario_of(info.cmdline());
-    log!("SK:KERNEL:SCENARIO name={} programs={}", Escaped(scenario), programs.len());
-
+    // ---- Step 19: the image as objects, the process table, and `init` ----
+    fsobj::init(image);
     proc::init();
-    for &(path, diag) in programs {
-        let Some(entry) = image.find(path) else {
-            panic!("{path} is not in BOOTFS.IMG");
-        };
-        if let Err(reason) = proc::spawn(&entry, image.data(&entry), diag) {
-            log!("SK:KERNEL:SPAWN_REFUSED name={} reason={}", entry.name, reason);
-        }
-    }
+    start_init(info.cmdline());
 
     // The mappings made since step 12 obey the same rules.
     virt::audit();
 
     // ---- Step 20: the tick; this thread becomes the idle thread ----
     timer::start();
-    log!("SK:KERNEL:M2_RUNNING");
     sched::idle()
 }

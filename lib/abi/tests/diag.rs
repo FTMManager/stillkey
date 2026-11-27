@@ -198,19 +198,20 @@ fn handle_counts_hold_one_count_for_each_object_type() {
 }
 
 #[test]
-fn a_file_stat_carries_the_size_and_the_path_with_its_slash() {
-    let stat = FileStat::new(204_800, b"docs/large.bin").unwrap();
+fn a_file_stat_carries_the_size_the_entry_and_the_path_with_its_slash() {
+    let stat = FileStat::new(204_800, 33, b"docs/large.bin").unwrap();
     let bytes = stat.encode();
     assert_eq!(u64_at(&bytes, 0), 204_800);
-    assert_eq!((u32_at(&bytes, 8), u32_at(&bytes, 12)), (15, 0));
+    // The length of the path, then the place of the entry in the image.
+    assert_eq!((u32_at(&bytes, 8), u32_at(&bytes, 12)), (15, 33));
     assert_eq!(&bytes[16..31], b"/docs/large.bin");
     assert!(bytes[31..].iter().all(|&b| b == 0));
     assert_eq!(stat.path(), b"/docs/large.bin");
     assert_eq!(FileStat::decode(&bytes), Some(stat));
     assert_eq!(FileStat::decode(&bytes[..79]), None);
     // With its slash a path has at most 64 bytes.
-    assert!(FileStat::new(0, &[b'a'; 63]).is_some());
-    assert!(FileStat::new(0, &[b'a'; 64]).is_none());
+    assert!(FileStat::new(0, 0, &[b'a'; 63]).is_some());
+    assert!(FileStat::new(0, 0, &[b'a'; 64]).is_none());
     let mut wrong = bytes;
     wrong[8] = 65;
     assert_eq!(FileStat::decode(&wrong), None);

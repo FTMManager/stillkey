@@ -58,7 +58,7 @@ These go beyond [06](06-milestones.md) and are named there now: the three added 
 | `lib/sk-serial/src/lib.rs` | `enable_receive()`, `received() -> Option<u8>` |
 | `kernel/src/{object,ipc,fsobj,grant,audit,syscall,console_in}.rs` (new) | The object layer over `sk-kcore`; calls 10–22, 26, 27; system-call dispatch moves out of `proc.rs` into `syscall.rs` |
 | `kernel/src/{proc,sched,arch,main}.rs` | Start from a `File`; kill; the `critical` flag; the Waiting state; vector `0x24`; the start of `init` |
-| `kernel/src/m2.rs` → `kernel/src/selftest.rs` | Only `test=kwrite_text` and `test=kexec_data` remain |
+| `kernel/src/m2.rs` → `kernel/src/boot.rs`, `kernel/src/selftest.rs` | `boot.rs`: the boot steps, without the start table and with the start of `init`. `selftest.rs`: `test=kwrite_text` and `test=kexec_data` |
 | `user/libstill/src/` | Wrappers for the new calls; `Handle` (closes when dropped); message helpers; output that keeps to the budget (section 9) |
 | `user/init/`, `user/permd/`, `user/shell/`, `user/samples/notes/` (new) | Section 9 |
 | `user/samples/prober/src/bin/{copyout,chan-flood,ask-flood}.rs` (new) | Section 9 |
@@ -139,7 +139,7 @@ Everything up to the point where the Milestone 2 kernel read its start table is 
 
 `init` then reads its message and prints, as the text of `SK:APP:OUT pid=1 name=init |` lines: `SK:INIT:SCENARIO name=<s> programs=<n>` (the name is `default` with no `test=` option) and, when everything in its table has been started, `SK:INIT:RUNNING`.
 
-New kernel lines: `SK:KERNEL:KILLED pid=<n> name=<s>` before the `REAPED` line of a process ended by `process_kill`; `AUDIT …` lines in the format of [04 §8](04-security-and-permissions.md#8-audit-log). The `SCENARIO` and `M2_RUNNING` lines of the Milestone 2 kernel are gone; `init`'s two lines take their place in the Milestone 2 expectations. `SK:INIT:RUNNING` is printed from ring 3 after as many as nineteen starts, so its place relative to `SK:KERNEL:TIMER_OK` is not fixed; a check that needs a fixed point, such as the one for stray lines, starts at `SK:KERNEL:INIT pid=1`.
+New kernel lines: `SK:KERNEL:KILLED pid=<n> name=<s>` before the `REAPED` line of a process ended by `process_kill`; `AUDIT …` lines in the format of [04 §8](04-security-and-permissions.md#8-audit-log). The `SCENARIO` and `M2_RUNNING` lines of the Milestone 2 kernel are gone; `init`'s two lines take their place in the Milestone 2 expectations. `SK:INIT:RUNNING` is printed from ring 3 after as many as nineteen starts, so its place relative to `SK:KERNEL:TIMER_OK` is not fixed; a check that needs a fixed point, such as the one for stray lines, starts at `SK:KERNEL:INIT pid=1`. An expectation file marks such a line with `*`: it must come, at any place. When a start goes wrong in a way the kernel's log does not explain, `init` prints `SK:INIT:FAILED path=<s> step=<s> status=<s>` and goes on; the tests allow no line with `FAILED`. An image the kernel refuses is not such a case: its `SPAWN_REFUSED` line says why.
 
 Lines the services print (each is the text of an `SK:APP:OUT` line, accepted only from the System-class process of that name):
 
@@ -186,7 +186,7 @@ The table of [03 §5.5](03-kernel-and-interfaces.md#55-system-calls) holds. What
 | `wait_many(items, n, deadline)` | An item is 16 bytes: handle `u32`, signals `u32`, observed `u32` (written by the kernel), 4 zero bytes. `n` 0 or > 16: `INVALID_ARGS`. Returns the index of the first item with a signal set |
 | `dir_open(dir, name, len, rights)` | Needs `LOOKUP`. Section 8.5 |
 | `file_read(h, offset, buf, len)` | `File` or `Grant`; needs `READ`. Copies min(`len`, 65,536, size − `offset`) bytes and returns the count; `offset` at or past the end returns 0. Only the bytes it copies must be writable in the caller, else `INVALID_ARGS` and nothing is copied |
-| `file_stat(h, out)` | `File` or `Grant`; needs `READ`. Writes a `FileStat` of 80 bytes: `size` `u64`, `path_len` `u32`, 4 zero bytes, `path` [u8; 64] (with the leading `/`) |
+| `file_stat(h, out)` | `File` or `Grant`; needs `READ`. Writes a `FileStat` of 80 bytes: `size` `u64`, `path_len` `u32`, `entry` `u32` (the index of the file's entry in the image, which is the registry id of a program), `path` [u8; 64] (with the leading `/`) |
 | `grant_create(target, rights, actor, id_out)` | Section 8.6. `Grant` handle in `RAX`, `GrantControl` in `RDX`; the grant's id is written to `id_out` as a `u64` |
 | `grant_revoke(control, actor)` | Needs `REVOKE`. Actor one of `prompt`, `shell`, `workbench`, a policy, else `INVALID_ARGS`. Returns `OK` whether or not the grant was still Active |
 | `process_spawn(image, bootstrap)` | Section 8.10. `Process` handle in `RAX`, PID in `RDX` |
@@ -227,7 +227,7 @@ Any other type: `WRONG_TYPE`. `signals` 0, or a signal the type does not have: `
 
 `abi::path::check` accepts a name of 1 to 64 bytes, each in `0x21`–`0x7E` and none a backslash, made of components separated by single `/`, with no empty component, no component `.` or `..`, and no `/` at the start or the end. `permd` applies it to what follows the leading `/` of a request; the kernel applies it in `dir_open`.
 
-`dir_open(dir, name, len, rights)`: a name that fails the check, or `rights` not a subset of the `Dir` handle's rights, is `INVALID_ARGS`. The name is taken below the directory. If it is the path of an entry, the result is a `File`; if it is a prefix of entries followed by `/`, a `Dir`; otherwise `NOT_FOUND`. The image has no links, so no name leads outside the directory.
+`dir_open(dir, name, len, rights)`: a name that fails the check, or `rights` not a subset of the `Dir` handle's rights, is `INVALID_ARGS`. The name is taken below the directory. If it is the path of an entry, the result is a `File`; if it is a prefix of entries followed by `/`, a `Dir`; otherwise `NOT_FOUND`. The new handle carries `rights`, less what its type cannot carry: a `File` has no `LOOKUP`. The image has no links, so no name leads outside the directory.
 
 A `File` knows its entry, and from it its path, size and kind.
 
@@ -267,7 +267,7 @@ The interrupt handler at vector `0x24` reads bytes from COM1 while the line-stat
 
 ### 8.10 Process start, kill and the critical flag
 
-`process_spawn(image, bootstrap)`, with the checks on `image` before those on `bootstrap`: `image` must be a `File` (`WRONG_TYPE`) with `EXECUTE` (`ACCESS_DENIED`); `bootstrap` must be a channel end (`WRONG_TYPE`) with `TRANSFER` (`ACCESS_DENIED`). Its queue may already hold the launch message: D-K-23 is a rule of `channel_write` and does not apply here, because the end goes into a table and not into a queue. An entry that is not a program is `INVALID_ARGS`. An image the validator refuses is `INVALID_ARGS`, with the Milestone 2 line `SK:KERNEL:SPAWN_REFUSED name=<s> reason=<s>`. A full process table or too little memory is `NO_MEMORY` (`reason=table` or `reason=memory`). On any failure the bootstrap handle stays where it was. On success it leaves the caller's table and is the new process's handle `0x1000` with `READ` and `WRITE`; the caller gets a `Process` handle with `READ` and `KILL`. Name, class, limit and flags come from the image's entry; the new process pays for its own memory.
+`process_spawn(image, bootstrap)`, with the checks on `image` before those on `bootstrap`: `image` must be a `File` (`WRONG_TYPE`) with `EXECUTE` (`ACCESS_DENIED`); `bootstrap` must be a channel end (`WRONG_TYPE`) with `TRANSFER` (`ACCESS_DENIED`). Its queue may already hold the launch message: D-K-23 is a rule of `channel_write` and does not apply here, because the end goes into a table and not into a queue. An entry that is not a program is `INVALID_ARGS`. An image the validator refuses is `INVALID_ARGS`, with the Milestone 2 line `SK:KERNEL:SPAWN_REFUSED name=<s> reason=<s>`. A full process table or too little memory is `NO_MEMORY` (`reason=table` or `reason=memory`). The caller needs a free slot for the `Process` handle while the bootstrap handle still has its own; without one the call is `NO_MEMORY` and nothing is started. On any failure the bootstrap handle stays where it was. On success it leaves the caller's table and is the new process's handle `0x1000` with `READ` and `WRITE`; the caller gets a `Process` handle with `READ` and `KILL`. Name, class, limit and flags come from the image's entry; the new process pays for its own memory.
 
 When a process ends, for whatever cause, in this order: its threads stop; its handles close in slot order, with all that follows from each (sections 8.3 and 8.6; the reason for a revocation is `broker-exit`); the Milestone 2 teardown runs ([10 §8.3](10-milestone-2-spec.md#83-process-start)); `EXITED` is set. If its entry carries `critical`, the kernel then panics with `system service lost: <name>`.
 

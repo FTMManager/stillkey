@@ -219,6 +219,21 @@ pub fn exit_current() -> ! {
     unreachable!("a thread that ended ran again");
 }
 
+/// The thread of process `pid`, which is not the running one, never runs
+/// again: ready, asleep or waiting, it is taken out of the queue. Its stack
+/// stays, as that of every thread that ended. Returns its number, for the
+/// caller to forget what it waited for.
+pub fn stop(pid: u32) -> Tid {
+    let state = state();
+    let tid = (0..state.count)
+        .find(|&tid| state.threads[tid].alive && state.threads[tid].pid == pid)
+        .expect("a process that runs has a thread");
+    assert!(tid != state.current, "the running thread ends with `exit_current`");
+    state.threads[tid].alive = false;
+    state.queue.remove(Tid(tid as u32));
+    Tid(tid as u32)
+}
+
 /// The running thread leaves its process's address space for the kernel's
 /// own: from now on a switch back to it loads the kernel's tables.
 pub fn leave_address_space() {

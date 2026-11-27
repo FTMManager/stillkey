@@ -26,7 +26,7 @@ usage: cargo xtask <command>
   font
   image  [--release] [--cmdline \"<boot options>\"]
   run    [--release] [--accel kvm|tcg] [--cmdline \"<boot options>\"] [--gui] [--gdb] [--monitor] [--trace]
-  test   <m1-unit|m1-repro|m1-screen|m1-boot|m1-panic|m1-pge|m1-reject|m1-serial|m1-stalekey|m1|m2-unit|m2-repro|m2-screen|m2-hello|m2-crash|m2-preempt|m2-prober|m2-kwrite|m2-kexec|m2-badfs|m2|all>
+  test   <m1-unit|m1-repro|m1-screen|m1-boot|m1-panic|m1-pge|m1-reject|m1-serial|m1-stalekey|m1|m2-unit|m2-repro|m2-screen|m2-hello|m2-crash|m2-preempt|m2-prober|m2-kwrite|m2-kexec|m2-badfs|m2|m3-initexit|all>
          [--release] [--repeat N] [--accel kvm|tcg] [--timeout SECONDS]
   clean";
 
@@ -141,12 +141,13 @@ fn dispatch(raw: &[String]) -> Result<(), String> {
                 .positional
                 .get(1)
                 .ok_or_else(|| format!("test needs a name: {}", tests::NAMES))?;
+            let accel = args.accel.unwrap_or_else(Accel::default_for_host);
             tests::run(
                 name,
                 &tests::TestOpts {
                     release: args.release,
-                    accel: args.accel.unwrap_or_else(Accel::default_for_host),
-                    timeout: args.timeout.unwrap_or(60),
+                    accel,
+                    timeout: args.timeout.unwrap_or_else(|| tests::default_timeout(accel)),
                     repeat: args.repeat.unwrap_or(1).max(1),
                 },
             )

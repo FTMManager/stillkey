@@ -5,24 +5,23 @@
 use alloc::vec::Vec;
 use core::ptr;
 
-use sk_bootfs::Entry;
 use sk_kcore::MAX_PROCESSES;
 use sk_kcore::account::{Account, Kind};
 use sk_kcore::crash::{Record, Ring};
 use sk_kcore::handles::Table;
 use sk_kcore::logfmt::Budget;
-use sk_kcore::objects::{NoMemory, Object};
+use sk_kcore::objects::{End, NoMemory, Object};
 use sk_kcore::paging::{ADDRESS, Flags, PAGE, Space};
 use sk_kcore::x86::{self, TrapFrame};
 use stillkey_abi::diag::{self, CrashRecord, ProcessRecord, Totals};
 use stillkey_abi::{
-    CHARGE_TABLE_PAGE, DEBUG_BUDGET_PER_SECOND, DEFAULT_MEM_LIMIT, DIAG_READ_MAX, MAX_HANDLES_APP, MAX_HANDLES_SYSTEM,
-    Status, USER_IMAGE_FIRST, USER_STACK_SIZE, USER_STACK_TOP, rights,
+    CHARGE_TABLE_PAGE, DEBUG_BUDGET_PER_SECOND, DEFAULT_MEM_LIMIT, DIAG_READ_MAX, FIRST_HANDLE, MAX_HANDLES_APP,
+    MAX_HANDLES_SYSTEM, Status, USER_IMAGE_FIRST, USER_STACK_SIZE, USER_STACK_TOP, rights,
 };
 
 use crate::arch::{self, Global};
 use crate::virt::DirectMap;
-use crate::{heap, log, object, phys, sched, syscall, timer, virt};
+use crate::{fsobj, heap, log, object, phys, sched, syscall, timer, virt};
 
 pub struct Process {
     pub pid: u32,
@@ -43,6 +42,9 @@ pub struct Process {
     digest: [u8; 8],
     /// Why the thread waits: `diag::WAIT_*`.
     pub wait: u32,
+    /// The system cannot be without this process: its end is a kernel panic
+    /// (docs/11 section 8.10).
+    critical: bool,
 }
 
 impl Process {
@@ -194,9 +196,15 @@ pub fn reserve(process: &mut Process, slots: u32, besides: u64) -> Result<(), No
     Ok(())
 }
 
-/// Starts the program in `file`. With `diag` it gets the handle that reads
-/// the system's diagnostics. `Err` is the reason for `SPAWN_REFUSED`.
-pub fn spawn(entry: &Entry<'_>, file: &[u8], diag: bool) -> Result<u32, &'static str> {
+/// Starts the program that is entry `index` of the image (docs/11 section
+/// 8.10). `bootstrap` becomes its first handle, `0x1000`, with `READ` and
+/// `WRITE`; the caller takes the end out of the table it came from. Name,
+/// class, limit and flags are the entry's, and the new process pays for its
+/// own memory. `Err` is the reason for `SPAWN_REFUSED`: then nothing was
+/// started and nothing is held.
+pub fn spawn(index: u32, bootstrap: End) -> Result<u32, &'static str> {
+    let entry = fsobj::entry(index);
+    let file = fsobj::data(&entry);
     if state().processes.len() >= MAX_PROCESSES {
         return Err("table");
     }
@@ -242,14 +250,14 @@ pub fn spawn(entry: &Entry<'_>, file: &[u8], diag: bool) -> Result<u32, &'static
         budget: Budget::new(DEBUG_BUDGET_PER_SECOND, timer::HZ, timer::ticks()),
         digest,
         wait: diag::WAIT_NONE,
+        critical: entry.flags & sk_bootfs::FLAG_CRITICAL != 0,
     };
-    if diag {
-        if reserve(&mut process, 1, 0).is_err() {
-            destroy(&space);
-            return Err("handles");
-        }
-        process.handles.insert(Object::Diag, rights::INSPECT).expect("a slot that was reserved");
+    if reserve(&mut process, 1, 0).is_err() {
+        destroy(&space);
+        return Err("memory");
     }
+    let first = process.handles.insert(Object::Channel(bootstrap), rights::READ | rights::WRITE);
+    assert!(first == Ok(FIRST_HANDLE), "the bootstrap handle of a new process is {first:?}");
     log!(
         "SK:KERNEL:SPAWN pid={} name={} class={} handles={}",
         pid,
@@ -297,24 +305,25 @@ pub fn exit(pid: u32, code: u32) -> ! {
     end(pid, false)
 }
 
-/// Ends the running process. The order matters (docs/10 section 8.3; docs/11
-/// section 8.10): its handles close first, in slot order; the processor
-/// leaves the process's tables before any of them is freed, because a freed
-/// frame is overwritten at once; whoever waits for the end is woken last.
-fn end(pid: u32, crashed: bool) -> ! {
+/// The first part of every end (docs/11 section 8.10): the process is in
+/// its last state, and its handles close in slot order, with all that
+/// follows from each. Its thread no longer runs the program.
+fn release(pid: u32, ended_as: u32) {
     let process = process(pid);
-    process.state = if crashed { diag::STATE_CRASHED } else { diag::STATE_EXITED };
+    process.state = ended_as;
     process.wait = diag::WAIT_NONE;
     if process.budget.pending() != 0 {
         log!("SK:APP:DROPPED pid={} bytes={}", pid, process.budget.pending());
     }
     close_handles(pid);
+}
 
-    sched::leave_address_space();
-    // SAFETY: the kernel's own address space; the kernel half is the same
-    // in both, so the kernel keeps running.
-    unsafe { arch::write_cr3(virt::kernel_space().root) };
-    let process = self::process(pid);
+/// The second part: the teardown of docs/10 section 8.3, and then whoever
+/// waits for the end is woken. The processor is not on the process's
+/// tables, because a freed frame is overwritten at once. The end of a
+/// process the system cannot be without stops the kernel.
+fn reap(pid: u32) {
+    let process = process(pid);
     let frames = destroy(&process.space);
     assert!(
         frames == process.account.total(),
@@ -326,7 +335,36 @@ fn end(pid: u32, crashed: bool) -> ! {
     log!("SK:KERNEL:REAPED pid={} frames={}", pid, frames);
     state().change += 1;
     object::changed(Object::Process(pid));
+    let process = self::process(pid);
+    if process.critical {
+        panic!("system service lost: {}", process.name());
+    }
+}
+
+/// Ends the running process.
+fn end(pid: u32, crashed: bool) -> ! {
+    release(pid, if crashed { diag::STATE_CRASHED } else { diag::STATE_EXITED });
+    sched::leave_address_space();
+    // SAFETY: the kernel's own address space; the kernel half is the same
+    // in both, so the kernel keeps running.
+    unsafe { arch::write_cr3(virt::kernel_space().root) };
+    reap(pid);
     sched::exit_current()
+}
+
+/// Call 21: ends another process, which is then in state `ended`. One that
+/// has ended already is left as it is.
+pub fn kill(pid: u32) {
+    if has_ended(pid) {
+        return;
+    }
+    // No handle to a process ever reaches that process: it is made for the
+    // caller of `process_spawn` and can be neither copied nor sent.
+    assert!(sched::current_pid() != Some(pid), "pid {pid} holds a handle to itself");
+    object::forget(sched::stop(pid));
+    log!("SK:KERNEL:KILLED pid={} name={}", pid, process(pid).name());
+    release(pid, diag::STATE_ENDED);
+    reap(pid);
 }
 
 /// A fault that is charged to the running process (docs/10 section 8.2):

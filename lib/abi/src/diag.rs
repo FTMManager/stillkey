@@ -354,11 +354,13 @@ impl HandleCounts {
     }
 }
 
-/// What `file_stat` writes: the size, and the path as a person sees it.
+/// What `file_stat` writes: the size, the place of the file's entry in the
+/// image (its registry id), and the path as a person sees it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FileStat {
     pub size: u64,
     pub path_len: u32,
+    pub entry: u32,
     /// `/` and the path in the image.
     pub path: [u8; 64],
 }
@@ -367,14 +369,14 @@ impl FileStat {
     pub const SIZE: usize = 80;
 
     /// `None` when `/` and `image_path` do not fit the field.
-    pub fn new(size: u64, image_path: &[u8]) -> Option<FileStat> {
+    pub fn new(size: u64, entry: u32, image_path: &[u8]) -> Option<FileStat> {
         let mut path = [0; 64];
         if image_path.len() + 1 > path.len() {
             return None;
         }
         path[0] = b'/';
         path[1..=image_path.len()].copy_from_slice(image_path);
-        Some(FileStat { size, path_len: image_path.len() as u32 + 1, path })
+        Some(FileStat { size, path_len: image_path.len() as u32 + 1, entry, path })
     }
 
     pub fn path(&self) -> &[u8] {
@@ -385,7 +387,7 @@ impl FileStat {
         let mut w = Writer::new();
         w.u64(self.size);
         w.u32(self.path_len);
-        w.u32(0);
+        w.u32(self.entry);
         w.put(&self.path);
         w.done()
     }
@@ -393,12 +395,12 @@ impl FileStat {
     pub fn decode(bytes: &[u8]) -> Option<FileStat> {
         let mut r = Reader { bytes: bytes.get(..Self::SIZE)? };
         let size = r.u64();
-        let (path_len, _pad) = (r.u32(), r.u32());
+        let (path_len, entry) = (r.u32(), r.u32());
         let path: [u8; 64] = r.take();
         if path_len as usize > path.len() {
             return None;
         }
-        Some(FileStat { size, path_len, path })
+        Some(FileStat { size, path_len, entry, path })
     }
 }
 

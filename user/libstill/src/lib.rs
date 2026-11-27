@@ -8,11 +8,12 @@ use core::arch::asm;
 use core::fmt;
 
 pub use stillkey_abi as abi;
+use stillkey_abi::diag::FileStat;
 use stillkey_abi::{
     DEBUG_WRITE_MAX, HandleItem, MESSAGE_MAX_HANDLES, SYS_ABI_VERSION, SYS_CHANNEL_CREATE, SYS_CHANNEL_READ,
-    SYS_CHANNEL_WRITE, SYS_CLOCK, SYS_DEBUG_WRITE, SYS_DIAG_READ, SYS_EXIT, SYS_HANDLE_CLOSE,
-    SYS_HANDLE_DUPLICATE, SYS_MEM_ALLOC, SYS_MEM_FREE, SYS_SLEEP, SYS_WAIT, SYS_WAIT_MANY, SYS_YIELD, Status,
-    WAIT_MANY_MAX, WaitItem,
+    SYS_CHANNEL_WRITE, SYS_CLOCK, SYS_DEBUG_WRITE, SYS_DIAG_READ, SYS_DIR_OPEN, SYS_EXIT, SYS_FILE_READ,
+    SYS_FILE_STAT, SYS_HANDLE_CLOSE, SYS_HANDLE_DUPLICATE, SYS_MEM_ALLOC, SYS_MEM_FREE, SYS_PROCESS_KILL,
+    SYS_PROCESS_SPAWN, SYS_SLEEP, SYS_WAIT, SYS_WAIT_MANY, SYS_YIELD, Status, WAIT_MANY_MAX, WaitItem,
 };
 
 /// One system call: `int 0x80`, number in `RAX`, arguments in `RDI`, `RSI`,
@@ -198,6 +199,42 @@ pub fn wait_many(items: &mut [WaitItem], deadline: u64) -> Result<usize, Status>
         }
     }
     Ok(index as usize)
+}
+
+/// What `name` is below the directory: a new handle to a file or to a
+/// directory, with `rights` out of the directory handle's.
+pub fn dir_open(dir: u32, name: &[u8], rights: u32) -> Result<u32, Status> {
+    let args = [u64::from(dir), name.as_ptr() as u64, name.len() as u64, u64::from(rights), 0];
+    value(syscall(SYS_DIR_OPEN, args).0).map(|handle| handle as u32)
+}
+
+/// Copies the file's bytes from `offset` into `buf`. Returns how many: fewer
+/// than `buf` holds at the end of the file, and at most 65,536 with one call.
+pub fn file_read(file: u32, offset: u64, buf: &mut [u8]) -> Result<usize, Status> {
+    let args = [u64::from(file), offset, buf.as_mut_ptr() as u64, buf.len() as u64, 0];
+    value(syscall(SYS_FILE_READ, args).0).map(|count| count as usize)
+}
+
+/// The size of a file, its place in the system image and its path.
+pub fn file_stat(file: u32) -> Result<FileStat, Status> {
+    let mut raw = [0u8; FileStat::SIZE];
+    match status(syscall(SYS_FILE_STAT, [u64::from(file), raw.as_mut_ptr() as u64, 0, 0, 0]).0) {
+        Status::Ok => FileStat::decode(&raw).ok_or(Status::InvalidArgs),
+        failure => Err(failure),
+    }
+}
+
+/// Starts the program in `image`. `bootstrap`, a channel end, leaves the
+/// caller and is the new process's first handle. Returns a handle to the
+/// process and its PID.
+pub fn process_spawn(image: u32, bootstrap: u32) -> Result<(u32, u32), Status> {
+    let (first, second) = syscall(SYS_PROCESS_SPAWN, [u64::from(image), u64::from(bootstrap), 0, 0, 0]);
+    value(first).map(|handle| (handle as u32, second as u32))
+}
+
+/// Ends a process. `actor` (`abi::actor`) says in whose name.
+pub fn process_kill(process: u32, actor: u32) -> Status {
+    status(syscall(SYS_PROCESS_KILL, [u64::from(process), u64::from(actor), 0, 0, 0]).0)
 }
 
 /// A line being put together for [`debug_write`]. Text beyond 256 bytes is cut.

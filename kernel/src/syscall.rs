@@ -12,14 +12,15 @@ use sk_kcore::usercopy::{self, CopyError};
 use sk_kcore::x86::TrapFrame;
 use stillkey_abi::{
     ABI_VERSION, DEBUG_WRITE_MAX, MEM_ALLOC_MAX, SYS_ABI_VERSION, SYS_CHANNEL_CREATE, SYS_CHANNEL_READ,
-    SYS_CHANNEL_WRITE, SYS_CLOCK, SYS_DEBUG_WRITE, SYS_DIAG_READ, SYS_EXIT, SYS_HANDLE_CLOSE, SYS_HANDLE_DUPLICATE,
-    SYS_MEM_ALLOC, SYS_MEM_FREE, SYS_SLEEP, SYS_WAIT, SYS_WAIT_MANY, SYS_YIELD, Status, TICK_NS, USER_HEAP_BASE, diag,
+    SYS_CHANNEL_WRITE, SYS_CLOCK, SYS_DEBUG_WRITE, SYS_DIAG_READ, SYS_DIR_OPEN, SYS_EXIT, SYS_FILE_READ,
+    SYS_FILE_STAT, SYS_HANDLE_CLOSE, SYS_HANDLE_DUPLICATE, SYS_MEM_ALLOC, SYS_MEM_FREE, SYS_PROCESS_KILL,
+    SYS_PROCESS_SPAWN, SYS_SLEEP, SYS_WAIT, SYS_WAIT_MANY, SYS_YIELD, Status, TICK_NS, USER_HEAP_BASE, actor, diag,
     rights,
 };
 
 use crate::proc::{self, DATA, Process};
 use crate::virt::DirectMap;
-use crate::{arch, ipc, log, object, phys, sched, timer};
+use crate::{arch, fsobj, ipc, log, object, phys, sched, timer};
 
 const OK: u64 = Status::Ok.as_return();
 const INVALID_ARGS: u64 = Status::InvalidArgs.as_return();
@@ -75,6 +76,11 @@ pub fn syscall(frame: &mut TrapFrame) {
         SYS_CHANNEL_WRITE => ipc::channel_write(pid, a, b, c, d, e),
         SYS_CHANNEL_READ => ipc::channel_read(pid, a, b, c, d, e),
         SYS_WAIT => ipc::wait(pid, a, b, c),
+        SYS_DIR_OPEN => fsobj::dir_open(pid, a, b, c, d),
+        SYS_FILE_READ => fsobj::file_read(pid, a, b, c, d),
+        SYS_FILE_STAT => fsobj::file_stat(pid, a, b),
+        SYS_PROCESS_SPAWN => process_spawn(pid, a, b),
+        SYS_PROCESS_KILL => Ret::status(process_kill(pid, a, b)),
         SYS_WAIT_MANY => ipc::wait_many(pid, a, b, c),
         _ => Ret::of(INVALID_ARGS),
     };
@@ -163,6 +169,72 @@ fn handle_duplicate(pid: u32, handle: u64, asked: u64) -> Ret {
     }
     let value = process.handles.insert(object, asked).expect("a slot that was reserved");
     Ret::of(u64::from(value))
+}
+
+// ---- Processes --------------------------------------------------------------
+
+/// Call 20 (docs/11 section 8.10): the `Process` handle in `RAX`, the PID
+/// in `RDX`.
+fn process_spawn(pid: u32, image: u64, bootstrap: u64) -> Ret {
+    match spawn(pid, image, bootstrap) {
+        Ok((handle, child)) => Ret::pair(u64::from(handle), u64::from(child)),
+        Err(status) => Ret::status(status),
+    }
+}
+
+fn spawn(pid: u32, image: u64, bootstrap: u64) -> Result<(u32, u32), Status> {
+    // The checks on `image` come before those on `bootstrap`.
+    let (object, held_rights) = held(pid, image)?;
+    let Object::File(index) = object else {
+        return Err(Status::WrongType);
+    };
+    if held_rights & rights::EXECUTE == 0 {
+        return Err(Status::AccessDenied);
+    }
+    let (object, held_rights) = held(pid, bootstrap)?;
+    let Object::Channel(end) = object else {
+        return Err(Status::WrongType);
+    };
+    if held_rights & rights::TRANSFER == 0 {
+        return Err(Status::AccessDenied);
+    }
+    let entry = fsobj::entry(index);
+    if entry.kind != sk_bootfs::KIND_PROGRAM {
+        return Err(Status::InvalidArgs);
+    }
+    // The slot for the `Process` handle, while the bootstrap handle still
+    // has its own: after this nothing fails once the program runs.
+    proc::reserve(proc::process(pid), 1, 0).map_err(|_| Status::NoMemory)?;
+    let child = proc::spawn(index, end).map_err(|reason| {
+        log!("SK:KERNEL:SPAWN_REFUSED name={} reason={}", entry.name, reason);
+        // The table is full or memory is short; every other reason is the
+        // validator's, about the image.
+        if matches!(reason, "table" | "memory") { Status::NoMemory } else { Status::InvalidArgs }
+    })?;
+    // The end is the new process's now; a channel end has one handle.
+    let process = proc::process(pid);
+    process.handles.remove(bootstrap as u32).expect("a handle that was checked");
+    let handle = process.handles.insert(Object::Process(child), rights::READ | rights::KILL);
+    Ok((handle.expect("a slot that was reserved"), child))
+}
+
+/// Call 21.
+fn process_kill(pid: u32, handle: u64, by: u64) -> Status {
+    let (object, held_rights) = match held(pid, handle) {
+        Ok(held) => held,
+        Err(status) => return status,
+    };
+    let Object::Process(target) = object else {
+        return Status::WrongType;
+    };
+    if held_rights & rights::KILL == 0 {
+        return Status::AccessDenied;
+    }
+    if !matches!(u32::try_from(by), Ok(actor::INIT | actor::SHELL | actor::WORKBENCH)) {
+        return Status::InvalidArgs;
+    }
+    proc::kill(target);
+    Status::Ok
 }
 
 // ---- Calls 1 to 7 -----------------------------------------------------------

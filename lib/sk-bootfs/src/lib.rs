@@ -86,6 +86,16 @@ pub struct Entry<'a> {
     pub kind: u32,
 }
 
+/// What a name below a directory of the image is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Opened {
+    /// The place of the file's entry.
+    File(usize),
+    /// A directory: the first `len` bytes of the path of entry `entry`,
+    /// which end with `/`.
+    Dir { entry: usize, len: usize },
+}
+
 /// An image that passed [`parse`].
 #[derive(Clone, Copy, Debug)]
 pub struct Image<'a> {
@@ -234,6 +244,28 @@ impl<'a> Image<'a> {
 
     pub fn find(&self, path: &str) -> Option<Entry<'a>> {
         self.entries().find(|entry| entry.path == path)
+    }
+
+    /// The entry at place `index` of the table.
+    pub fn entry(&self, index: usize) -> Option<Entry<'a>> {
+        if index >= self.count {
+            return None;
+        }
+        entry_at(self.bytes, index, u64_at(self.bytes, 40)?).ok()
+    }
+
+    /// What `name` is below the directory whose path, with its `/`, is
+    /// `prefix` (empty for the root): the file with exactly that path, or
+    /// else the directory that the first entry below that path shows. The
+    /// image has no links, so nothing below a directory leads out of it.
+    pub fn open(&self, prefix: &str, name: &str) -> Option<Opened> {
+        let below = |path: &'a str| path.strip_prefix(prefix)?.strip_prefix(name);
+        let rest = |entry: Entry<'a>| below(entry.path);
+        if let Some(index) = self.entries().position(|entry| rest(entry) == Some("")) {
+            return Some(Opened::File(index));
+        }
+        let index = self.entries().position(|entry| rest(entry).is_some_and(|rest| rest.starts_with('/')))?;
+        Some(Opened::Dir { entry: index, len: prefix.len() + name.len() + 1 })
     }
 
     /// The file an entry of this image describes.
