@@ -644,8 +644,8 @@ pub struct Boot<'a> {
     /// Names the run directory, the evidence folder and the expect file.
     pub name: &'a str,
     pub cmdline: &'a str,
-    /// What the harness types on the serial console, which is then on a
-    /// socket; empty for a run nobody types in.
+    /// What the harness types on the serial console, which then reads from
+    /// a named pipe; empty for a run nobody types in.
     pub script: &'a [Step],
 }
 
@@ -668,7 +668,7 @@ pub fn scenario_of(
         dir: &dir,
         accel: o.accel,
         timeout: Some(o.timeout),
-        serial: if typed { Serial::Socket } else { Serial::File },
+        serial: if typed { Serial::Typed } else { Serial::File },
         gui: false,
         monitor: true,
         trace: false,

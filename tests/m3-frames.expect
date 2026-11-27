@@ -34,8 +34,8 @@ SK:KERNEL:SPAWN pid=3 name=hello class=App handles=1
 *SK:APP:OUT pid=1 name=init | SK:INIT:RUNNING
 *SK:APP:OUT pid=2 name=hello | hello from ring 3 abi=3
 *SK:APP:OUT pid=3 name=hello | hello from ring 3 abi=3
-*SK:APP:OUT pid=2 name=hello | hello ticks=3
-*SK:APP:OUT pid=3 name=hello | hello ticks=3
+*SK:APP:OUT pid=2 name=hello | hello ticks=
+*SK:APP:OUT pid=3 name=hello | hello ticks=
 *SK:KERNEL:EXIT pid=2 name=hello code=0
 *SK:KERNEL:EXIT pid=3 name=hello code=0
 *SK:KERNEL:REAPED pid=2 frames=

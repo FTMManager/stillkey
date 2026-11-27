@@ -42,15 +42,31 @@ pub enum Serial {
     File,
     /// The terminal.
     Stdio,
-    /// A socket in the run directory, `socket_path`, on which the guest's
-    /// bytes go out and typed bytes come in; what the guest writes is also
-    /// in `serial.log` (docs/11 section 6, D-W-9).
-    Socket,
+    /// `serial.log` in the run directory, and typed bytes from the named
+    /// pipe `input_path` (docs/11 section 6, D-W-9). What the guest writes
+    /// never goes to something that can push back: QEMU writes bytes twice
+    /// when it does.
+    Typed,
 }
 
-/// The socket of `Serial::Socket` for a run directory.
-pub fn socket_path(dir: &Path) -> PathBuf {
-    dir.join("serial.sock")
+/// The named pipe of `Serial::Typed` for a run directory. QEMU waits at its
+/// start until somebody has the pipe open for writing.
+pub fn input_path(dir: &Path) -> PathBuf {
+    dir.join("serial.in")
+}
+
+/// QEMU's arguments for the guest's serial port.
+fn serial_args(serial: Serial, log: &str, typed: &str) -> Vec<String> {
+    match serial {
+        Serial::File => vec!["-serial".into(), format!("file:{log}")],
+        Serial::Stdio => ["-serial", "stdio"].map(String::from).to_vec(),
+        Serial::Typed => vec![
+            "-chardev".into(),
+            format!("file,id=ser0,path={log},input-path={typed}"),
+            "-serial".into(),
+            "chardev:ser0".into(),
+        ],
+    }
 }
 
 pub struct Vm<'a> {
@@ -96,21 +112,15 @@ fn command(vm: &Vm) -> Result<(String, Vec<String>), String> {
     args.push(format!("if=none,id=disk0,format=raw,file={}", path(&dir.join("disk.img"))?));
     args.extend(["-device", "virtio-blk-pci,drive=disk0", "-device", "VGA"].map(String::from));
     args.extend(["-display", if vm.gui { "gtk" } else { "none" }].map(String::from));
-    match vm.serial {
-        Serial::File => args.extend(["-serial".into(), format!("file:{}", path(&serial_log)?)]),
-        Serial::Stdio => args.extend(["-serial", "stdio"].map(String::from)),
-        Serial::Socket => {
-            let socket = socket_path(dir);
-            let _ = fs::remove_file(&socket); // of a run before this one
-            args.push("-chardev".into());
-            args.push(format!(
-                "socket,id=ser0,path={},server=on,wait=off,logfile={},logappend=off",
-                path(&socket)?,
-                path(&serial_log)?
-            ));
-            args.extend(["-serial", "chardev:ser0"].map(String::from));
+    let typed = input_path(dir);
+    if vm.serial == Serial::Typed {
+        let _ = fs::remove_file(&typed); // of a run before this one
+        let made = Command::new("mkfifo").arg(&typed).status().map_err(|e| format!("mkfifo: {e}"))?;
+        if !made.success() {
+            return Err(format!("mkfifo {}: {made}", typed.display()));
         }
     }
+    args.extend(serial_args(vm.serial, &path(&serial_log)?, &path(&typed)?));
     if vm.monitor {
         args.extend(["-monitor", "stdio"].map(String::from));
     }
@@ -177,7 +187,7 @@ pub fn quit_after(vm: &Vm, marker: &str) -> Result<i32, String> {
 
 /// Starts a VM whose monitor reads from the returned child's standard
 /// input. `vm` must have a time limit, a serial port that leaves
-/// `serial.log` (a file or the socket) and the monitor on.
+/// `serial.log` and the monitor on.
 pub fn spawn_monitored(vm: &Vm) -> Result<Child, String> {
     if vm.timeout.is_none() || vm.serial == Serial::Stdio || !vm.monitor {
         return Err("this run needs a time limit, a serial log and the monitor".to_string());
@@ -227,7 +237,19 @@ fn after_marker(vm: &Vm, marker: &str, commands: &str) -> Result<i32, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::marker_seen;
+    use super::{Serial, marker_seen, serial_args};
+
+    #[test]
+    fn what_the_guest_writes_goes_to_a_plain_file_also_when_somebody_types() {
+        // A socket pushes back when its reader lags, and QEMU then writes
+        // bytes twice (docs/records/milestone-3-review.md, section 5). A
+        // plain file never pushes back.
+        let args = serial_args(Serial::Typed, "/run/serial.log", "/run/serial.in");
+        assert_eq!(
+            args,
+            ["-chardev", "file,id=ser0,path=/run/serial.log,input-path=/run/serial.in", "-serial", "chardev:ser0"]
+        );
+    }
 
     #[test]
     fn a_marker_counts_only_in_a_line_that_is_complete() {

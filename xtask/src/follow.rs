@@ -3,11 +3,10 @@
 //! the monitor once a test has seen enough.
 
 use std::fs;
-use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
+use std::io::Write;
 use std::time::{Duration, Instant};
 
-use crate::qemu::{self, Vm};
+use crate::qemu::{self, Serial, Vm};
 use crate::script::Runner;
 use crate::tests::sk_lines;
 
@@ -39,23 +38,19 @@ pub fn note_arrivals(seen: &mut Vec<Duration>, lines: usize, now: Duration) {
     }
 }
 
-/// The harness's end of the guest's serial console (`Serial::Socket`).
-/// What the guest writes is read and dropped, for `serial.log` has it: a
-/// socket nobody reads fills up, and the guest then waits for room with
-/// its interrupts off.
-fn connect(vm: &Vm) -> Option<UnixStream> {
-    let console = UnixStream::connect(qemu::socket_path(vm.dir)).ok()?;
-    let mut guest = console.try_clone().ok()?;
-    std::thread::spawn(move || {
-        let mut bytes = [0u8; 4096];
-        while guest.read(&mut bytes).is_ok_and(|count| count > 0) {}
-    });
-    Some(console)
+/// The harness's end of the guest's serial console (`Serial::Typed`): the
+/// named pipe QEMU reads typed bytes from. It is opened for reading as
+/// well, which never waits for the other side and keeps the pipe from
+/// ending; nothing is read here. QEMU, which waits at its start for a
+/// writer, goes on once this has opened.
+fn open_console(vm: &Vm) -> Result<fs::File, String> {
+    let path = qemu::input_path(vm.dir);
+    fs::OpenOptions::new().read(true).write(true).open(&path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Types the texts the script has for `lines`, each as a line that ends
 /// with CR, as a terminal sends it.
-fn type_next(console: &mut UnixStream, script: &mut Runner, lines: &[String]) -> Result<(), String> {
+fn type_next(console: &mut fs::File, script: &mut Runner, lines: &[String]) -> Result<(), String> {
     for text in script.advance(lines)? {
         console.write_all(format!("{text}\r").as_bytes()).map_err(|e| format!("serial console: {e}"))?;
     }
@@ -69,8 +64,8 @@ fn type_next(console: &mut UnixStream, script: &mut Runner, lines: &[String]) ->
 /// status if the guest ended first, 124 or 137 if the time limit did.
 /// `Failed` comes back as the error, after the VM has ended.
 ///
-/// With a `script`, `vm` has its serial port on a socket, and the harness
-/// types there what the script has for the lines so far.
+/// With a `script`, `vm` takes typed bytes (`Serial::Typed`), and the
+/// harness types what the script has for the lines so far.
 pub fn follow(
     vm: &Vm,
     mut script: Option<&mut Runner>,
@@ -82,16 +77,12 @@ pub fn follow(
     let start = Instant::now();
     let serial_log = vm.dir.join("serial.log");
     let mut failure = None;
-    let mut console = None;
+    let mut console = if vm.serial == Serial::Typed { Some(open_console(vm)?) } else { None };
     loop {
         let lines = whole_lines(&fs::read(&serial_log).unwrap_or_default());
         note_arrivals(seen, lines.len(), start.elapsed());
         let mut verdict = step(&lines);
         if let Some(script) = script.as_deref_mut() {
-            // QEMU makes the socket a moment after it starts.
-            if console.is_none() {
-                console = connect(vm);
-            }
             if let (Verdict::Waiting, Some(console)) = (&verdict, console.as_mut()) {
                 if let Err(why) = type_next(console, script, &lines) {
                     verdict = Verdict::Failed(why);
