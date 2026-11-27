@@ -14,7 +14,7 @@ use stillkey_abi::{
 };
 
 use crate::syscall::{self, Ret, held};
-use crate::{object, proc, timer};
+use crate::{grant, object, proc, timer};
 
 /// Call 11: both ends carry `READ`, `WRITE` and `TRANSFER`; the first is
 /// returned in `RAX`, the second in `RDX`.
@@ -124,6 +124,12 @@ pub fn channel_read(pid: u32, handle: u64, buf: u64, cap: u64, handles_addr: u64
             Ok(received) => received,
             Err(error) => return failed(error.status.unwrap_or(Status::NoMemory)),
         };
+        // A grant that arrives has its grantee from here on.
+        for &(_, object) in received.handles() {
+            if let Object::Grant(grant) = object {
+                grant::entered(grant, pid);
+            }
+        }
 
         syscall::copy_out(&space, buf, &received.bytes).expect("a buffer that was checked");
         let mut raw = [0u8; MESSAGE_MAX_HANDLES as usize * size_of::<u32>()];

@@ -8,12 +8,13 @@ use core::arch::asm;
 use core::fmt;
 
 pub use stillkey_abi as abi;
-use stillkey_abi::diag::FileStat;
+use stillkey_abi::diag::{AuditNote, FileStat};
 use stillkey_abi::{
     DEBUG_WRITE_MAX, HandleItem, MESSAGE_MAX_HANDLES, SYS_ABI_VERSION, SYS_CHANNEL_CREATE, SYS_CHANNEL_READ,
-    SYS_CHANNEL_WRITE, SYS_CLOCK, SYS_DEBUG_WRITE, SYS_DIAG_READ, SYS_DIR_OPEN, SYS_EXIT, SYS_FILE_READ,
-    SYS_FILE_STAT, SYS_HANDLE_CLOSE, SYS_HANDLE_DUPLICATE, SYS_MEM_ALLOC, SYS_MEM_FREE, SYS_PROCESS_KILL,
-    SYS_PROCESS_SPAWN, SYS_SLEEP, SYS_WAIT, SYS_WAIT_MANY, SYS_YIELD, Status, WAIT_MANY_MAX, WaitItem,
+    SYS_CHANNEL_WRITE, SYS_CLOCK, SYS_DEBUG_WRITE, SYS_DIAG_NOTE, SYS_DIAG_READ, SYS_DIR_OPEN, SYS_EXIT,
+    SYS_FILE_READ, SYS_FILE_STAT, SYS_GRANT_CREATE, SYS_GRANT_REVOKE, SYS_HANDLE_CLOSE, SYS_HANDLE_DUPLICATE,
+    SYS_MEM_ALLOC, SYS_MEM_FREE, SYS_PROCESS_KILL, SYS_PROCESS_SPAWN, SYS_SLEEP, SYS_WAIT, SYS_WAIT_MANY, SYS_YIELD,
+    Status, WAIT_MANY_MAX, WaitItem,
 };
 
 /// One system call: `int 0x80`, number in `RAX`, arguments in `RDI`, `RSI`,
@@ -235,6 +236,29 @@ pub fn process_spawn(image: u32, bootstrap: u32) -> Result<(u32, u32), Status> {
 /// Ends a process. `actor` (`abi::actor`) says in whose name.
 pub fn process_kill(process: u32, actor: u32) -> Status {
     status(syscall(SYS_PROCESS_KILL, [u64::from(process), u64::from(actor), 0, 0, 0]).0)
+}
+
+/// A grant to read `file`, decided by `actor` (`abi::actor`). `rights` is
+/// `READ`, or `READ` and `DUPLICATE`. Returns the handle to pass on, the
+/// control handle that revokes the grant, and the grant's id.
+pub fn grant_create(file: u32, rights: u32, actor: u32) -> Result<(u32, u32, u64), Status> {
+    let mut id = [0u8; 8];
+    let args = [u64::from(file), u64::from(rights), u64::from(actor), id.as_mut_ptr() as u64, 0];
+    let (first, second) = syscall(SYS_GRANT_CREATE, args);
+    value(first).map(|grant| (grant as u32, second as u32, u64::from_le_bytes(id)))
+}
+
+/// Revokes the grant that `control` stands for, in the name of `actor`.
+/// `Ok` also when it was no longer active.
+pub fn grant_revoke(control: u32, actor: u32) -> Status {
+    status(syscall(SYS_GRANT_REVOKE, [u64::from(control), u64::from(actor), 0, 0, 0]).0)
+}
+
+/// Writes an entry of kind `asked` or `denied` (`abi::diag::AUDIT_ASKED`,
+/// `AUDIT_DENIED`) to the audit log.
+pub fn diag_note(diag: u32, kind: u32, note: &AuditNote) -> Status {
+    let raw = note.encode();
+    status(syscall(SYS_DIAG_NOTE, [u64::from(diag), u64::from(kind), raw.as_ptr() as u64, raw.len() as u64, 0]).0)
 }
 
 /// A line being put together for [`debug_write`]. Text beyond 256 bytes is cut.

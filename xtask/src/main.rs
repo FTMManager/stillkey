@@ -9,6 +9,7 @@ mod font;
 mod image;
 mod inspect;
 mod m2;
+mod m3;
 mod qemu;
 mod screen;
 mod tests;

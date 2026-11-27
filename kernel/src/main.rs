@@ -7,11 +7,13 @@
 extern crate alloc;
 
 mod arch;
+mod audit;
 mod boot;
 mod bootcheck;
 mod fb;
 mod fbcon;
 mod fsobj;
+mod grant;
 mod heap;
 mod ipc;
 mod log;

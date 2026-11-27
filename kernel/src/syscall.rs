@@ -12,15 +12,15 @@ use sk_kcore::usercopy::{self, CopyError};
 use sk_kcore::x86::TrapFrame;
 use stillkey_abi::{
     ABI_VERSION, DEBUG_WRITE_MAX, MEM_ALLOC_MAX, SYS_ABI_VERSION, SYS_CHANNEL_CREATE, SYS_CHANNEL_READ,
-    SYS_CHANNEL_WRITE, SYS_CLOCK, SYS_DEBUG_WRITE, SYS_DIAG_READ, SYS_DIR_OPEN, SYS_EXIT, SYS_FILE_READ,
-    SYS_FILE_STAT, SYS_HANDLE_CLOSE, SYS_HANDLE_DUPLICATE, SYS_MEM_ALLOC, SYS_MEM_FREE, SYS_PROCESS_KILL,
-    SYS_PROCESS_SPAWN, SYS_SLEEP, SYS_WAIT, SYS_WAIT_MANY, SYS_YIELD, Status, TICK_NS, USER_HEAP_BASE, actor, diag,
-    rights,
+    SYS_CHANNEL_WRITE, SYS_CLOCK, SYS_DEBUG_WRITE, SYS_DIAG_NOTE, SYS_DIAG_READ, SYS_DIR_OPEN, SYS_EXIT,
+    SYS_FILE_READ, SYS_FILE_STAT, SYS_GRANT_CREATE, SYS_GRANT_REVOKE, SYS_HANDLE_CLOSE, SYS_HANDLE_DUPLICATE,
+    SYS_MEM_ALLOC, SYS_MEM_FREE, SYS_PROCESS_KILL, SYS_PROCESS_SPAWN, SYS_SLEEP, SYS_WAIT, SYS_WAIT_MANY, SYS_YIELD,
+    Status, TICK_NS, USER_HEAP_BASE, actor, diag, rights,
 };
 
 use crate::proc::{self, DATA, Process};
 use crate::virt::DirectMap;
-use crate::{arch, fsobj, ipc, log, object, phys, sched, timer};
+use crate::{arch, audit, fsobj, grant, ipc, log, object, phys, sched, timer};
 
 const OK: u64 = Status::Ok.as_return();
 const INVALID_ARGS: u64 = Status::InvalidArgs.as_return();
@@ -79,8 +79,11 @@ pub fn syscall(frame: &mut TrapFrame) {
         SYS_DIR_OPEN => fsobj::dir_open(pid, a, b, c, d),
         SYS_FILE_READ => fsobj::file_read(pid, a, b, c, d),
         SYS_FILE_STAT => fsobj::file_stat(pid, a, b),
+        SYS_GRANT_CREATE => grant::grant_create(pid, a, b, c, d),
+        SYS_GRANT_REVOKE => grant::grant_revoke(pid, a, b),
         SYS_PROCESS_SPAWN => process_spawn(pid, a, b),
         SYS_PROCESS_KILL => Ret::status(process_kill(pid, a, b)),
+        SYS_DIAG_NOTE => audit::diag_note(pid, a, b, c, d),
         SYS_WAIT_MANY => ipc::wait_many(pid, a, b, c),
         _ => Ret::of(INVALID_ARGS),
     };
@@ -138,13 +141,14 @@ pub fn held(pid: u32, handle: u64) -> Result<(Object, u32), Status> {
     proc::process(pid).handles.get(value).map_err(|_| Status::BadHandle)
 }
 
-/// Call 8. What the handle named may go with it (`object::drop_object`).
+/// Call 8. What the handle named may go with it, and a grant may be
+/// released or revoked by it (`object::close`).
 fn handle_close(pid: u32, handle: u64) -> u64 {
     let closed = u32::try_from(handle).ok().and_then(|value| proc::process(pid).handles.remove(value).ok());
     let Some((object, _)) = closed else {
         return BAD_HANDLE;
     };
-    object::drop_object(object);
+    object::close(pid, object);
     OK
 }
 
@@ -168,6 +172,10 @@ fn handle_duplicate(pid: u32, handle: u64, asked: u64) -> Ret {
         return Ret::status(Status::NoMemory);
     }
     let value = process.handles.insert(object, asked).expect("a slot that was reserved");
+    // The same grant, with one handle more to close before it is released.
+    if let Object::Grant(grant) = object {
+        grant::duplicated(grant);
+    }
     Ret::of(u64::from(value))
 }
 
@@ -230,10 +238,10 @@ fn process_kill(pid: u32, handle: u64, by: u64) -> Status {
     if held_rights & rights::KILL == 0 {
         return Status::AccessDenied;
     }
-    if !matches!(u32::try_from(by), Ok(actor::INIT | actor::SHELL | actor::WORKBENCH)) {
+    let Ok(by @ (actor::INIT | actor::SHELL | actor::WORKBENCH)) = u32::try_from(by) else {
         return Status::InvalidArgs;
-    }
-    proc::kill(target);
+    };
+    proc::kill(target, by);
     Status::Ok
 }
 

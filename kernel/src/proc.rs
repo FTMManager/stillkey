@@ -13,15 +13,15 @@ use sk_kcore::logfmt::Budget;
 use sk_kcore::objects::{End, NoMemory, Object};
 use sk_kcore::paging::{ADDRESS, Flags, PAGE, Space};
 use sk_kcore::x86::{self, TrapFrame};
-use stillkey_abi::diag::{self, CrashRecord, ProcessRecord, Totals};
+use stillkey_abi::diag::{self, AuditRecord, CrashRecord, GrantRecord, HandleCounts, ProcessRecord, Totals};
 use stillkey_abi::{
     CHARGE_TABLE_PAGE, DEBUG_BUDGET_PER_SECOND, DEFAULT_MEM_LIMIT, DIAG_READ_MAX, FIRST_HANDLE, MAX_HANDLES_APP,
-    MAX_HANDLES_SYSTEM, Status, USER_IMAGE_FIRST, USER_STACK_SIZE, USER_STACK_TOP, rights,
+    MAX_HANDLES_SYSTEM, Status, USER_IMAGE_FIRST, USER_STACK_SIZE, USER_STACK_TOP, actor, reason, rights,
 };
 
 use crate::arch::{self, Global};
 use crate::virt::DirectMap;
-use crate::{fsobj, heap, log, object, phys, sched, syscall, timer, virt};
+use crate::{audit, fsobj, grant, heap, log, object, phys, sched, syscall, timer, virt};
 
 pub struct Process {
     pub pid: u32,
@@ -90,8 +90,25 @@ pub fn init() {
     unsafe { *STATE.get() = Some(table) };
 }
 
-fn uptime_ms() -> u64 {
+/// Milliseconds since the kernel's clock started: the time in every record.
+pub fn uptime_ms() -> u64 {
     timer::clock_ns() / 1_000_000
+}
+
+fn started(pid: u64) -> Option<&'static Process> {
+    let index = usize::try_from(pid).ok()?.checked_sub(1)?;
+    state().processes.get(index)
+}
+
+/// Whether a process with this PID was ever started.
+pub fn exists(pid: u64) -> bool {
+    started(pid).is_some()
+}
+
+/// The name of the process with this PID as a record holds it; empty when
+/// there is none.
+pub fn name_of(pid: u64) -> [u8; 16] {
+    started(pid).map_or([0; 16], |process| process.name)
 }
 
 // ---- Start ----------------------------------------------------------------
@@ -293,7 +310,7 @@ pub fn has_ended(pid: u32) -> bool {
 fn close_handles(pid: u32) {
     let mut slot = 0;
     while let Some((taken, object, _)) = process(pid).handles.take_from(slot) {
-        object::drop_object(object);
+        object::close(pid, object);
         slot = taken + 1;
     }
 }
@@ -352,9 +369,9 @@ fn end(pid: u32, crashed: bool) -> ! {
     sched::exit_current()
 }
 
-/// Call 21: ends another process, which is then in state `ended`. One that
-/// has ended already is left as it is.
-pub fn kill(pid: u32) {
+/// Call 21: ends another process, which is then in state `ended`, in the
+/// name of `by`. One that has ended already is left as it is.
+pub fn kill(pid: u32, by: u32) {
     if has_ended(pid) {
         return;
     }
@@ -363,6 +380,7 @@ pub fn kill(pid: u32) {
     assert!(sched::current_pid() != Some(pid), "pid {pid} holds a handle to itself");
     object::forget(sched::stop(pid));
     log!("SK:KERNEL:KILLED pid={} name={}", pid, process(pid).name());
+    audit::write(diag::AUDIT_ENDED, u64::from(pid), 0, b"", by, reason::NONE);
     release(pid, diag::STATE_ENDED);
     reap(pid);
 }
@@ -416,6 +434,7 @@ pub fn crash(frame: &TrapFrame) -> ! {
         frame.rip,
         frame.error
     );
+    audit::write(diag::AUDIT_CRASHED, u64::from(pid), 0, b"", actor::KERNEL, reason::NONE);
     let state = state();
     state.crashes.push(record);
     state.change += 1;
@@ -480,6 +499,15 @@ fn crash_record(record: &Record) -> CrashRecord {
     }
 }
 
+/// How many handles of each type the process holds.
+fn handle_counts(process: &Process) -> HandleCounts {
+    let mut counts = [0u16; 12];
+    for (_, object, _) in process.handles.entries() {
+        counts[object.type_number() as usize - 1] += 1;
+    }
+    HandleCounts { pid: u64::from(process.pid), counts }
+}
+
 fn totals(state: &State) -> Totals {
     Totals {
         change: state.change,
@@ -516,6 +544,9 @@ pub fn diag_read(pid: u32, handle: u64, kind: u64, cursor: u64, buf: u64, len: u
         diag::KIND_TOTALS => Totals::SIZE,
         diag::KIND_CRASHES => CrashRecord::SIZE,
         diag::KIND_CRASH_REGISTERS => diag::REGISTERS_SIZE,
+        diag::KIND_GRANTS => GrantRecord::SIZE,
+        diag::KIND_AUDIT_MAIN | diag::KIND_AUDIT_DENIED => AuditRecord::SIZE,
+        diag::KIND_HANDLE_COUNTS => HandleCounts::SIZE,
         _ => return failed(Status::InvalidArgs),
     };
     if len > DIAG_READ_MAX || len < size as u64 {
@@ -553,6 +584,20 @@ pub fn diag_read(pid: u32, handle: u64, kind: u64, cursor: u64, buf: u64, len: u
                     break;
                 }
                 out[used..used + size].copy_from_slice(&crash_record(record).encode());
+                used += size;
+            }
+        }
+        diag::KIND_GRANTS => (used, next) = grant::read(cursor, &mut out[..room * size]),
+        diag::KIND_AUDIT_MAIN | diag::KIND_AUDIT_DENIED => {
+            (used, next) = audit::read(kind == diag::KIND_AUDIT_DENIED, cursor, &mut out[..room * size]);
+        }
+        diag::KIND_HANDLE_COUNTS => {
+            for other in state.processes.iter().filter(|p| u64::from(p.pid) >= cursor) {
+                if used == room * size {
+                    next = u64::from(other.pid);
+                    break;
+                }
+                out[used..used + size].copy_from_slice(&handle_counts(other).encode());
                 used += size;
             }
         }

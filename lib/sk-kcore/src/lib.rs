@@ -7,11 +7,13 @@
 extern crate alloc;
 
 pub mod account;
+pub mod audit;
 pub mod console;
 pub mod crash;
 pub mod fault;
 pub mod font;
 pub mod frames;
+pub mod grants;
 pub mod handles;
 pub mod heap;
 pub mod ipc;

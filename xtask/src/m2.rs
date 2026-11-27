@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use crate::build::Artifacts;
 use crate::follow::{self, Verdict};
+use crate::m3::{self, AuditLine};
 use crate::{image, screen};
 use crate::qemu::{self, Serial, Vm};
 use crate::tests::{Outcome, TestOpts, check_expect, expect_status, frames_add_up, keep_evidence, report, sk_lines};
@@ -594,17 +595,30 @@ fn check_prober(lines: &[String], strays: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// The lines after `SK:KERNEL:INIT pid=1` that do not start with `SK:`.
-/// From that line on only the kernel's log is on the serial line. The line
-/// has a fixed place in every run; what `init` prints has not (docs/11
-/// section 7).
+/// The lines after `SK:KERNEL:INIT pid=1` that are neither `SK:` lines nor
+/// audit lines in the kernel's exact form. From that line on only the
+/// kernel's log is on the serial line. The line has a fixed place in every
+/// run; what `init` prints has not (docs/11 section 7).
 fn strays(raw: &[u8]) -> Vec<String> {
     String::from_utf8_lossy(raw)
         .lines()
         .skip_while(|line| *line != "SK:KERNEL:INIT pid=1")
-        .filter(|line| !line.is_empty() && !line.starts_with("SK:"))
+        .filter(|line| !line.is_empty() && !line.starts_with("SK:") && AuditLine::parse(line).is_none())
         .map(str::to_string)
         .collect()
+}
+
+/// What a Milestone 2 scenario asks of the audit log (docs/11 sections 8.7
+/// and 11, step F): its lines are well formed and in order, every crash
+/// has its entry, and nothing else is recorded, because these scenarios
+/// have no grants and end no process.
+fn crashes_only(log: &str) -> Result<(), String> {
+    let entries = m3::audit_lines(log)?;
+    m3::crashes_audited(log)?;
+    match entries.iter().find(|entry| entry.kind != "crashed") {
+        Some(other) => Err(format!("an audit entry seq={} of kind `{}`", other.seq, other.kind)),
+        None => Ok(()),
+    }
 }
 
 /// Boots `name` as its own scenario and follows it until `enough` holds or
@@ -667,6 +681,7 @@ fn scenario(
             return Err(format!("no line `{digest}`"));
         }
         frames_add_up(lines)?;
+        crashes_only(&String::from_utf8_lossy(follow::whole(&raw)))?;
         check(lines, &strays)?;
         tick_pace(&app_lines(lines), &seen)
     });
@@ -1270,5 +1285,21 @@ mod tests {
         let raw = b"BdsDxe: loading\r\nstray before\r\nSK:KERNEL:INIT pid=1\r\nSK:APP:OUT pid=2 name=a | a\\x0D\\x0Ab\r\n\r\nAUDIT seq=1\r\nSK:B\r\n";
         assert_eq!(strays(raw), ["AUDIT seq=1"]);
         assert!(strays(b"firmware\r\nSK:KERNEL:INIT pid=1\r\nSK:A\r\n").is_empty());
+        // An audit line in the kernel's form is the kernel's.
+        let raw = b"SK:KERNEL:INIT pid=1\r\nAUDIT seq=1 t=20 kind=crashed pid=3 name=faulter grant=- object=\"-\" actor=kernel\r\nAUDIT seq=2 t=20 kind=crashed\r\n";
+        assert_eq!(strays(raw), ["AUDIT seq=2 t=20 kind=crashed"]);
+    }
+
+    #[test]
+    fn a_milestone_2_scenario_records_its_crashes_and_nothing_else() {
+        let crash = "SK:KERNEL:CRASH pid=3 name=faulter vector=14 addr=0x0 rip=0x401000 error=0x6";
+        let crashed = "AUDIT seq=1 t=20 kind=crashed pid=3 name=faulter grant=- object=\"-\" actor=kernel";
+        let log = |lines: &[&str]| lines.join("\r\n") + "\r\n";
+        assert_eq!(crashes_only(&log(&["SK:A", crash, crashed, "SK:B"])), Ok(()));
+        assert_eq!(crashes_only(&log(&["SK:A", "SK:B"])), Ok(()));
+        assert!(crashes_only(&log(&[crash, "SK:B"])).unwrap_err().contains("no `crashed` audit line"));
+        assert!(crashes_only(&log(&[crash, &crashed.replace("seq=1", "seq=2")])).unwrap_err().contains("has seq=2"));
+        let ended = "AUDIT seq=1 t=20 kind=ended pid=2 name=permd grant=- object=\"-\" actor=init";
+        assert!(crashes_only(&log(&[ended])).unwrap_err().contains("of kind `ended`"));
     }
 }

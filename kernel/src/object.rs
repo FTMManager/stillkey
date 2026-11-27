@@ -9,7 +9,7 @@ use sk_kcore::waits::Waits;
 use stillkey_abi::{diag, signals};
 
 use crate::arch::Global;
-use crate::{proc, sched, timer};
+use crate::{grant, proc, sched, timer};
 
 static CHANNELS: Global<Channels> = Global::new(Channels::new());
 static WAITS: Global<Waits<{ sched::MAX_THREADS }>> = Global::new(Waits::new());
@@ -87,8 +87,8 @@ pub fn forget(tid: Tid) {
     waits().clear(tid);
 }
 
-/// One reference to `object` is gone: a handle was closed, or a message
-/// that carried it was discarded. For a channel end that can be its last,
+/// One reference to `object` is gone: a handle was closed ([`close`]), or a
+/// message that carried it was discarded. For a channel end that can be its last,
 /// which discards the messages waiting for it and so closes the handles in
 /// those; `Channels::release` works through that without calling itself.
 pub fn drop_object(object: Object) {
@@ -104,6 +104,20 @@ pub fn drop_object(object: Object) {
     });
 }
 
-/// A reference to an object that is no channel end is gone. None of the
-/// kinds that exist so far is freed with its last handle.
-fn dropped(_object: Object) {}
+/// A handle of process `pid` was closed, by the process or by its end. A
+/// control handle is in no other table and in no message, so only here does
+/// one close; that revokes its grant, and why depends on who closed it.
+pub fn close(pid: u32, object: Object) {
+    match object {
+        Object::GrantControl(grant) => grant::control_closed(pid, grant),
+        other => drop_object(other),
+    }
+}
+
+/// A reference to an object that is no channel end is gone. Only a grant
+/// counts its handles; the other kinds are not freed with their last one.
+fn dropped(object: Object) {
+    if let Object::Grant(grant) = object {
+        grant::closed(grant);
+    }
+}

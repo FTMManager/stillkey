@@ -10,8 +10,8 @@ use stillkey_abi::rights::{DUPLICATE, EXECUTE, GRANT, LOOKUP, READ, TRANSFER};
 use stillkey_abi::{FILE_READ_MAX, Status};
 
 use crate::arch::Global;
-use crate::proc;
 use crate::syscall::{self, Ret, held};
+use crate::{grant, proc};
 
 static IMAGE: Global<Option<Image<'static>>> = Global::new(None);
 
@@ -81,16 +81,25 @@ fn open(pid: u32, dir: u64, name: u64, len: u64, asked: u64) -> Result<u32, Stat
     Ok(process.handles.insert(object, asked & carried).expect("a slot that was reserved"))
 }
 
-/// The checks on the handle of calls 16 and 17: it is in the table, it is a
-/// `File`, it carries `READ`. Gives the place of the entry and the entry.
+/// The checks on the handle of calls 16 and 17, in the order of docs/11
+/// section 8.1: it is in the table; it is a `File`, or a `Grant`, which
+/// stands for one; it carries `READ`; a grant is Active. Gives the place of
+/// the entry and the entry.
 fn readable(pid: u32, handle: u64) -> Result<(u32, Entry<'static>), Status> {
     let (object, held_rights) = held(pid, handle)?;
-    let Object::File(index) = object else {
+    if !matches!(object, Object::File(_) | Object::Grant(_)) {
         return Err(Status::WrongType);
-    };
+    }
     if held_rights & READ == 0 {
         return Err(Status::AccessDenied);
     }
+    let index = match object {
+        // Revoked or released, the handle stays in the table and reads
+        // nothing.
+        Object::Grant(grant) => grant::file_of(grant).ok_or(Status::Revoked)?,
+        Object::File(index) => index,
+        _ => return Err(Status::WrongType),
+    };
     Ok((index, entry(index)))
 }
 
