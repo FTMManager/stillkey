@@ -167,6 +167,7 @@ const ROWS: &[Row] = &[
             app("bin/prober-wtext"),
             app("bin/prober-xstack"),
             app("bin/prober-xheap"),
+            app("bin/memshare"),
             // An image the kernel must refuse to start.
             app("bin/bad-elf"),
         ],
@@ -515,11 +516,13 @@ fn rest() -> ! {
 }
 
 fn main() -> i32 {
-    // The kernel's message: the boot command line and three handles.
+    // The kernel's message: the boot command line, the three handles of
+    // Milestone 3 and, when there is a screen to hand out, the framebuffer
+    // (docs/12 section 8.2), which stays open here.
     let mut cmdline = [0u8; CMDLINE_MAX];
-    let mut handles = [0u32; 3];
+    let mut handles = [0u32; 4];
     let len = match channel_read(BOOTSTRAP, &mut cmdline, &mut handles) {
-        Ok((len, 3)) => len,
+        Ok((len, 3 | 4)) => len,
         other => {
             out!("SK:INIT:FAILED step=message result={:?}", other);
             return 1;

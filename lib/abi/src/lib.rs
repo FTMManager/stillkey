@@ -10,7 +10,7 @@
 #![forbid(unsafe_code)]
 
 /// The interface of Milestone 3: calls 0-22, 26 and 27 (docs/11 section 4).
-pub const ABI_VERSION: u64 = 3;
+pub const ABI_VERSION: u64 = 4;
 
 pub const SYS_ABI_VERSION: u64 = 0;
 pub const SYS_DEBUG_WRITE: u64 = 1;

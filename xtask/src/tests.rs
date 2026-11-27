@@ -262,8 +262,9 @@ fn bootfs_artifact(test: &str, art: &Artifacts, pinned: Option<usize>) -> Result
 const M3_CRATES: [&str; 7] =
     ["stillkey-abi", "sk-bootfs", "sk-kcore", "sk-broker", "sk-elf", "stillkey-bootinfo", "xtask"];
 
-/// The entries of `BOOTFS.IMG` in Milestone 3 (docs/11 section 7).
-const M3_ENTRIES: usize = 34;
+/// The entries of `BOOTFS.IMG`: those of Milestone 3 (docs/11 section 7)
+/// and what stage 4a has added so far (docs/12 section 5).
+const M3_ENTRIES: usize = 35;
 
 /// The types `libstill` has for the handle of a file and of a directory.
 const HANDLE_TYPES: [&str; 2] = ["File", "Dir"];

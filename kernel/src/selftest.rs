@@ -1,13 +1,16 @@
 //! The kernel's tests of its own mappings (docs/10 section 7, step 14):
 //! `test=kwrite_text` and `test=kexec_data`. Each must end in a page fault
-//! taken by the kernel itself. And `check=frames` (docs/11 section 10): the
-//! kernel with too few frames, which must refuse and go on.
+//! taken by the kernel itself. And `check=frames` (docs/11 section 10;
+//! docs/12 section 11): the kernel with too few frames, which must refuse
+//! and go on.
 
 use sk_bootfs::Opened;
 use sk_kcore::paging::PAGE;
 use sk_kcore::{HEAP_BASE, KSTACK_SIZE};
+use stillkey_abi::{MAP_READ, Status};
 
 use crate::arch::Global;
+use crate::memory::{self, Step};
 use crate::{fsobj, has_option, heap, log, object, phys, proc, virt};
 
 /// A byte of data that is also a `ret` instruction. `test=kexec_data` calls
@@ -130,4 +133,32 @@ pub fn frames(cmdline: &[u8]) {
         tries,
         pid
     );
+
+    // The same for a `Memory` object, in the name of the program just
+    // started: the frames run out while the object is backed, and a mapping
+    // finds no frame for a page table (docs/12 section 8.4). Each leaves
+    // nothing behind.
+    let objects = memory::count();
+    let handle = memory::open(pid, 4).expect("no room for an object of four pages");
+    hoard.leave(3);
+    let all = hoard.sum();
+    let create = memory::advance(pid, handle) == Step::Failed
+        && phys::free_count() == 3
+        && hoard.sum() == all
+        && memory::count() == objects
+        && proc::process(pid).handles.get(handle).is_err();
+
+    hoard.leave(u64::MAX);
+    let handle = memory::open(pid, 1).expect("no room for an object of one page");
+    assert!(memory::advance(pid, handle) == Step::Whole, "one page, with every frame free");
+    hoard.leave(0);
+    let all = hoard.sum();
+    let map = memory::map(pid, u64::from(handle), MAP_READ) == Err(Status::NoMemory)
+        && proc::process(pid).slots.pages() == 0
+        && hoard.sum() == all;
+    hoard.leave(u64::MAX);
+    let (object, _) = proc::process(pid).handles.remove(handle).expect("the handle of the object");
+    object::close(pid, object);
+    assert!(memory::count() == objects, "the object outlived its handle");
+    log!("SK:KERNEL:SELFTEST name=memory create={} map={}", word(create), word(map));
 }

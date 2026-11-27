@@ -23,7 +23,7 @@ fn call_numbers_are_0_to_9_in_the_documented_order() {
 
 #[test]
 fn milestone_3_calls_and_version() {
-    assert_eq!(ABI_VERSION, 3);
+    assert_eq!(ABI_VERSION, 4);
     let calls = [
         (SYS_HANDLE_DUPLICATE, 10),
         (SYS_CHANNEL_CREATE, 11),

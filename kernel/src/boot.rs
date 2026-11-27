@@ -15,12 +15,12 @@ use sk_kcore::ipc as rules;
 use sk_kcore::objects::{Dir, Object};
 use sk_kcore::paging::ADDRESS;
 use sk_kcore::x86;
-use stillkey_abi::rights::{DUPLICATE, EXECUTE, GRANT, INSPECT, LOOKUP, READ, TRANSFER, WRITE};
+use stillkey_abi::rights::{DUPLICATE, EXECUTE, GRANT, INSPECT, LOOKUP, MAP, READ, TRANSFER, WRITE};
 use stillkey_abi::{HANDLE_PAGE_SLOTS, HandleItem};
 use stillkey_bootinfo::{Accepted, DIRECT_MAP_BASE};
 
 use crate::arch::{self, Global};
-use crate::{console_in, fbcon, fsobj, log, object, phys, proc, sched, selftest, tables, timer, virt};
+use crate::{console_in, fbcon, fsobj, log, memory, object, phys, proc, sched, selftest, tables, timer, virt};
 
 /// The first program, and the only one the kernel starts.
 const INIT: &str = "bin/init";
@@ -80,8 +80,10 @@ pub fn run(info: &Accepted<'static>) -> ! {
 }
 
 /// Steps 3 and 4 of docs/11 section 7: `init`'s bootstrap channel, holding
-/// the one message the kernel ever sends, and `init` itself.
-fn start_init(cmdline: &[u8]) {
+/// the one message the kernel ever sends, and `init` itself. The message
+/// carries the three handles of Milestone 3 and then the framebuffer, when
+/// there is one to hand out (docs/12 section 8.2).
+fn start_init(info: &Accepted<'static>) {
     let Some(Opened::File(index)) = fsobj::image().open("", INIT) else {
         panic!("{INIT} is not in BOOTFS.IMG");
     };
@@ -94,19 +96,24 @@ fn start_init(cmdline: &[u8]) {
     let mut table = Table::new(HANDLE_PAGE_SLOTS);
     table.grow().expect("no memory for the kernel's message");
     let mut account = Account::new(1);
+    let mut items = [HandleItem::default(); 4];
+    let mut count = 0;
     let mut item = |object, rights| {
         let handle = table.insert(object, rights).expect("a table with one page");
-        HandleItem { handle, rights }
+        items[count] = HandleItem { handle, rights };
+        count += 1;
     };
-    let items = [
-        item(Object::Dir(Dir::ROOT), LOOKUP | READ | EXECUTE | GRANT | DUPLICATE | TRANSFER),
-        item(Object::Diag, INSPECT | WRITE | DUPLICATE | TRANSFER),
-        item(Object::Console, READ | TRANSFER),
-    ];
+    item(Object::Dir(Dir::ROOT), LOOKUP | READ | EXECUTE | GRANT | DUPLICATE | TRANSFER);
+    item(Object::Diag, INSPECT | WRITE | DUPLICATE | TRANSFER);
+    item(Object::Console, READ | TRANSFER);
+    if let Some(screen) = memory::init(info.framebuffer()) {
+        item(screen, MAP | READ | WRITE | TRANSFER);
+    }
+    let cmdline = info.cmdline();
     let mut bytes = Vec::new();
     bytes.try_reserve_exact(cmdline.len()).expect("no memory for the kernel's message");
     bytes.extend_from_slice(cmdline);
-    rules::write(object::channels(), &mut table, &mut account, far, 0, bytes, &items)
+    rules::write(object::channels(), &mut table, &mut account, far, 0, bytes, &items[..count])
         .expect("the kernel's message to init");
 
     match proc::spawn(index as u32, near) {
@@ -183,7 +190,7 @@ extern "C" fn on_own_tables() -> ! {
     fsobj::init(image);
     proc::init();
     console_in::init();
-    start_init(info.cmdline());
+    start_init(info);
     selftest::frames(info.cmdline());
 
     // The mappings made since step 12 obey the same rules.

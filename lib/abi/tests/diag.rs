@@ -297,3 +297,19 @@ fn text_from_a_program_cannot_end_the_quotes_it_stands_between() {
     assert_eq!(Escaped(b" ~").to_string(), " ~");
     assert_eq!(Escaped(b"").to_string(), "");
 }
+
+#[test]
+fn the_screen_record_is_24_bytes_in_the_order_of_the_specification() {
+    assert_eq!((KIND_SCREEN, ScreenRecord::SIZE, SCREEN_RGBX, SCREEN_BGRX), (9, 24, 1, 2));
+    let record = ScreenRecord { width: 1280, height: 800, stride: 5120, format: SCREEN_BGRX, size: 16 << 20 };
+    let raw = record.encode();
+    let mut want = [0u8; 24];
+    want[..4].copy_from_slice(&1280u32.to_le_bytes());
+    want[4..8].copy_from_slice(&800u32.to_le_bytes());
+    want[8..12].copy_from_slice(&5120u32.to_le_bytes());
+    want[12..16].copy_from_slice(&2u32.to_le_bytes());
+    want[16..].copy_from_slice(&(16u64 << 20).to_le_bytes());
+    assert_eq!(raw, want);
+    assert_eq!(ScreenRecord::decode(&raw), Some(record));
+    assert_eq!(ScreenRecord::decode(&raw[..23]), None);
+}

@@ -16,8 +16,9 @@ use stillkey_abi::{
     DEBUG_BUDGET_PER_SECOND, DEBUG_WRITE_MAX, HandleItem, MESSAGE_MAX_HANDLES, SYS_ABI_VERSION, SYS_CHANNEL_CREATE,
     SYS_CHANNEL_READ, SYS_CHANNEL_WRITE, SYS_CLOCK, SYS_CONSOLE_READ, SYS_DEBUG_WRITE, SYS_DIAG_NOTE, SYS_DIAG_READ,
     SYS_DIR_OPEN, SYS_EXIT, SYS_FILE_READ, SYS_FILE_STAT, SYS_GRANT_CREATE, SYS_GRANT_REVOKE, SYS_HANDLE_CLOSE,
-    SYS_HANDLE_DUPLICATE, SYS_MEM_ALLOC, SYS_MEM_FREE, SYS_PROCESS_KILL, SYS_PROCESS_SPAWN, SYS_SLEEP, SYS_WAIT,
-    SYS_WAIT_MANY, SYS_YIELD, Status, WAIT_MANY_MAX, WaitItem,
+    MAP_READ, MAP_WRITE, SYS_HANDLE_DUPLICATE, SYS_MEM_ALLOC, SYS_MEM_FREE, SYS_MEMORY_CREATE, SYS_MEMORY_MAP,
+    SYS_MEMORY_UNMAP, SYS_PROCESS_KILL, SYS_PROCESS_SPAWN, SYS_SLEEP, SYS_WAIT, SYS_WAIT_MANY, SYS_YIELD, Status,
+    WAIT_MANY_MAX, WaitItem,
 };
 
 /// One system call: `int 0x80`, number in `RAX`, arguments in `RDI`, `RSI`,
@@ -272,6 +273,24 @@ pub fn console_read(console: u32, buf: &mut [u8]) -> Result<usize, Status> {
     value(syscall(SYS_CONSOLE_READ, args).0).map(|count| count as usize)
 }
 
+/// A new zeroed `Memory` object of `len` bytes, rounded up to whole pages.
+/// The call waits while the kernel finds its frames, a megabyte a tick.
+pub fn memory_create(len: u64) -> Result<u32, Status> {
+    value(syscall(SYS_MEMORY_CREATE, [len, 0, 0, 0, 0]).0).map(|handle| handle as u32)
+}
+
+/// Maps the whole object: `flags` is `abi::MAP_READ`, alone or with
+/// `abi::MAP_WRITE`. Returns where the mapping starts.
+pub fn memory_map(memory: u32, flags: u64) -> Result<*mut u8, Status> {
+    value(syscall(SYS_MEMORY_MAP, [u64::from(memory), flags, 0, 0, 0]).0).map(|addr| addr as *mut u8)
+}
+
+/// Takes away a mapping that [`memory_map`] made: `addr` is its start and
+/// `len` the length of its object.
+pub fn memory_unmap(addr: *mut u8, len: u64) -> Status {
+    status(syscall(SYS_MEMORY_UNMAP, [addr as u64, len, 0, 0, 0]).0)
+}
+
 /// Takes the next message of `channel` and reads it as one of the messages
 /// of docs/11 section 8.11: `None` for bytes that are no such message.
 /// Returns it with the number of handles that came, which are in `handles`
@@ -360,6 +379,71 @@ pub struct File(Handle);
 impl File {
     pub const fn value(&self) -> u32 {
         self.0.value()
+    }
+}
+
+/// A `Memory` object this program holds a handle to, and its length in
+/// bytes. The handle is closed when the value is dropped; a mapping keeps
+/// the object alive after that.
+#[derive(Debug)]
+pub struct Memory {
+    handle: Handle,
+    size: u64,
+}
+
+impl Memory {
+    /// A new zeroed object of `size` bytes.
+    pub fn create(size: u64) -> Result<Memory, Status> {
+        memory_create(size).map(|handle| Memory { handle: Handle(handle), size })
+    }
+
+    /// An object whose handle came in a message, with the length its sender
+    /// named.
+    pub const fn of(handle: u32, size: u64) -> Memory {
+        Memory { handle: Handle(handle), size }
+    }
+
+    pub const fn value(&self) -> u32 {
+        self.handle.value()
+    }
+
+    pub const fn size(&self) -> u64 {
+        self.size
+    }
+
+    /// Maps the object, for reading or for reading and writing.
+    pub fn map(&self, write: bool) -> Result<Mapping, Status> {
+        let flags = if write { MAP_READ | MAP_WRITE } else { MAP_READ };
+        memory_map(self.value(), flags).map(|addr| Mapping { addr, size: self.size })
+    }
+
+    pub fn release(self) -> u32 {
+        self.handle.release()
+    }
+}
+
+/// A mapping of a `Memory` object. It is taken away when the value is
+/// dropped. Another program may map the same object: what is read through
+/// the address can change at any time.
+#[derive(Debug)]
+pub struct Mapping {
+    addr: *mut u8,
+    size: u64,
+}
+
+impl Mapping {
+    pub const fn addr(&self) -> *mut u8 {
+        self.addr
+    }
+
+    pub const fn size(&self) -> u64 {
+        self.size
+    }
+}
+
+impl Drop for Mapping {
+    fn drop(&mut self) {
+        memory_unmap(self.addr, self.size);
     }
 }
 

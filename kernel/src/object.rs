@@ -9,7 +9,7 @@ use sk_kcore::waits::Waits;
 use stillkey_abi::{diag, signals};
 
 use crate::arch::Global;
-use crate::{console_in, grant, proc, sched, timer};
+use crate::{console_in, grant, memory, proc, sched, timer};
 
 static CHANNELS: Global<Channels> = Global::new(Channels::new());
 static WAITS: Global<Waits<{ sched::MAX_THREADS }>> = Global::new(Waits::new());
@@ -115,10 +115,13 @@ pub fn close(pid: u32, object: Object) {
     }
 }
 
-/// A reference to an object that is no channel end is gone. Only a grant
-/// counts its handles; the other kinds are not freed with their last one.
+/// A reference to an object that is no channel end is gone. A grant and a
+/// `Memory` object count theirs; the other kinds are not freed with their
+/// last one.
 fn dropped(object: Object) {
-    if let Object::Grant(grant) = object {
-        grant::closed(grant);
+    match object {
+        Object::Grant(grant) => grant::closed(grant),
+        Object::Memory(at) => memory::released(at),
+        _ => {}
     }
 }

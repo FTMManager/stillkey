@@ -247,7 +247,7 @@ fn check_m2(lines: &[String], image_of: &dyn Fn(&str) -> Result<u64, String>) ->
     let tables = tables(&apps)?;
 
     // The two calls the kernel must refuse.
-    let want = "inspector abi=3 registers=ACCESS_DENIED rotext=INVALID_ARGS";
+    let want = "inspector abi=4 registers=ACCESS_DENIED rotext=INVALID_ARGS";
     let said = apps
         .iter()
         .find(|a| a.name == "inspector" && a.text.starts_with("inspector "))
@@ -356,11 +356,11 @@ fn check_preempt(lines: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// The probes of docs/10 section 9 in the order `init` starts them, which
-/// gives them the PIDs from `FIRST_PROBE_PID` on (`init` is 1 and the
-/// scenario's `ticker` 2). With each the vector that must end it;
-/// `None`: the probe must exit with code 0.
-const PROBES: [(&str, Option<u64>); 17] = [
+/// The probes of docs/10 section 9, and `memshare` of docs/12 section 8.4,
+/// in the order `init` starts them, which gives them the PIDs from
+/// `FIRST_PROBE_PID` on (`init` is 1 and the scenario's `ticker` 2). With
+/// each the vector that must end it; `None`: the probe must exit with code 0.
+const PROBES: [(&str, Option<u64>); 18] = [
     ("kread", Some(14)),
     ("hlt", Some(13)),
     ("in", Some(13)),
@@ -378,8 +378,34 @@ const PROBES: [(&str, Option<u64>); 17] = [
     ("wtext", Some(14)),
     ("xstack", Some(14)),
     ("xheap", Some(14)),
+    ("memshare", Some(14)),
 ];
 const FIRST_PROBE_PID: u64 = 3;
+
+/// The name of a probe's process: the probes of Milestone 2 are the
+/// binaries of one package.
+fn process_name(probe: &str) -> String {
+    if probe == "memshare" { probe.to_string() } else { format!("prober-{probe}") }
+}
+
+/// What `memshare` prints before its last line, which names the page it then
+/// writes to.
+const MEMSHARE: [&str; 13] = [
+    "memshare create len0=INVALID_ARGS big=INVALID_ARGS limit=NO_MEMORY made=OK",
+    "memshare map first=0x200000000 zero=yes write=yes",
+    "memshare twice second=0x208000000 seen=yes",
+    "memshare remap unmap=OK again=0x200000000 kept=yes",
+    "memshare refused handle=BAD_HANDLE type=WRONG_TYPE flags0=INVALID_ARGS flags2=INVALID_ARGS flags7=INVALID_ARGS",
+    "memshare rights nomap=ACCESS_DENIED noread=ACCESS_DENIED nowrite=ACCESS_DENIED order=ACCESS_DENIED readonly=OK",
+    "memshare slots mapped=32 next=NO_MEMORY",
+    "memshare unmap base=INVALID_ARGS short=INVALID_ARGS long=INVALID_ARGS zero=INVALID_ARGS heap=INVALID_ARGS \
+     free=INVALID_ARGS last=OK twice=INVALID_ARGS",
+    "memshare transfer status=ACCESS_DENIED",
+    "memshare closed handles=OK alive=yes",
+    "memshare charge unmapped=31 first=OK second=OK",
+    "memshare copy readonly=INVALID_ARGS writable=OK",
+    "memshare sysbuf from=mapping",
+];
 /// Where the kernel's image starts: what `kread` reads.
 const KERNEL_IMAGE: u64 = 0xFFFF_FFFF_8000_0000;
 /// The first text of `forge` as the log must show it: one line, with the
@@ -402,8 +428,8 @@ fn probe_ends(lines: &[String]) -> Result<Vec<Ended>, String> {
     let mut ends = Vec::new();
     for (i, (probe, _)) in PROBES.iter().enumerate() {
         let pid = i as u64 + FIRST_PROBE_PID;
-        let crash = format!("SK:KERNEL:CRASH pid={pid} name=prober-{probe} ");
-        let exit = format!("SK:KERNEL:EXIT pid={pid} name=prober-{probe} ");
+        let crash = format!("SK:KERNEL:CRASH pid={pid} name={} ", process_name(probe));
+        let exit = format!("SK:KERNEL:EXIT pid={pid} name={} ", process_name(probe));
         let at = lines
             .iter()
             .position(|l| l.starts_with(&crash) || l.starts_with(&exit))
@@ -533,6 +559,20 @@ fn check_probe(probe: &str, pid: u64, printed: &[&str], end: &str, lines: &[Stri
             expect_hex(end, "rip", addr)?;
             // Present, user, instruction fetch.
             expect_hex(end, "error", 0x15)?;
+        }
+        "memshare" => {
+            let Some((last, cases)) = printed.split_last() else {
+                return Err("it printed nothing".to_string());
+            };
+            expect_lines(cases, &MEMSHARE)?;
+            // The second slot: the page it mapped read-only.
+            let addr = announced(&[*last], "memshare readonly")?;
+            if addr != stillkey_abi::USER_SHARED_BASE + stillkey_abi::USER_SHARED_SLOT {
+                return Err(format!("its read-only mapping is at {addr:#x}, not in the second slot"));
+            }
+            expect_hex(end, "addr", addr)?;
+            // Present, write, user.
+            expect_hex(end, "error", 0x7)?;
         }
         other => return Err(format!("no rule for the probe `{other}`")),
     }
@@ -747,9 +787,9 @@ pub fn preempt_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), Str
     scenario(o, art, round, "m2-preempt", &enough, &|lines, _| check_preempt(lines), &|_, log| crashes_only(log))
 }
 
-/// `m2-prober`: seventeen programs that each try something a program may
-/// not do, or an edge of a system call (docs/10 section 9), and an image
-/// the kernel refuses to start.
+/// `m2-prober`: eighteen programs that each try something a program may
+/// not do, or an edge of a system call (docs/10 section 9; docs/12 section
+/// 8.4), and an image the kernel refuses to start.
 pub fn prober_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String> {
     let enough = |lines: &[String]| {
         probe_ends(lines).is_ok_and(|ends| {
@@ -862,7 +902,7 @@ mod tests {
             [ps(1, "ticker", "Running", 0), ps(2, "faulter", "Running", 0), ps(3, "inspector", "Running", 1)];
         let mut lines = vec![
             out(2, "faulter", "faulter start"),
-            out(3, "inspector", "inspector abi=3 registers=ACCESS_DENIED rotext=INVALID_ARGS"),
+            out(3, "inspector", "inspector abi=4 registers=ACCESS_DENIED rotext=INVALID_ARGS"),
         ];
         lines.extend(table(3, 1000, 10, &running, 3));
         lines.push(out(1, "ticker", "tick 1"));
@@ -940,7 +980,7 @@ mod tests {
 
     #[test]
     fn a_run_without_a_ticker_has_no_pace_to_keep() {
-        assert_eq!(tick_pace(&app_lines(&[out(1, "hello", "hello from ring 3 abi=3")]), &[Duration::ZERO]), Ok(()));
+        assert_eq!(tick_pace(&app_lines(&[out(1, "hello", "hello from ring 3 abi=4")]), &[Duration::ZERO]), Ok(()));
     }
 
     #[test]
@@ -1096,16 +1136,20 @@ mod tests {
     // ---- m2-prober ----
 
     fn pout(pid: u64, probe: &str, text: &str) -> String {
-        out(pid, &format!("prober-{probe}"), text)
+        out(pid, &process_name(probe), text)
     }
 
     fn crash(pid: u64, probe: &str, vector: u64, addr: u64, rip: u64, error: u64) -> String {
-        format!("SK:KERNEL:CRASH pid={pid} name=prober-{probe} vector={vector} addr={addr:#x} rip={rip:#x} error={error:#x}")
+        let name = process_name(probe);
+        format!("SK:KERNEL:CRASH pid={pid} name={name} vector={vector} addr={addr:#x} rip={rip:#x} error={error:#x}")
     }
 
     fn exit(pid: u64, probe: &str) -> String {
-        format!("SK:KERNEL:EXIT pid={pid} name=prober-{probe} code=0")
+        format!("SK:KERNEL:EXIT pid={pid} name={} code=0", process_name(probe))
     }
+
+    /// The second mapping slot.
+    const SLOT_1: u64 = 0x2_0800_0000;
 
     const HEAP: u64 = 0x1_0000_0000;
     const STACK: u64 = 0x7FFF_FFFF_EF00;
@@ -1152,6 +1196,11 @@ mod tests {
             crash(18, "xstack", 14, STACK, STACK, 0x15),
             pout(19, "xheap", "xheap addr=0x100000000"),
             crash(19, "xheap", 14, HEAP, HEAP, 0x15),
+        ]);
+        l.extend(MEMSHARE.iter().map(|text| pout(20, "memshare", text)));
+        l.extend([
+            pout(20, "memshare", "memshare readonly addr=0x208000000"),
+            crash(20, "memshare", 14, SLOT_1, 0x40_0300, 0x7),
             out(2, "ticker", "tick 1"),
             out(2, "ticker", "tick 2"),
             pout(10, "twin-a", "twin readback=own"),
@@ -1244,6 +1293,34 @@ mod tests {
         let line = lines.remove(last);
         lines.insert(crash_at, line);
         assert!(prober(&lines).unwrap_err().contains("after `twin-b` was ended"));
+    }
+
+    #[test]
+    fn memshare_must_be_refused_as_the_specification_says() {
+        for (from, to) in [
+            ("limit=NO_MEMORY made=OK", "limit=OK made=OK"),
+            ("zero=yes", "zero=no"),
+            ("second=0x208000000", "second=0x200000000"),
+            ("kept=yes", "kept=no"),
+            ("type=WRONG_TYPE", "type=INVALID_ARGS"),
+            ("order=ACCESS_DENIED", "order=INVALID_ARGS"),
+            ("mapped=32 next=NO_MEMORY", "mapped=64 next=OK"),
+            ("free=INVALID_ARGS", "free=OK"),
+            ("transfer status=ACCESS_DENIED", "transfer status=OK"),
+            ("alive=yes", "alive=no"),
+            ("unmapped=31 first=OK second=OK", "unmapped=31 first=OK second=NO_MEMORY"),
+            ("copy readonly=INVALID_ARGS", "copy readonly=TIMED_OUT"),
+        ] {
+            assert!(prober_with(from, to).contains("probe `memshare`"), "{from}");
+        }
+        assert!(prober(&without(&good_prober(), "memshare sysbuf")).unwrap_err().contains("probe `memshare`"));
+        // The write to the read-only page must be what ends it, there.
+        let elsewhere = prober_with("memshare readonly addr=0x208000000", "memshare readonly addr=0x200000000");
+        assert!(elsewhere.contains("second slot"), "{elsewhere}");
+        let read = prober_with(&crash(20, "memshare", 14, SLOT_1, 0x40_0300, 0x7), &crash(20, "memshare", 14, SLOT_1, 0x40_0300, 0x5));
+        assert!(read.contains("probe `memshare`"), "{read}");
+        let survived = prober_with(&crash(20, "memshare", 14, SLOT_1, 0x40_0300, 0x7), "SK:KERNEL:EXIT pid=20 name=memshare code=1");
+        assert!(survived.contains("vector=14"), "{survived}");
     }
 
     #[test]

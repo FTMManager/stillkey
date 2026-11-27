@@ -10,10 +10,13 @@ use sk_kcore::account::{Account, Kind};
 use sk_kcore::crash::{Record, Ring};
 use sk_kcore::handles::Table;
 use sk_kcore::logfmt::Budget;
+use sk_kcore::memory::Slots;
 use sk_kcore::objects::{End, NoMemory, Object};
 use sk_kcore::paging::{ADDRESS, Flags, PAGE, Space};
 use sk_kcore::x86::{self, TrapFrame};
-use stillkey_abi::diag::{self, AuditRecord, CrashRecord, GrantRecord, HandleCounts, ProcessRecord, Totals};
+use stillkey_abi::diag::{
+    self, AuditRecord, CrashRecord, GrantRecord, HandleCounts, ProcessRecord, ScreenRecord, Totals,
+};
 use stillkey_abi::{
     CHARGE_TABLE_PAGE, DEBUG_BUDGET_PER_SECOND, DEFAULT_MEM_LIMIT, DIAG_READ_MAX, FIRST_HANDLE, MAX_HANDLES_APP,
     MAX_HANDLES_SYSTEM, Status, USER_IMAGE_FIRST, USER_STACK_SIZE, USER_STACK_TOP, actor, reason, rights,
@@ -21,7 +24,7 @@ use stillkey_abi::{
 
 use crate::arch::{self, Global};
 use crate::virt::DirectMap;
-use crate::{audit, fsobj, grant, heap, log, object, phys, sched, syscall, timer, virt};
+use crate::{audit, fsobj, grant, heap, log, memory, object, phys, sched, syscall, timer, virt};
 
 pub struct Process {
     pub pid: u32,
@@ -37,6 +40,8 @@ pub struct Process {
     cpu_ticks: u64,
     start_ms: u64,
     pub handles: Table<Object>,
+    /// Where it has mapped `Memory` objects (D-K-31).
+    pub slots: Slots,
     pub budget: Budget,
     /// The first bytes of the SHA-256 of the program file.
     digest: [u8; 8],
@@ -235,6 +240,11 @@ pub fn spawn(index: u32, bootstrap: End) -> Result<u32, &'static str> {
         mib => u64::from(mib) << 20,
     };
     let image = sk_elf::validate(file, &sk_elf::user_policy(limit)).map_err(|reason| reason.as_str())?;
+    // The program that draws the screen needs page tables for the
+    // framebuffer and buffers of its size: it may hold eight of them, if
+    // that is more than its entry says (D-K-35).
+    let display = entry.flags & sk_bootfs::FLAG_DISPLAY != 0;
+    let limit = if display { limit.max(8 * memory::screen_bytes()) } else { limit };
 
     let limit_pages = limit / PAGE;
     let mut account = Account::new(limit_pages);
@@ -268,6 +278,7 @@ pub fn spawn(index: u32, bootstrap: End) -> Result<u32, &'static str> {
         cpu_ticks: 0,
         start_ms: uptime_ms(),
         handles: Table::new(if system { MAX_HANDLES_SYSTEM } else { MAX_HANDLES_APP }),
+        slots: Slots::new(),
         // One second of the timer per window, counted from the start.
         budget: Budget::new(DEBUG_BUDGET_PER_SECOND, timer::HZ, timer::ticks()),
         digest,
@@ -348,8 +359,11 @@ fn release(pid: u32, ended_as: u32) {
 /// The second part: the teardown of docs/10 section 8.3, and then whoever
 /// waits for the end is woken. The processor is not on the process's
 /// tables, because a freed frame is overwritten at once. The end of a
-/// process the system cannot be without stops the kernel.
+/// process the system cannot be without stops the kernel. The mappings of
+/// `Memory` objects go first, so that the teardown frees no frame of an
+/// object (docs/12 section 8.1).
 fn reap(pid: u32) {
+    memory::unmap_all(pid);
     let process = process(pid);
     let frames = destroy(&process.space);
     assert!(
@@ -481,7 +495,7 @@ fn process_record(process: &Process) -> ProcessRecord {
         heap_pages: counters.heap as u32,
         stack_pages: counters.stack as u32,
         table_pages: counters.tables as u32,
-        shared_pages: 0,
+        shared_pages: process.slots.pages() as u32,
         state: process.state,
         wait_reason: process.wait,
         class: process.class,
@@ -557,6 +571,7 @@ pub fn diag_read(pid: u32, handle: u64, kind: u64, cursor: u64, buf: u64, len: u
         diag::KIND_GRANTS => GrantRecord::SIZE,
         diag::KIND_AUDIT_MAIN | diag::KIND_AUDIT_DENIED => AuditRecord::SIZE,
         diag::KIND_HANDLE_COUNTS => HandleCounts::SIZE,
+        diag::KIND_SCREEN => ScreenRecord::SIZE,
         _ => return failed(Status::InvalidArgs),
     };
     if len > DIAG_READ_MAX || len < size as u64 {
@@ -609,6 +624,13 @@ pub fn diag_read(pid: u32, handle: u64, kind: u64, cursor: u64, buf: u64, len: u
                 }
                 out[used..used + size].copy_from_slice(&handle_counts(other).encode());
                 used += size;
+            }
+        }
+        // No record without a framebuffer object.
+        diag::KIND_SCREEN => {
+            if let Some(record) = memory::screen_record() {
+                out[..size].copy_from_slice(&record.encode());
+                used = size;
             }
         }
         _ => {

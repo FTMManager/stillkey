@@ -19,6 +19,7 @@ mod heap;
 mod ipc;
 mod log;
 mod lowmap;
+mod memory;
 mod memsum;
 mod object;
 mod panic;

@@ -13,6 +13,13 @@ pub const KIND_GRANTS: u64 = 5;
 pub const KIND_AUDIT_MAIN: u64 = 6;
 pub const KIND_AUDIT_DENIED: u64 = 7;
 pub const KIND_HANDLE_COUNTS: u64 = 8;
+/// The screen (docs/12 section 8.9): one record, or none without a
+/// framebuffer object.
+pub const KIND_SCREEN: u64 = 9;
+
+/// `ScreenRecord::format`: four bytes a pixel, red first or blue first.
+pub const SCREEN_RGBX: u32 = 1;
+pub const SCREEN_BGRX: u32 = 2;
 
 /// `GrantRecord::state`.
 pub const GRANT_ACTIVE: u32 = 1;
@@ -402,6 +409,38 @@ impl HandleCounts {
             *count = u16::from_le_bytes(r.take());
         }
         Some(HandleCounts { pid, counts })
+    }
+}
+
+/// Kind 9: the mode of the framebuffer object.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScreenRecord {
+    pub width: u32,
+    pub height: u32,
+    /// Bytes from one row to the next.
+    pub stride: u32,
+    /// `SCREEN_RGBX` or `SCREEN_BGRX`.
+    pub format: u32,
+    /// Bytes of the buffer: what a mapping of the object covers.
+    pub size: u64,
+}
+
+impl ScreenRecord {
+    pub const SIZE: usize = 24;
+
+    pub fn encode(&self) -> [u8; Self::SIZE] {
+        let mut w = Writer::new();
+        w.u32(self.width);
+        w.u32(self.height);
+        w.u32(self.stride);
+        w.u32(self.format);
+        w.u64(self.size);
+        w.done()
+    }
+
+    pub fn decode(bytes: &[u8]) -> Option<ScreenRecord> {
+        let mut r = Reader { bytes: bytes.get(..Self::SIZE)? };
+        Some(ScreenRecord { width: r.u32(), height: r.u32(), stride: r.u32(), format: r.u32(), size: r.u64() })
     }
 }
 

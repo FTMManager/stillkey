@@ -41,6 +41,12 @@ pub fn start() {
     ON.store(true, Ordering::Relaxed);
 }
 
+/// No later log line is drawn: a program has the screen (docs/12 section
+/// 8.3).
+pub fn stop() {
+    ON.store(false, Ordering::Relaxed);
+}
+
 /// Draws one line of the log in the colour `0xRRGGBB`.
 pub fn write_line(text: &[u8], rgb: u32) {
     if !ON.load(Ordering::Relaxed) || BUSY.swap(true, Ordering::Relaxed) {
