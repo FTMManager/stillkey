@@ -33,7 +33,7 @@ enum Object {
 
 /// Handle slots per process. The limits of docs/03 are far above what this
 /// milestone hands out: one handle, to one program.
-const HANDLE_SLOTS: usize = 16;
+const HANDLE_SLOTS: u32 = 16;
 
 struct Process {
     pid: u32,
@@ -47,7 +47,7 @@ struct Process {
     limit_pages: u64,
     cpu_ticks: u64,
     start_ms: u64,
-    handles: Table<Object, HANDLE_SLOTS>,
+    handles: Table<Object>,
     budget: Budget,
     /// The first bytes of the SHA-256 of the program file.
     digest: [u8; 8],
@@ -214,6 +214,7 @@ pub fn spawn(entry: &Entry<'_>, file: &[u8], diag: bool) -> Result<u32, &'static
 
     let mut handles = Table::new(HANDLE_SLOTS);
     if diag {
+        handles.grow().map_err(|_| "handles")?;
         handles.insert(Object::Diag, rights::INSPECT).map_err(|_| "handles")?;
     }
     let mut name = [0u8; 16];
@@ -539,6 +540,7 @@ fn process_record(process: &Process) -> ProcessRecord {
         threads: u32::from(process.alive()),
         exit_code: process.exit_code,
         handles: process.handles.len() as u32,
+        kernel_kib: process.account.kernel_kib(),
         name: process.name,
     }
 }

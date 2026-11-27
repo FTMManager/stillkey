@@ -42,12 +42,13 @@ fn a_process_record_has_its_fields_where_the_spec_puts_them() {
         threads: 13,
         exit_code: 14,
         handles: 15,
+        kernel_kib: 16,
         name: name("ticker"),
     };
     let bytes = record.encode();
     assert_eq!([0, 8, 16, 24].map(|at| u64_at(&bytes, at)), [0x0101, 0x0202, 0x0303, 0x0404]);
     let words: Vec<u32> = (0..12).map(|i| u32_at(&bytes, 32 + 4 * i)).collect();
-    assert_eq!(words, [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 0]);
+    assert_eq!(words, [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
     assert_eq!(&bytes[80..86], b"ticker");
     assert!(bytes[86..].iter().all(|&b| b == 0));
     assert_eq!(ProcessRecord::decode(&bytes), Some(record));
@@ -94,6 +95,144 @@ fn a_crash_record_has_its_fields_where_the_spec_puts_them() {
     assert_eq!(&bytes[72..79], b"faulter");
     assert_eq!(CrashRecord::decode(&bytes), Some(record));
     assert_eq!(CrashRecord::decode(&bytes[..87]), None);
+}
+
+fn field<const N: usize>(text: &[u8]) -> [u8; N] {
+    let mut out = [0; N];
+    out[..text.len()].copy_from_slice(text);
+    out
+}
+
+#[test]
+fn milestone_3_sizes_kinds_and_codes() {
+    assert_eq!((GrantRecord::SIZE, AuditRecord::SIZE, HandleCounts::SIZE), (168, 216, 32));
+    assert_eq!((FileStat::SIZE, AuditNote::SIZE), (80, 152));
+    assert_eq!((KIND_GRANTS, KIND_AUDIT_MAIN, KIND_AUDIT_DENIED, KIND_HANDLE_COUNTS), (5, 6, 7, 8));
+    assert_eq!((WAIT_CHANNEL, WAIT_PROCESS, WAIT_CONSOLE), (2, 3, 4));
+    assert_eq!((GRANT_ACTIVE, GRANT_REVOKED, GRANT_RELEASED), (1, 2, 3));
+    let kinds = [AUDIT_ASKED, AUDIT_DENIED, AUDIT_GRANTED, AUDIT_REVOKED, AUDIT_RELEASED, AUDIT_CRASHED, AUDIT_ENDED];
+    assert_eq!(kinds, [1, 2, 3, 4, 5, 6, 7]);
+    let names = kinds.map(|kind| audit_kind_name(kind).unwrap());
+    assert_eq!(names, ["asked", "denied", "granted", "revoked", "released", "crashed", "ended"]);
+    assert_eq!((audit_kind_name(0), audit_kind_name(8)), (None, None));
+}
+
+#[test]
+fn the_spare_word_of_a_process_record_is_kernel_kib() {
+    let record = ProcessRecord { pid: 1, kernel_kib: 0x0A0B, name: name("init"), ..Default::default() };
+    let bytes = record.encode();
+    assert_eq!(u32_at(&bytes, 76), 0x0A0B);
+    assert_eq!(ProcessRecord::decode(&bytes), Some(record));
+}
+
+#[test]
+fn a_grant_record_has_its_fields_where_the_spec_puts_them() {
+    let record = GrantRecord {
+        id: 12,
+        grantee_pid: 5,
+        creator_pid: 2,
+        created_ms: 100,
+        ended_ms: 200,
+        state: GRANT_REVOKED,
+        rights: 1,
+        actor: 16,
+        handles: 3,
+        label: field(b"read /docs/welcome.txt"),
+    };
+    let bytes = record.encode();
+    assert_eq!([0, 8, 16, 24, 32].map(|at| u64_at(&bytes, at)), [12, 5, 2, 100, 200]);
+    assert_eq!([40, 44, 48, 52].map(|at| u32_at(&bytes, at)), [2, 1, 16, 3]);
+    assert_eq!(&bytes[56..78], b"read /docs/welcome.txt");
+    assert!(bytes[78..].iter().all(|&b| b == 0));
+    assert_eq!(text_of(&record.label), b"read /docs/welcome.txt");
+    assert_eq!(GrantRecord::decode(&bytes), Some(record));
+    assert_eq!(GrantRecord::decode(&bytes[..167]), None);
+}
+
+#[test]
+fn an_audit_record_has_its_fields_where_the_spec_puts_them() {
+    let record = AuditRecord {
+        seq: 41,
+        time_ms: 131_204,
+        pid: 7,
+        grant: 12,
+        last_ms: 131_300,
+        kind: AUDIT_GRANTED,
+        actor: 1,
+        reason: 0,
+        count: 1,
+        name: name("notes"),
+        label_len: 22,
+        label: field(b"read /docs/welcome.txt"),
+    };
+    let bytes = record.encode();
+    assert_eq!([0, 8, 16, 24, 32].map(|at| u64_at(&bytes, at)), [41, 131_204, 7, 12, 131_300]);
+    assert_eq!([40, 44, 48, 52].map(|at| u32_at(&bytes, at)), [3, 1, 0, 1]);
+    assert_eq!(&bytes[56..61], b"notes");
+    assert_eq!((u32_at(&bytes, 72), u32_at(&bytes, 76)), (22, 0));
+    assert_eq!(&bytes[80..102], b"read /docs/welcome.txt");
+    assert_eq!(record.label(), b"read /docs/welcome.txt");
+    assert_eq!(AuditRecord::decode(&bytes), Some(record));
+    assert_eq!(AuditRecord::decode(&bytes[..215]), None);
+    // A length that passes the field is not believed.
+    let mut wrong = bytes;
+    wrong[72] = 137;
+    assert_eq!(AuditRecord::decode(&wrong), None);
+}
+
+#[test]
+fn handle_counts_hold_one_count_for_each_object_type() {
+    let mut record = HandleCounts { pid: 2, counts: [0; 12] };
+    record.counts[stillkey_abi::object::DIR as usize - 1] = 1;
+    record.counts[stillkey_abi::object::CHANNEL as usize - 1] = 300;
+    let bytes = record.encode();
+    assert_eq!(u64_at(&bytes, 0), 2);
+    assert_eq!(&bytes[8..12], &[0x2C, 0x01, 1, 0]);
+    assert!(bytes[12..].iter().all(|&b| b == 0));
+    assert_eq!(record.of(stillkey_abi::object::DIR), 1);
+    assert_eq!(record.of(0), 0);
+    assert_eq!(record.of(13), 0);
+    assert_eq!(record.total(), 301);
+    assert_eq!(HandleCounts::decode(&bytes), Some(record));
+    assert_eq!(HandleCounts::decode(&bytes[..31]), None);
+}
+
+#[test]
+fn a_file_stat_carries_the_size_and_the_path_with_its_slash() {
+    let stat = FileStat::new(204_800, b"docs/large.bin").unwrap();
+    let bytes = stat.encode();
+    assert_eq!(u64_at(&bytes, 0), 204_800);
+    assert_eq!((u32_at(&bytes, 8), u32_at(&bytes, 12)), (15, 0));
+    assert_eq!(&bytes[16..31], b"/docs/large.bin");
+    assert!(bytes[31..].iter().all(|&b| b == 0));
+    assert_eq!(stat.path(), b"/docs/large.bin");
+    assert_eq!(FileStat::decode(&bytes), Some(stat));
+    assert_eq!(FileStat::decode(&bytes[..79]), None);
+    // With its slash a path has at most 64 bytes.
+    assert!(FileStat::new(0, &[b'a'; 63]).is_some());
+    assert!(FileStat::new(0, &[b'a'; 64]).is_none());
+    let mut wrong = bytes;
+    wrong[8] = 65;
+    assert_eq!(FileStat::decode(&wrong), None);
+}
+
+#[test]
+fn an_audit_note_is_152_bytes_and_refuses_a_false_path_length() {
+    let note = AuditNote::new(7, 1, 5, 3, b"/docs/none-1.txt").unwrap();
+    let bytes = note.encode();
+    assert_eq!(u64_at(&bytes, 0), 7);
+    assert_eq!([8, 12, 16, 20].map(|at| u32_at(&bytes, at)), [1, 5, 3, 16]);
+    assert_eq!(&bytes[24..40], b"/docs/none-1.txt");
+    assert!(bytes[40..].iter().all(|&b| b == 0));
+    assert_eq!(note.path(), b"/docs/none-1.txt");
+    assert_eq!(AuditNote::decode(&bytes), Some(note));
+    assert_eq!(AuditNote::decode(&bytes[..151]), None);
+    // A longer path is cut to 128 bytes by the one who writes the note.
+    let cut = AuditNote::new(7, 1, 5, 0, &[b'x'; 200]).unwrap();
+    assert_eq!(cut.path(), &[b'x'; 128]);
+    let mut wrong = bytes;
+    wrong[20] = 129;
+    assert_eq!(AuditNote::decode(&wrong), None);
 }
 
 #[test]

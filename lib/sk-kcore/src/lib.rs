@@ -4,6 +4,8 @@
 
 #![cfg_attr(not(test), no_std)]
 
+extern crate alloc;
+
 pub mod account;
 pub mod console;
 pub mod crash;
@@ -12,10 +14,13 @@ pub mod font;
 pub mod frames;
 pub mod handles;
 pub mod heap;
+pub mod ipc;
 pub mod logfmt;
+pub mod objects;
 pub mod paging;
 pub mod sched;
 pub mod usercopy;
+pub mod waits;
 pub mod x86;
 
 /// Processes that can exist at once, ended ones included (D-K-17).

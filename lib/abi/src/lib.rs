@@ -9,8 +9,8 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-/// The interface of Milestone 2: calls 0-9.
-pub const ABI_VERSION: u64 = 2;
+/// The interface of Milestone 3: calls 0-22, 26 and 27 (docs/11 section 4).
+pub const ABI_VERSION: u64 = 3;
 
 pub const SYS_ABI_VERSION: u64 = 0;
 pub const SYS_DEBUG_WRITE: u64 = 1;
@@ -22,6 +22,22 @@ pub const SYS_MEM_ALLOC: u64 = 6;
 pub const SYS_MEM_FREE: u64 = 7;
 pub const SYS_HANDLE_CLOSE: u64 = 8;
 pub const SYS_DIAG_READ: u64 = 9;
+pub const SYS_HANDLE_DUPLICATE: u64 = 10;
+pub const SYS_CHANNEL_CREATE: u64 = 11;
+pub const SYS_CHANNEL_WRITE: u64 = 12;
+pub const SYS_CHANNEL_READ: u64 = 13;
+pub const SYS_WAIT: u64 = 14;
+pub const SYS_DIR_OPEN: u64 = 15;
+pub const SYS_FILE_READ: u64 = 16;
+pub const SYS_FILE_STAT: u64 = 17;
+pub const SYS_GRANT_CREATE: u64 = 18;
+pub const SYS_GRANT_REVOKE: u64 = 19;
+pub const SYS_PROCESS_SPAWN: u64 = 20;
+pub const SYS_PROCESS_KILL: u64 = 21;
+pub const SYS_DIAG_NOTE: u64 = 22;
+// 23, 24, 25 and 28 belong to Milestone 4 and return INVALID_ARGS until then.
+pub const SYS_WAIT_MANY: u64 = 26;
+pub const SYS_CONSOLE_READ: u64 = 27;
 
 /// Status codes (docs/04 section 3). A failing call returns `-(code)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +85,11 @@ impl Status {
         }
     }
 
+    /// The status a code in a message stands for.
+    pub const fn of_code(code: u32) -> Option<Status> {
+        if (code as usize) < Status::ALL.len() { Some(Status::ALL[code as usize]) } else { None }
+    }
+
     /// The value a failing call leaves in `RAX`.
     pub const fn as_return(self) -> u64 {
         (-(self as i64)) as u64
@@ -92,9 +113,11 @@ impl Status {
     }
 }
 
-/// Rights on a handle (docs/04 section 3).
 pub mod diag;
+pub mod msg;
+pub mod path;
 
+/// Rights on a handle (docs/04 section 3).
 pub mod rights {
     pub const READ: u32 = 1 << 0;
     pub const WRITE: u32 = 1 << 1;
@@ -110,8 +133,234 @@ pub mod rights {
     pub const KILL: u32 = 1 << 11;
 }
 
-/// A program's first handle in Milestone 2: slot 0, generation 1 (D-K-18).
+/// A program's bootstrap handle: slot 0, generation 1 (D-K-25).
 pub const FIRST_HANDLE: u32 = 0x1000;
+
+/// The value of the handle in `slot` with `generation` (docs/11 section 8.1):
+/// the slot in bits 0-11, the generation, never 0, in bits 12-31.
+pub const fn handle_value(slot: u32, generation: u32) -> Option<u32> {
+    if slot >= 1 << 12 || generation == 0 || generation >= 1 << 20 {
+        return None;
+    }
+    Some(generation << 12 | slot)
+}
+
+pub const fn handle_slot(value: u32) -> u32 {
+    value & 0xFFF
+}
+
+pub const fn handle_generation(value: u32) -> u32 {
+    value >> 12
+}
+
+/// Object types, in the order of the table in docs/11 section 8.1. A
+/// `diag::HandleCounts` holds its count for type `t` at index `t - 1`.
+pub mod object {
+    pub const CHANNEL: u32 = 1;
+    pub const DIR: u32 = 2;
+    pub const FILE: u32 = 3;
+    pub const GRANT: u32 = 4;
+    pub const GRANT_CONTROL: u32 = 5;
+    pub const PROCESS: u32 = 6;
+    pub const DIAG: u32 = 7;
+    pub const CONSOLE: u32 = 8;
+}
+
+/// What `wait` and `wait_many` report (docs/11 section 8.4).
+pub mod signals {
+    pub const READABLE: u32 = 1;
+    pub const PEER_CLOSED: u32 = 2;
+    pub const EXITED: u32 = 4;
+}
+
+/// Deadlines are nanoseconds on the scale of `clock()`.
+pub const DEADLINE_NOW: u64 = 0;
+pub const DEADLINE_NEVER: u64 = u64::MAX;
+
+pub const MESSAGE_MAX_BYTES: u64 = 65_536;
+pub const MESSAGE_MAX_HANDLES: u64 = 16;
+pub const QUEUE_MAX_MESSAGES: u64 = 64;
+pub const QUEUE_MAX_BYTES: u64 = 262_144;
+pub const FILE_READ_MAX: u64 = 65_536;
+pub const WAIT_MANY_MAX: u64 = 16;
+/// Slots in one page of a handle table.
+pub const HANDLE_PAGE_SLOTS: u32 = 256;
+
+/// What kernel memory costs a process, in bytes against its limit (D-K-22).
+pub const CHARGE_TABLE_PAGE: u64 = 4096;
+pub const CHARGE_CHANNEL: u64 = 512;
+pub const CHARGE_GRANT: u64 = 256;
+pub const CHARGE_MESSAGE_BASE: u64 = 64;
+pub const CHARGE_MESSAGE_HANDLE: u64 = 24;
+
+/// What a queued message of `len` bytes with `handles` handles costs its sender.
+pub const fn message_charge(len: u64, handles: u64) -> u64 {
+    CHARGE_MESSAGE_BASE + len + CHARGE_MESSAGE_HANDLE * handles
+}
+
+pub const AUDIT_MAIN_ENTRIES: usize = 256;
+pub const AUDIT_DENIED_ENTRIES: usize = 64;
+/// New `denied` entries one process can cause in a second (D-S-6).
+pub const DENIED_PER_SECOND: u32 = 8;
+/// Bytes of a path kept in an audit label.
+pub const AUDIT_PATH_MAX: usize = 128;
+/// Requests `permd` takes from one app in a second (D-S-7).
+pub const REQUESTS_PER_SECOND: u32 = 8;
+/// Grant records the kernel keeps (D-K-28).
+pub const GRANT_RECORDS: usize = 256;
+pub const PERMD_RESTARTS_MAX: u32 = 5;
+
+pub const CONSOLE_RING: usize = 256;
+pub const SHELL_LINE_MAX: usize = 64;
+/// The 8259 master mask with the cascade and COM1 open; COM1 is IRQ 4.
+pub const PIC_MASTER_MASK: u8 = 0xEE;
+pub const CONSOLE_IRQ: u8 = 4;
+pub const CONSOLE_VECTOR: u8 = 0x24;
+
+/// Who decided or caused an audit entry (docs/04 section 8).
+pub mod actor {
+    pub const PROMPT: u32 = 1;
+    pub const SHELL: u32 = 2;
+    pub const WORKBENCH: u32 = 3;
+    pub const INIT: u32 = 4;
+    pub const PERMD: u32 = 5;
+    pub const KERNEL: u32 = 6;
+    pub const POLICY_M3: u32 = 16;
+    pub const POLICY_M3_DUP: u32 = 17;
+    pub const POLICY_M3_PROBER: u32 = 18;
+    pub const POLICY_M3_BROKERKILL: u32 = 19;
+
+    pub const fn name(code: u32) -> Option<&'static str> {
+        Some(match code {
+            PROMPT => "prompt",
+            SHELL => "shell",
+            WORKBENCH => "workbench",
+            INIT => "init",
+            PERMD => "permd",
+            KERNEL => "kernel",
+            POLICY_M3 => "policy:m3",
+            POLICY_M3_DUP => "policy:m3-dup",
+            POLICY_M3_PROBER => "policy:m3-prober",
+            POLICY_M3_BROKERKILL => "policy:m3-brokerkill",
+            _ => return None,
+        })
+    }
+
+    pub const fn is_policy(code: u32) -> bool {
+        code >= POLICY_M3 && code <= POLICY_M3_BROKERKILL
+    }
+}
+
+/// What a request or a grant is for.
+pub mod action {
+    pub const READ: u32 = 1;
+
+    pub const fn name(code: u32) -> Option<&'static str> {
+        match code {
+            READ => Some("read"),
+            _ => None,
+        }
+    }
+}
+
+/// Why, where the actor alone does not explain an audit entry.
+pub mod reason {
+    pub const NONE: u32 = 0;
+    pub const BROKER_EXIT: u32 = 1;
+    pub const REQUESTER_EXIT: u32 = 2;
+    pub const BUSY: u32 = 3;
+    pub const BAD_PATH: u32 = 4;
+    pub const NO_FILE: u32 = 5;
+    pub const CONTROL_CLOSED: u32 = 6;
+
+    /// The word in the line; empty for `NONE`, which prints no `reason=`.
+    pub const fn name(code: u32) -> Option<&'static str> {
+        Some(match code {
+            NONE => "",
+            BROKER_EXIT => "broker-exit",
+            REQUESTER_EXIT => "requester-exit",
+            BUSY => "busy",
+            BAD_PATH => "bad-path",
+            NO_FILE => "no-file",
+            CONTROL_CLOSED => "control-closed",
+            _ => return None,
+        })
+    }
+}
+
+/// One handle sent with `channel_write`: the handle and the rights it
+/// arrives with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HandleItem {
+    pub handle: u32,
+    pub rights: u32,
+}
+
+impl HandleItem {
+    pub const SIZE: usize = 8;
+
+    pub fn encode(&self) -> [u8; Self::SIZE] {
+        let mut out = [0; Self::SIZE];
+        out[..4].copy_from_slice(&self.handle.to_le_bytes());
+        out[4..].copy_from_slice(&self.rights.to_le_bytes());
+        out
+    }
+
+    pub fn decode(bytes: &[u8]) -> Option<HandleItem> {
+        let bytes: &[u8; Self::SIZE] = bytes.try_into().ok()?;
+        Some(HandleItem { handle: word(bytes, 0), rights: word(bytes, 4) })
+    }
+}
+
+/// One item of `wait_many`: the kernel writes `observed`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WaitItem {
+    pub handle: u32,
+    pub signals: u32,
+    pub observed: u32,
+}
+
+impl WaitItem {
+    pub const SIZE: usize = 16;
+    /// Where `observed` lies in an item.
+    pub const OBSERVED_AT: usize = 8;
+
+    pub fn encode(&self) -> [u8; Self::SIZE] {
+        let mut out = [0; Self::SIZE];
+        out[..4].copy_from_slice(&self.handle.to_le_bytes());
+        out[4..8].copy_from_slice(&self.signals.to_le_bytes());
+        out[8..12].copy_from_slice(&self.observed.to_le_bytes());
+        out
+    }
+
+    pub fn decode(bytes: &[u8]) -> Option<WaitItem> {
+        let bytes: &[u8; Self::SIZE] = bytes.try_into().ok()?;
+        Some(WaitItem { handle: word(bytes, 0), signals: word(bytes, 4), observed: word(bytes, 8) })
+    }
+}
+
+fn word(bytes: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+}
+
+/// The fixed values the `notes` self-test tries as handles besides its sweep
+/// (docs/11 section 9). A host test shows none is a value `notes` can hold.
+pub mod guess {
+    pub const SEED: u64 = 0x5374_696C_6C6B_6579;
+    pub const COUNT: usize = 4096;
+    /// The first three values, pinned by a test.
+    pub const FIRST_THREE: [u32; 3] = [158_383_741, 1_546_217_870, 768_487_550];
+
+    /// xorshift64*: the next value, from the high half of the product.
+    pub fn next(state: &mut u64) -> u32 {
+        let mut x = *state;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        *state = x;
+        (x.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 32) as u32
+    }
+}
 
 pub const PAGE_SIZE: u64 = 4096;
 /// Longest text one `debug_write` takes.

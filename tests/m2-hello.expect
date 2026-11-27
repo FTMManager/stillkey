@@ -27,7 +27,7 @@ SK:KERNEL:BOOTFS entries=24 bytes=
 SK:KERNEL:SCENARIO name=m2-hello programs=1
 SK:KERNEL:SPAWN pid=1 name=hello class=App handles=0
 SK:KERNEL:M2_RUNNING
-SK:APP:OUT pid=1 name=hello | hello from ring 3 abi=2
+SK:APP:OUT pid=1 name=hello | hello from ring 3 abi=3
 SK:APP:OUT pid=1 name=hello | hello ticks=3
 SK:KERNEL:EXIT pid=1 name=hello code=0
 SK:KERNEL:REAPED pid=1 frames=
