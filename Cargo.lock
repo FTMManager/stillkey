@@ -215,6 +215,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "sk-desk"
+version = "0.1.0"
+dependencies = [
+ "sk-ui",
+]
+
+[[package]]
 name = "sk-elf"
 version = "0.1.0"
 
@@ -228,6 +235,10 @@ dependencies = [
 
 [[package]]
 name = "sk-serial"
+version = "0.1.0"
+
+[[package]]
+name = "sk-ui"
 version = "0.1.0"
 
 [[package]]
