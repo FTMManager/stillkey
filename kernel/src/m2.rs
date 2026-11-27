@@ -24,6 +24,8 @@ type Scenario = (&'static [u8], &'static [Start]);
 const SCENARIOS: &[Scenario] = &[
     (b"m2", &[("bin/ticker", false), ("bin/faulter", false), ("bin/inspector", true)]),
     (b"m2-hello", &[("bin/hello", false)]),
+    // Step D of docs/11 section 11 only.
+    (b"m3-chan", &[("bin/chan-test", false)]),
     (b"m2-preempt", &[("bin/ticker", false), ("bin/spinner", false), ("bin/inspector", true)]),
     (
         b"m2-prober",

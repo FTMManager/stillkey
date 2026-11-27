@@ -26,6 +26,12 @@ static HEAP: KernelHeap = KernelHeap { heap: UnsafeCell::new(Heap::empty()), pag
 /// The heap grows by at least this many pages at a time.
 const GROW_PAGES: u64 = 4;
 
+/// The heap's window: one slot of the top-level table, from `HEAP_BASE`.
+/// It must hold the messages that programs can queue up to their memory
+/// limits (docs/11 section 4), and it ends below the kernel stacks.
+const WINDOW: u64 = 1 << 39;
+const _: () = assert!(WINDOW >= 64 << 20 && HEAP_BASE + WINDOW <= sk_kcore::KSTACK_BASE);
+
 // SAFETY: `Heap` hands out blocks that do not overlap, of at least the size
 // and alignment asked for, from pages this module mapped for it alone; a
 // request it cannot serve returns null.
@@ -41,7 +47,8 @@ unsafe impl GlobalAlloc for KernelHeap {
         let wanted = ((layout.size() as u64).div_ceil(PAGE) + 1).max(GROW_PAGES);
         let start = HEAP_BASE + *pages * PAGE;
         let mut mapped = 0;
-        while mapped < wanted && virt::map_heap_page(start + mapped * PAGE) {
+        let room = WINDOW / PAGE - *pages;
+        while mapped < wanted.min(room) && virt::map_heap_page(start + mapped * PAGE) {
             mapped += 1;
         }
         if mapped != 0 {

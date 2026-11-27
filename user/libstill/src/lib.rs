@@ -1,5 +1,6 @@
 //! What every Stillkey program links: the entry point, the system calls and
-//! a way to print a line. No allocator and no channels yet (docs/10 section 3).
+//! a way to print a line. No allocator yet (docs/10 section 3; docs/11
+//! section 8.2 for the calls on channels).
 
 #![no_std]
 
@@ -8,8 +9,10 @@ use core::fmt;
 
 pub use stillkey_abi as abi;
 use stillkey_abi::{
-    DEBUG_WRITE_MAX, SYS_ABI_VERSION, SYS_CLOCK, SYS_DEBUG_WRITE, SYS_DIAG_READ, SYS_EXIT,
-    SYS_HANDLE_CLOSE, SYS_MEM_ALLOC, SYS_MEM_FREE, SYS_SLEEP, SYS_YIELD, Status,
+    DEBUG_WRITE_MAX, HandleItem, MESSAGE_MAX_HANDLES, SYS_ABI_VERSION, SYS_CHANNEL_CREATE, SYS_CHANNEL_READ,
+    SYS_CHANNEL_WRITE, SYS_CLOCK, SYS_DEBUG_WRITE, SYS_DIAG_READ, SYS_EXIT, SYS_HANDLE_CLOSE,
+    SYS_HANDLE_DUPLICATE, SYS_MEM_ALLOC, SYS_MEM_FREE, SYS_SLEEP, SYS_WAIT, SYS_WAIT_MANY, SYS_YIELD, Status,
+    WAIT_MANY_MAX, WaitItem,
 };
 
 /// One system call: `int 0x80`, number in `RAX`, arguments in `RDI`, `RSI`,
@@ -99,6 +102,102 @@ pub fn handle_close(handle: u32) -> Status {
 /// and the cursor for the next call, 0 when nothing is left.
 pub fn diag_read(handle: u32, kind: u64, cursor: u64, buf: *mut u8, len: usize) -> (u64, u64) {
     syscall(SYS_DIAG_READ, [u64::from(handle), kind, cursor, buf as u64, len as u64])
+}
+
+/// The result of a call that returns a value: the value, or why it failed.
+fn value(ret: u64) -> Result<u64, Status> {
+    match status(ret) {
+        Status::Ok => Ok(ret),
+        failure => Err(failure),
+    }
+}
+
+/// A second handle to the same object, with `rights` out of the first's.
+pub fn handle_duplicate(handle: u32, rights: u32) -> Result<u32, Status> {
+    value(syscall(SYS_HANDLE_DUPLICATE, [u64::from(handle), u64::from(rights), 0, 0, 0]).0).map(|h| h as u32)
+}
+
+/// A new channel: the handles of its two ends.
+pub fn channel_create() -> Result<(u32, u32), Status> {
+    let (first, second) = syscall(SYS_CHANNEL_CREATE, [0; 5]);
+    value(first).map(|first| (first as u32, second as u32))
+}
+
+/// Sends `bytes` and the handles of `items` to the other end. On any failure
+/// nothing was sent and every handle is still the caller's.
+pub fn channel_write(handle: u32, bytes: &[u8], items: &[HandleItem]) -> Status {
+    let mut raw = [0u8; MESSAGE_MAX_HANDLES as usize * HandleItem::SIZE];
+    if items.len() > MESSAGE_MAX_HANDLES as usize {
+        return Status::InvalidArgs;
+    }
+    for (item, slot) in items.iter().zip(raw.chunks_exact_mut(HandleItem::SIZE)) {
+        slot.copy_from_slice(&item.encode());
+    }
+    let args =
+        [u64::from(handle), bytes.as_ptr() as u64, bytes.len() as u64, raw.as_ptr() as u64, items.len() as u64];
+    status(syscall(SYS_CHANNEL_WRITE, args).0)
+}
+
+/// Why a [`channel_read`] gave no message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReadFailed {
+    pub status: Status,
+    /// With `InvalidArgs` for a buffer that is too small: the bytes and the
+    /// handles the waiting message needs. Otherwise 0.
+    pub bytes: u32,
+    pub handles: u32,
+}
+
+/// Takes the next message: its bytes go to `buf`, the values of its handles
+/// to `handles`. Returns how many of each. Waits while nothing is queued and
+/// the other end exists.
+pub fn channel_read(handle: u32, buf: &mut [u8], handles: &mut [u32]) -> Result<(usize, usize), ReadFailed> {
+    channel_read_raw(handle, buf.as_mut_ptr(), buf.len(), handles)
+}
+
+/// [`channel_read`] into memory named by address, for the probes.
+pub fn channel_read_raw(
+    handle: u32,
+    buf: *mut u8,
+    cap: usize,
+    handles: &mut [u32],
+) -> Result<(usize, usize), ReadFailed> {
+    let args = [u64::from(handle), buf as u64, cap as u64, handles.as_mut_ptr() as u64, handles.len() as u64];
+    let (first, second) = syscall(SYS_CHANNEL_READ, args);
+    match status(first) {
+        Status::Ok => Ok((first as usize, second as usize)),
+        Status::InvalidArgs => {
+            Err(ReadFailed { status: Status::InvalidArgs, bytes: second as u32, handles: (second >> 32) as u32 })
+        }
+        failure => Err(ReadFailed { status: failure, bytes: 0, handles: 0 }),
+    }
+}
+
+/// Waits until one of `signals` is set on the object, or the clock reaches
+/// `deadline` (see `abi::DEADLINE_NOW` and `abi::DEADLINE_NEVER`). Returns
+/// the signals that are set.
+pub fn wait(handle: u32, signals: u32, deadline: u64) -> Result<u32, Status> {
+    value(syscall(SYS_WAIT, [u64::from(handle), u64::from(signals), deadline, 0, 0]).0).map(|set| set as u32)
+}
+
+/// [`wait`] on up to 16 objects at once. Returns the index of the first item
+/// with a signal set, and writes what was seen into every item's `observed`.
+pub fn wait_many(items: &mut [WaitItem], deadline: u64) -> Result<usize, Status> {
+    let mut raw = [0u8; WAIT_MANY_MAX as usize * WaitItem::SIZE];
+    if items.len() > WAIT_MANY_MAX as usize {
+        return Err(Status::InvalidArgs);
+    }
+    for (item, slot) in items.iter().zip(raw.chunks_exact_mut(WaitItem::SIZE)) {
+        slot.copy_from_slice(&item.encode());
+    }
+    let ret = syscall(SYS_WAIT_MANY, [raw.as_mut_ptr() as u64, items.len() as u64, deadline, 0, 0]).0;
+    let index = value(ret)?;
+    for (item, slot) in items.iter_mut().zip(raw.chunks_exact(WaitItem::SIZE)) {
+        if let Some(seen) = WaitItem::decode(slot) {
+            item.observed = seen.observed;
+        }
+    }
+    Ok(index as usize)
 }
 
 /// A line being put together for [`debug_write`]. Text beyond 256 bytes is cut.

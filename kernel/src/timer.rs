@@ -190,6 +190,13 @@ pub fn ticks() -> u64 {
     TICKS.load(Ordering::Relaxed)
 }
 
+/// The tick at which [`clock_ns`] has reached `deadline`: a deadline is
+/// rounded up to the next tick (docs/11 section 8.4). `u64::MAX` gives a
+/// tick that never comes.
+pub fn tick_of(deadline: u64) -> u64 {
+    EPOCH.load(Ordering::Relaxed).saturating_add(deadline.div_ceil(TICK_NS))
+}
+
 /// Nanoseconds since the programs were started, in steps of one tick.
 pub fn clock_ns() -> u64 {
     (TICKS.load(Ordering::Relaxed) - EPOCH.load(Ordering::Relaxed)) * TICK_NS

@@ -128,5 +128,12 @@ test = false
 doctest = false
 bench = false
 
+[[bin]]
+name = "prober-chan-test"
+path = "src/bin/chan-test.rs"
+test = false
+doctest = false
+bench = false
+
 [dependencies]
 libstill = { workspace = true }

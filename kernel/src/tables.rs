@@ -13,7 +13,7 @@ use sk_kcore::fault::{self, Charge};
 use sk_kcore::x86::{self, Gate, TablePointer, TrapFrame, Tss};
 
 use crate::arch::{self, Global};
-use crate::{halt, log, proc, qemu, sched, timer};
+use crate::{halt, log, object, proc, qemu, sched, syscall, timer};
 
 const IST_SIZE: usize = 16 << 10;
 
@@ -188,9 +188,10 @@ extern "C" fn isr_dispatch(frame: &mut TrapFrame) {
         x86::VECTOR_TIMER => {
             timer::on_tick();
             proc::on_tick(timer::ticks());
+            object::on_tick(timer::ticks());
             sched::on_tick(timer::ticks(), frame.from_user());
         }
-        x86::VECTOR_SYSCALL if frame.from_user() => proc::syscall(frame),
+        x86::VECTOR_SYSCALL if frame.from_user() => syscall::syscall(frame),
         x86::VECTOR_PIC_SPURIOUS_MASTER | x86::VECTOR_PIC_SPURIOUS_SLAVE => {
             timer::on_spurious(frame.vector as u8)
         }

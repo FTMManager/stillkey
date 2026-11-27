@@ -1,65 +1,56 @@
-//! Processes: their start, their system calls, their faults and their end
-//! (docs/10 sections 8.1 to 8.4).
+//! Processes: their start, their faults and their end (docs/10 sections 8.2
+//! to 8.4; docs/11 section 8.10), and what the diagnostics show of them.
+//! Their system calls are in `syscall`.
 
 use alloc::vec::Vec;
 use core::ptr;
 
 use sk_bootfs::Entry;
+use sk_kcore::MAX_PROCESSES;
 use sk_kcore::account::{Account, Kind};
 use sk_kcore::crash::{Record, Ring};
 use sk_kcore::handles::Table;
-use sk_kcore::logfmt::{AppText, Budget};
+use sk_kcore::logfmt::Budget;
+use sk_kcore::objects::{NoMemory, Object};
 use sk_kcore::paging::{ADDRESS, Flags, PAGE, Space};
 use sk_kcore::x86::{self, TrapFrame};
-use sk_kcore::{MAX_PROCESSES, usercopy};
 use stillkey_abi::diag::{self, CrashRecord, ProcessRecord, Totals};
 use stillkey_abi::{
-    ABI_VERSION, DEBUG_BUDGET_PER_SECOND, DEBUG_WRITE_MAX, DEFAULT_MEM_LIMIT, DIAG_READ_MAX, MEM_ALLOC_MAX,
-    SYS_ABI_VERSION, SYS_CLOCK, SYS_DEBUG_WRITE, SYS_DIAG_READ, SYS_EXIT, SYS_HANDLE_CLOSE, SYS_MEM_ALLOC,
-    SYS_MEM_FREE, SYS_SLEEP, SYS_YIELD, Status, TICK_NS, USER_HEAP_BASE, USER_IMAGE_FIRST, USER_STACK_SIZE,
-    USER_STACK_TOP, rights,
+    CHARGE_TABLE_PAGE, DEBUG_BUDGET_PER_SECOND, DEFAULT_MEM_LIMIT, DIAG_READ_MAX, MAX_HANDLES_APP, MAX_HANDLES_SYSTEM,
+    Status, USER_IMAGE_FIRST, USER_STACK_SIZE, USER_STACK_TOP, rights,
 };
 
 use crate::arch::{self, Global};
 use crate::virt::DirectMap;
-use crate::{heap, log, phys, sched, timer, virt};
+use crate::{heap, log, object, phys, sched, syscall, timer, virt};
 
-/// What a handle can name. One kind exists in this milestone.
-#[derive(Clone, Copy)]
-enum Object {
-    /// The right to read the system's diagnostics.
-    Diag,
-}
-
-/// Handle slots per process. The limits of docs/03 are far above what this
-/// milestone hands out: one handle, to one program.
-const HANDLE_SLOTS: u32 = 16;
-
-struct Process {
-    pid: u32,
+pub struct Process {
+    pub pid: u32,
     name: [u8; 16],
-    class: u32,
-    space: Space,
+    pub class: u32,
+    pub space: Space,
     /// `diag::STATE_*`.
     state: u32,
     exit_code: u32,
-    account: Account,
-    limit_pages: u64,
+    /// Pages, and the kernel memory used for the process (D-K-22).
+    pub account: Account,
+    pub limit_pages: u64,
     cpu_ticks: u64,
     start_ms: u64,
-    handles: Table<Object>,
-    budget: Budget,
+    pub handles: Table<Object>,
+    pub budget: Budget,
     /// The first bytes of the SHA-256 of the program file.
     digest: [u8; 8],
-    sleeping: bool,
+    /// Why the thread waits: `diag::WAIT_*`.
+    pub wait: u32,
 }
 
 impl Process {
-    fn name(&self) -> &str {
+    pub fn name(&self) -> &str {
         diag::name_of(&self.name)
     }
 
-    fn alive(&self) -> bool {
+    pub fn alive(&self) -> bool {
         self.state == diag::STATE_ALIVE
     }
 }
@@ -82,7 +73,10 @@ fn state() -> &'static mut State {
     unsafe { (*STATE.get()).as_mut() }.expect("no process table yet")
 }
 
-fn process(pid: u32) -> &'static mut Process {
+/// The process with this PID. The same rule as for [`state`]: nobody keeps
+/// the reference across a switch, or across a call that reaches the same
+/// process another way.
+pub fn process(pid: u32) -> &'static mut Process {
     &mut state().processes[pid as usize - 1]
 }
 
@@ -101,20 +95,15 @@ fn uptime_ms() -> u64 {
 // ---- Start ----------------------------------------------------------------
 
 fn flags_of(segment_flags: u32) -> Flags {
-    Flags {
-        writable: segment_flags & 2 != 0,
-        user: true,
-        no_execute: segment_flags & 1 == 0,
-        cache_disable: false,
-    }
+    Flags { writable: segment_flags & 2 != 0, user: true, no_execute: segment_flags & 1 == 0, cache_disable: false }
 }
 
-const DATA: Flags = Flags { writable: true, user: true, no_execute: true, cache_disable: false };
+pub const DATA: Flags = Flags { writable: true, user: true, no_execute: true, cache_disable: false };
 
 /// Maps one fresh frame at `virt`, counted as `kind`; page tables that the
 /// mapping needs are counted too. `Err` if the process is at its limit or
 /// the system has no frame: then nothing was mapped.
-fn map_page(space: &Space, account: &mut Account, kind: Kind, virt: u64, flags: Flags) -> Result<u64, ()> {
+pub fn map_page(space: &Space, account: &mut Account, kind: Kind, virt: u64, flags: Flags) -> Result<u64, ()> {
     account.charge(kind, 1).map_err(|_| ())?;
     let Some(frame) = phys::alloc() else {
         account.credit(kind, 1);
@@ -188,6 +177,23 @@ fn destroy(space: &Space) -> u64 {
     freed.pages + freed.tables + 1
 }
 
+/// Makes room for `slots` more handles: the table gets the pages it lacks,
+/// each charged to the process (D-K-22). `Err` if the limit of the class
+/// does not allow the handles, or the process cannot pay for the pages and
+/// `besides` more bytes, or the kernel has no memory. A page that was added
+/// before the kernel ran out stays, charged and empty.
+pub fn reserve(process: &mut Process, slots: u32, besides: u64) -> Result<(), NoMemory> {
+    let pages = process.handles.pages_for(slots).ok_or(NoMemory)?;
+    if !process.account.can_pay(u64::from(pages) * CHARGE_TABLE_PAGE + besides) {
+        return Err(NoMemory);
+    }
+    for _ in 0..pages {
+        process.handles.grow()?;
+        process.account.charge_bytes(CHARGE_TABLE_PAGE).expect("a charge that was checked");
+    }
+    Ok(())
+}
+
 /// Starts the program in `file`. With `diag` it gets the handle that reads
 /// the system's diagnostics. `Err` is the reason for `SPAWN_REFUSED`.
 pub fn spawn(entry: &Entry<'_>, file: &[u8], diag: bool) -> Result<u32, &'static str> {
@@ -205,18 +211,12 @@ pub fn spawn(entry: &Entry<'_>, file: &[u8], diag: bool) -> Result<u32, &'static
     // The top-level table counts as one of the process's tables.
     account.charge(Kind::Tables, 1).map_err(|_| "memory")?;
     let kernel_root = virt::kernel_space().root;
-    let space =
-        Space::with_kernel_half(&mut DirectMap, &mut || phys::alloc(), kernel_root).ok_or("memory")?;
+    let space = Space::with_kernel_half(&mut DirectMap, &mut || phys::alloc(), kernel_root).ok_or("memory")?;
     if load(&space, &mut account, image.segments(), file).is_err() {
         destroy(&space);
         return Err("memory");
     }
 
-    let mut handles = Table::new(HANDLE_SLOTS);
-    if diag {
-        handles.grow().map_err(|_| "handles")?;
-        handles.insert(Object::Diag, rights::INSPECT).map_err(|_| "handles")?;
-    }
     let mut name = [0u8; 16];
     let len = entry.name.len().min(name.len());
     name[..len].copy_from_slice(&entry.name.as_bytes()[..len]);
@@ -225,7 +225,8 @@ pub fn spawn(entry: &Entry<'_>, file: &[u8], diag: bool) -> Result<u32, &'static
 
     let state = state();
     let pid = state.processes.len() as u32 + 1;
-    let process = Process {
+    let system = entry.class == sk_bootfs::CLASS_SYSTEM;
+    let mut process = Process {
         pid,
         name,
         class: entry.class,
@@ -236,17 +237,24 @@ pub fn spawn(entry: &Entry<'_>, file: &[u8], diag: bool) -> Result<u32, &'static
         limit_pages,
         cpu_ticks: 0,
         start_ms: uptime_ms(),
-        handles,
+        handles: Table::new(if system { MAX_HANDLES_SYSTEM } else { MAX_HANDLES_APP }),
         // One second of the timer per window, counted from the start.
         budget: Budget::new(DEBUG_BUDGET_PER_SECOND, timer::HZ, timer::ticks()),
         digest,
-        sleeping: false,
+        wait: diag::WAIT_NONE,
     };
+    if diag {
+        if reserve(&mut process, 1, 0).is_err() {
+            destroy(&space);
+            return Err("handles");
+        }
+        process.handles.insert(Object::Diag, rights::INSPECT).expect("a slot that was reserved");
+    }
     log!(
         "SK:KERNEL:SPAWN pid={} name={} class={} handles={}",
         pid,
         process.name(),
-        if process.class == sk_bootfs::CLASS_SYSTEM { "System" } else { "App" },
+        if system { "System" } else { "App" },
         process.handles.len()
     );
     state.processes.push(process);
@@ -257,21 +265,56 @@ pub fn spawn(entry: &Entry<'_>, file: &[u8], diag: bool) -> Result<u32, &'static
 
 // ---- End ------------------------------------------------------------------
 
-/// Ends the running process. The order matters (docs/10 section 8.3): the
-/// processor leaves the process's tables before any of them is freed,
-/// because a freed frame is overwritten at once.
+/// Gives `bytes` of kernel memory back to the process that paid for them. A
+/// process that has ended paid with its end.
+pub fn credit(pid: u64, bytes: u64) {
+    let index = usize::try_from(pid).ok().and_then(|pid| pid.checked_sub(1));
+    if let Some(process) = index.and_then(|index| state().processes.get_mut(index)).filter(|p| p.alive()) {
+        process.account.credit_bytes(bytes);
+    }
+}
+
+/// Whether the process has exited, crashed or been ended.
+pub fn has_ended(pid: u32) -> bool {
+    !process(pid).alive()
+}
+
+/// Closes every handle of a process, in slot order. Closing one can end
+/// channel ends, which wakes other threads and credits other processes; the
+/// table is not held across that.
+fn close_handles(pid: u32) {
+    let mut slot = 0;
+    while let Some((taken, object, _)) = process(pid).handles.take_from(slot) {
+        object::drop_object(object);
+        slot = taken + 1;
+    }
+}
+
+/// Call 2.
+pub fn exit(pid: u32, code: u32) -> ! {
+    log!("SK:KERNEL:EXIT pid={} name={} code={}", pid, process(pid).name(), code as i32);
+    process(pid).exit_code = code;
+    end(pid, false)
+}
+
+/// Ends the running process. The order matters (docs/10 section 8.3; docs/11
+/// section 8.10): its handles close first, in slot order; the processor
+/// leaves the process's tables before any of them is freed, because a freed
+/// frame is overwritten at once; whoever waits for the end is woken last.
 fn end(pid: u32, crashed: bool) -> ! {
     let process = process(pid);
     process.state = if crashed { diag::STATE_CRASHED } else { diag::STATE_EXITED };
-    process.sleeping = false;
+    process.wait = diag::WAIT_NONE;
     if process.budget.pending() != 0 {
         log!("SK:APP:DROPPED pid={} bytes={}", pid, process.budget.pending());
     }
+    close_handles(pid);
 
     sched::leave_address_space();
     // SAFETY: the kernel's own address space; the kernel half is the same
     // in both, so the kernel keeps running.
     unsafe { arch::write_cr3(virt::kernel_space().root) };
+    let process = self::process(pid);
     let frames = destroy(&process.space);
     assert!(
         frames == process.account.total(),
@@ -282,6 +325,7 @@ fn end(pid: u32, crashed: bool) -> ! {
     process.handles = Table::new(0);
     log!("SK:KERNEL:REAPED pid={} frames={}", pid, frames);
     state().change += 1;
+    object::changed(Object::Process(pid));
     sched::exit_current()
 }
 
@@ -357,170 +401,7 @@ pub fn on_tick(now: u64) {
     }
 }
 
-// ---- System calls -----------------------------------------------------------
-
-const OK: u64 = Status::Ok.as_return();
-const INVALID_ARGS: u64 = Status::InvalidArgs.as_return();
-const NO_MEMORY: u64 = Status::NoMemory.as_return();
-const BAD_HANDLE: u64 = Status::BadHandle.as_return();
-const ACCESS_DENIED: u64 = Status::AccessDenied.as_return();
-
-/// Vector 0x80 from ring 3: number in `RAX`, result in `RAX`. A number the
-/// kernel does not know is refused like a wrong argument (D-K-15).
-pub fn syscall(frame: &mut TrapFrame) {
-    let pid = sched::current_pid().expect("a system call without a process");
-    frame.rax = match frame.rax {
-        SYS_ABI_VERSION => ABI_VERSION,
-        SYS_DEBUG_WRITE => debug_write(pid, frame.rdi, frame.rsi),
-        SYS_EXIT => {
-            let code = frame.rdi as u32;
-            log!("SK:KERNEL:EXIT pid={} name={} code={}", pid, process(pid).name(), code as i32);
-            process(pid).exit_code = code;
-            end(pid, false)
-        }
-        SYS_YIELD => {
-            sched::yield_now();
-            OK
-        }
-        SYS_SLEEP => sleep(pid, frame.rdi),
-        SYS_CLOCK => timer::clock_ns(),
-        SYS_MEM_ALLOC => mem_alloc(pid, frame.rdi),
-        SYS_MEM_FREE => mem_free(pid, frame.rdi, frame.rsi),
-        SYS_HANDLE_CLOSE => handle_close(pid, frame.rdi),
-        SYS_DIAG_READ => {
-            let (bytes, cursor) = diag_read(pid, frame.rdi, frame.rsi, frame.rdx, frame.r10, frame.r8);
-            frame.rdx = cursor;
-            bytes
-        }
-        _ => INVALID_ARGS,
-    };
-}
-
-/// Copies from a physical address inside one frame.
-fn read_frame(phys: u64, out: &mut [u8]) {
-    // SAFETY: `usercopy` passes an address inside one frame of allocator
-    // memory that the program has mapped, with `out` no longer than the
-    // rest of that frame.
-    unsafe { ptr::copy_nonoverlapping(phys::direct(phys).cast_const(), out.as_mut_ptr(), out.len()) }
-}
-
-/// Copies to a physical address inside one frame.
-fn write_frame(phys: u64, bytes: &[u8]) {
-    // SAFETY: as `read_frame`; the program itself may write the page.
-    unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), phys::direct(phys), bytes.len()) }
-}
-
-/// Call 1: one line of at most 256 bytes for the system log.
-fn debug_write(pid: u32, addr: u64, len: u64) -> u64 {
-    if len > DEBUG_WRITE_MAX {
-        return INVALID_ARGS;
-    }
-    let process = process(pid);
-    let mut buffer = [0u8; DEBUG_WRITE_MAX as usize];
-    let text = &mut buffer[..len as usize];
-    let copied =
-        usercopy::copy_in(&process.space, &mut DirectMap, addr, text, &phys::is_memory, &mut read_frame);
-    if copied.is_err() {
-        return INVALID_ARGS;
-    }
-    if len == 0 {
-        return OK;
-    }
-    if let Some(bytes) = process.budget.roll(timer::ticks()) {
-        log!("SK:APP:DROPPED pid={} bytes={}", pid, bytes);
-    }
-    // A line over the budget is dropped whole and counted; the caller is
-    // not told (docs/10 section 8.1).
-    if process.budget.take(len) {
-        log!("SK:APP:OUT pid={} name={} | {}", pid, process.name(), AppText(text));
-    }
-    OK
-}
-
-/// Call 4: whole ticks, rounded up; no time at all is a `yield`.
-fn sleep(pid: u32, ns: u64) -> u64 {
-    let ticks = ns.div_ceil(TICK_NS);
-    if ticks == 0 {
-        sched::yield_now();
-        return OK;
-    }
-    process(pid).sleeping = true;
-    sched::sleep_current(timer::ticks().saturating_add(ticks));
-    process(pid).sleeping = false;
-    OK
-}
-
-/// Pages of a program's heap lie in this many pages from `USER_HEAP_BASE`:
-/// twice the limit, so that a search for a gap always ends.
-fn heap_span(process: &Process) -> u64 {
-    2 * process.limit_pages * PAGE
-}
-
-/// Call 6: fresh zeroed pages at the lowest address where they fit.
-fn mem_alloc(pid: u32, len: u64) -> u64 {
-    if len == 0 || len > MEM_ALLOC_MAX {
-        return INVALID_ARGS;
-    }
-    let pages = len.div_ceil(PAGE);
-    let process = process(pid);
-    let space = process.space;
-    let end = USER_HEAP_BASE + heap_span(process);
-    let mut base = USER_HEAP_BASE;
-    let mut clear = 0;
-    while clear < pages {
-        if base + pages * PAGE > end {
-            return NO_MEMORY;
-        }
-        if space.translate(&mut DirectMap, base + clear * PAGE).is_some() {
-            base += (clear + 1) * PAGE;
-            clear = 0;
-        } else {
-            clear += 1;
-        }
-    }
-    for page in 0..pages {
-        if map_page(&space, &mut process.account, Kind::Heap, base + page * PAGE, DATA).is_err() {
-            for done in 0..page {
-                unmap_heap_page(&space, &mut process.account, base + done * PAGE);
-            }
-            return NO_MEMORY;
-        }
-    }
-    base
-}
-
-fn unmap_heap_page(space: &Space, account: &mut Account, virt: u64) {
-    let frame = space.unmap_4k(&mut DirectMap, virt).expect("a heap page that is not mapped");
-    arch::invlpg(virt);
-    phys::free(frame);
-    account.credit(Kind::Heap, 1);
-}
-
-/// Call 7: every page of the range must have come from `mem_alloc`.
-fn mem_free(pid: u32, addr: u64, len: u64) -> u64 {
-    if addr % PAGE != 0 || len == 0 || len > MEM_ALLOC_MAX {
-        return INVALID_ARGS;
-    }
-    let pages = len.div_ceil(PAGE);
-    let process = process(pid);
-    let space = process.space;
-    // `addr` is the program's: the end of the range may not be computable.
-    let inside = addr >= USER_HEAP_BASE
-        && addr.checked_add(pages * PAGE).is_some_and(|end| end <= USER_HEAP_BASE + heap_span(process));
-    if !inside || (0..pages).any(|page| space.translate(&mut DirectMap, addr + page * PAGE).is_none()) {
-        return INVALID_ARGS;
-    }
-    for page in 0..pages {
-        unmap_heap_page(&space, &mut process.account, addr + page * PAGE);
-    }
-    OK
-}
-
-/// Call 8.
-fn handle_close(pid: u32, handle: u64) -> u64 {
-    let closed = u32::try_from(handle).ok().and_then(|value| process(pid).handles.remove(value).ok());
-    if closed.is_some() { OK } else { BAD_HANDLE }
-}
+// ---- Diagnostics ------------------------------------------------------------
 
 fn process_record(process: &Process) -> ProcessRecord {
     let counters = process.account.counters();
@@ -535,7 +416,7 @@ fn process_record(process: &Process) -> ProcessRecord {
         table_pages: counters.tables as u32,
         shared_pages: 0,
         state: process.state,
-        wait_reason: if process.sleeping { diag::WAIT_SLEEP } else { diag::WAIT_NONE },
+        wait_reason: process.wait,
         class: process.class,
         threads: u32::from(process.alive()),
         exit_code: process.exit_code,
@@ -575,37 +456,37 @@ fn totals(state: &State) -> Totals {
 
 /// Call 9 (docs/10 section 8.4). Returns the bytes written, always whole
 /// records, and the cursor for the next call: 0 when nothing is left.
-fn diag_read(pid: u32, handle: u64, kind: u64, cursor: u64, buf: u64, len: u64) -> (u64, u64) {
-    // The checks on a handle, in the order of docs/04 section 3: it exists,
-    // it names the right kind of object, it carries the right.
-    let process = process(pid);
-    let held = u32::try_from(handle).ok().and_then(|value| process.handles.get(value).ok());
-    let Some((object, held_rights)) = held else {
-        return (BAD_HANDLE, 0);
+pub fn diag_read(pid: u32, handle: u64, kind: u64, cursor: u64, buf: u64, len: u64) -> (u64, u64) {
+    let failed = |status: Status| (status.as_return(), 0);
+    // The checks on a handle, in the order of docs/11 section 8.1: it
+    // exists, it names the right kind of object, it carries the right.
+    let (object, held_rights) = match syscall::held(pid, handle) {
+        Ok(held) => held,
+        Err(status) => return failed(status),
     };
-    match object {
-        Object::Diag => {}
+    if object != Object::Diag {
+        return failed(Status::WrongType);
     }
     if held_rights & rights::INSPECT == 0 {
-        return (ACCESS_DENIED, 0);
+        return failed(Status::AccessDenied);
     }
     if kind == diag::KIND_CRASH_REGISTERS && held_rights & rights::INSPECT_REGISTERS == 0 {
-        return (ACCESS_DENIED, 0);
+        return failed(Status::AccessDenied);
     }
     let size = match kind {
         diag::KIND_PROCESSES => ProcessRecord::SIZE,
         diag::KIND_TOTALS => Totals::SIZE,
         diag::KIND_CRASHES => CrashRecord::SIZE,
         diag::KIND_CRASH_REGISTERS => diag::REGISTERS_SIZE,
-        _ => return (INVALID_ARGS, 0),
+        _ => return failed(Status::InvalidArgs),
     };
     if len > DIAG_READ_MAX || len < size as u64 {
-        return (INVALID_ARGS, 0);
+        return failed(Status::InvalidArgs);
     }
     // The program itself must be able to write the whole buffer.
-    let space = process.space;
-    if usercopy::check_pages(&space, &mut DirectMap, buf, len, true, &phys::is_memory).is_err() {
-        return (INVALID_ARGS, 0);
+    let space = process(pid).space;
+    if !syscall::can_write(&space, buf, len) {
+        return failed(Status::InvalidArgs);
     }
 
     let room = len as usize / size;
@@ -639,7 +520,7 @@ fn diag_read(pid: u32, handle: u64, kind: u64, cursor: u64, buf: u64, len: u64) 
         }
         _ => {
             let Some(registers) = state.crashes.get(cursor).and_then(|record| record.registers) else {
-                return (INVALID_ARGS, 0);
+                return failed(Status::InvalidArgs);
             };
             for (i, value) in registers.iter().enumerate() {
                 out[8 * i..8 * i + 8].copy_from_slice(&value.to_le_bytes());
@@ -647,10 +528,8 @@ fn diag_read(pid: u32, handle: u64, kind: u64, cursor: u64, buf: u64, len: u64) 
             used = size;
         }
     }
-    let written =
-        usercopy::copy_out(&space, &mut DirectMap, buf, &out[..used], &phys::is_memory, &mut write_frame);
-    if written.is_err() {
-        return (INVALID_ARGS, 0);
+    if syscall::copy_out(&space, buf, &out[..used]).is_err() {
+        return failed(Status::InvalidArgs);
     }
     (used as u64, next)
 }

@@ -130,6 +130,17 @@ impl<T: Copy> Table<T> {
         Ok(held)
     }
 
+    /// Closes the handle in the lowest slot at or after `slot` and returns
+    /// that slot with the object and its rights. A caller that passes the
+    /// returned slot plus one each time closes every handle in slot order,
+    /// without holding the table in between.
+    pub fn take_from(&mut self, slot: u32) -> Option<(u32, T, u32)> {
+        let index = (slot as usize..self.slots.len()).find(|&index| self.slots[index].held.is_some())?;
+        let (object, rights) = self.slots[index].held.take()?;
+        self.len -= 1;
+        Some((index as u32, object, rights))
+    }
+
     /// Every handle with its object and rights, in slot order.
     pub fn entries(&self) -> impl Iterator<Item = (u32, T, u32)> + '_ {
         self.slots.iter().enumerate().filter_map(|(index, slot)| {
@@ -157,6 +168,23 @@ mod tests {
         let mut table = Table::new(limit);
         table.grow().unwrap();
         table
+    }
+
+    #[test]
+    fn take_from_closes_the_handles_in_slot_order() {
+        let mut table = table(256);
+        let a = table.insert('a', 1).unwrap();
+        let b = table.insert('b', 2).unwrap();
+        let c = table.insert('c', 3).unwrap();
+        table.remove(b).unwrap();
+        assert_eq!(table.take_from(0), Some((0, 'a', 1)));
+        assert_eq!(table.take_from(1), Some((2, 'c', 3)));
+        assert_eq!(table.take_from(3), None);
+        assert_eq!(table.take_from(0), None);
+        assert!(table.is_empty());
+        assert_eq!((table.get(a), table.get(c)), (Err(BadHandle), Err(BadHandle)));
+        // A slot that was taken is given out again with a new generation.
+        assert_eq!(table.insert('d', 0), Ok(0x2000));
     }
 
     #[test]

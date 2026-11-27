@@ -65,6 +65,7 @@ pub fn run(name: &str, o: &TestOpts) -> Result<(), String> {
         "m2-kwrite" => boots(&[kwrite_boot]),
         "m2-kexec" => boots(&[kexec_boot]),
         "m2-badfs" => boots(&[badfs_boot]),
+        "m3-chan" => boots(&[chan_boot]),
         "m1" => check::require_present().and_then(|_| m1_suite(o)),
         "m2" => check::require_present().and_then(|_| m2_suite(o)),
         "all" => check::require_present().and_then(|_| m1_suite(o)).and_then(|_| m2_suite(o)),
@@ -638,6 +639,50 @@ fn hello_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String> {
             return Err(format!("REAPED frames={reaped}, expected {want} ({image_pages} image pages)"));
         }
         Ok(())
+    })();
+    report(o, name, round, &outcome, &kept, &verdict);
+    verdict
+}
+
+/// `m3-chan`, the check of step D of Milestone 3 (docs/11 section 11): one
+/// program sends itself a message with a handle through the kernel's
+/// channels. It exists until `init` starts the programs (step E).
+fn chan_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String> {
+    let name = "m3-chan";
+    let dir = cache_dir().join(name);
+    image::make(&dir, art, Some("qemu_exit=on test=m3-chan"), true)?;
+    let status = qemu::quit_after(
+        &Vm {
+            dir: &dir,
+            accel: o.accel,
+            timeout: Some(o.timeout),
+            serial: Serial::File,
+            gui: false,
+            monitor: true,
+            trace: false,
+            gdb: false,
+        },
+        "SK:KERNEL:TIMER_OK",
+    )?;
+    let raw = fs::read(dir.join("serial.log")).unwrap_or_default();
+    let (lines, firmware_lines) = sk_lines(crate::follow::whole(&raw));
+    let kept = keep_evidence(&dir, name, art, &lines)?;
+    let outcome = Outcome { status, lines, firmware_lines };
+    let lines = &outcome.lines;
+
+    let verdict = (|| {
+        expect_status(&outcome, 0)?;
+        for want in [
+            "SK:APP:OUT pid=1 name=chan-test | CHAN_OK",
+            "SK:KERNEL:EXIT pid=1 name=chan-test code=0",
+            "SK:KERNEL:REAPED pid=1 ",
+        ] {
+            if !lines.iter().any(|line| line.starts_with(want)) {
+                let said = lines.iter().find(|line| line.starts_with("SK:APP:OUT pid=1 "));
+                return Err(format!("no line `{want}`; the program said {said:?}"));
+            }
+        }
+        frames_add_up(lines)
     })();
     report(o, name, round, &outcome, &kept, &verdict);
     verdict

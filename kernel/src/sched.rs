@@ -20,7 +20,7 @@ use crate::arch::{self, Global};
 use crate::{tables, virt};
 
 /// The idle thread and the self-check thread besides one per process.
-const MAX_THREADS: usize = MAX_PROCESSES + 2;
+pub const MAX_THREADS: usize = MAX_PROCESSES + 2;
 const IDLE: usize = 0;
 
 #[derive(Clone, Copy)]
@@ -186,6 +186,28 @@ pub fn sleep_current(until: u64) {
     let state = state();
     state.queue.sleep(Tid(state.current as u32), until);
     reschedule(false);
+}
+
+/// The number of the running thread.
+pub fn current_tid() -> Tid {
+    Tid(state().current as u32)
+}
+
+/// The running thread leaves the processor until [`make_ready`] names it
+/// (docs/11 section 8.4): it is Waiting. What it waits for is recorded by
+/// the caller, in `object`.
+pub fn park() {
+    assert!(state().current != IDLE, "the idle thread cannot wait");
+    reschedule(false);
+}
+
+/// A thread that waited can run again: it goes to the back of the ready
+/// queue. A thread that has ended stays where it is.
+pub fn make_ready(tid: Tid) {
+    let state = state();
+    if state.threads[tid.0 as usize].alive {
+        state.queue.add(tid);
+    }
 }
 
 /// The running thread ends. Its stack stays, because this code runs on it.

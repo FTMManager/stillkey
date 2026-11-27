@@ -27,5 +27,6 @@ bin/prober-edge | program:prober-edge | prober-edge | Probe edge | app | 0 | -
 bin/prober-wtext | program:prober-wtext | prober-wtext | Probe wtext | app | 0 | -
 bin/prober-xstack | program:prober-xstack | prober-xstack | Probe xstack | app | 0 | -
 bin/prober-xheap | program:prober-xheap | prober-xheap | Probe xheap | app | 0 | -
+bin/chan-test | program:prober-chan-test | chan-test | Channel test | app | 0 | -
 bin/bad-elf | program:ticker | bad-elf | Refused image | app | 0 | corrupt:wx
 licenses/spleen.txt | file:assets/spleen-LICENSE | spleen-license | Spleen licence | app | 0 | -
