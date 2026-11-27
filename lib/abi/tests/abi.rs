@@ -134,6 +134,8 @@ fn audit_and_broker_figures() {
     assert_eq!((DENIED_PER_SECOND, AUDIT_PATH_MAX), (8, 128));
     assert_eq!((REQUESTS_PER_SECOND, GRANT_RECORDS, PERMD_RESTARTS_MAX), (8, 256, 5));
     assert_eq!((PIC_MASTER_MASK, CONSOLE_IRQ, CONSOLE_VECTOR), (0xEE, 4, 0x24));
+    assert_eq!((PIC_MASTER_MASK_KEYBOARD, INPUT_IRQ, INPUT_VECTOR, INPUT_RING), (0xEC, 1, 0x21, 256));
+    assert_eq!(PIC_MASTER_MASK_KEYBOARD, PIC_MASTER_MASK & !(1 << INPUT_IRQ));
 }
 
 #[test]

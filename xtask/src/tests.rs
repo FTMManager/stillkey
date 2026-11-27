@@ -1,8 +1,8 @@
 //! `test`: the acceptance tests of docs/07 section 9. `m1-unit`, `m1-repro`
 //! and `m1-screen` run once; `m1-boot`, `m1-panic`, `m1-pge`, `m1-reject`,
 //! `m1-serial` and `m1-stalekey` are the boot tests that `--repeat` repeats;
-//! `m1` is all of them. `m2` and `m3` are the suites of docs/10 and docs/11,
-//! and `all` is the three in a row.
+//! `m1` is all of them. `m2`, `m3` and `m4` are the suites of docs/10,
+//! docs/11 and docs/12, and `all` is the four in a row.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -18,7 +18,7 @@ pub const NAMES: &str =
     "m1-unit, m1-repro, m1-screen, m1-boot, m1-panic, m1-pge, m1-reject, m1-serial, m1-stalekey, m1, \
      m2-unit, m2-repro, m2-screen, m2-hello, m2-crash, m2-preempt, m2-prober, m2-kwrite, m2-kexec, m2-badfs, \
      m2, m3-unit, m3-grant, m3-dup, m3-prober, m3-brokerkill, m3-brokerloop, m3-table, m3-initexit, m3-shell, \
-     m3-frames, m3 or all";
+     m3-frames, m3, m4-nokbd, m4 or all";
 
 pub struct TestOpts {
     pub release: bool,
@@ -82,13 +82,16 @@ pub fn run(name: &str, o: &TestOpts) -> Result<(), String> {
         "m3-initexit" => boots(&[initexit_boot]),
         "m3-shell" => boots(&[shell::shell_boot]),
         "m3-frames" => boots(&[frames_boot]),
+        "m4-nokbd" => boots(&[nokbd_boot]),
         "m1" => check::require_present().and_then(|_| m1_suite(o)),
         "m2" => check::require_present().and_then(|_| m2_suite(o)),
         "m3" => check::require_present().and_then(|_| m3_suite(o)),
+        "m4" => check::require_present().and_then(|_| m4_suite(o)),
         "all" => check::require_present()
             .and_then(|_| m1_suite(o))
             .and_then(|_| m2_suite(o))
-            .and_then(|_| m3_suite(o)),
+            .and_then(|_| m3_suite(o))
+            .and_then(|_| m4_suite(o)),
         other => Err(format!("unknown test `{other}`: expected {NAMES}")),
     };
     // `m1-repro` always builds the release profile; neither it nor the host
@@ -413,6 +416,12 @@ fn m3_suite(o: &TestOpts) -> Result<(), String> {
     )
 }
 
+/// `m4`: the tests of stage 4a that exist so far (docs/12 section 10).
+fn m4_suite(o: &TestOpts) -> Result<(), String> {
+    let art = build::build(o.release)?;
+    repeated(o, &art, &[nokbd_boot])
+}
+
 // ---- m1-repro, m2-repro ----------------------------------------------------
 
 /// True if `needle` occurs in `haystack`.
@@ -705,6 +714,7 @@ fn boot_image(
         monitor: false,
         trace: false,
         gdb: false,
+        keyboard: true,
     })?;
     let raw = fs::read(dir.join("serial.log")).unwrap_or_default();
     let (lines, firmware_lines) = sk_lines(&raw);
@@ -765,6 +775,7 @@ fn hello_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String> {
             monitor: true,
             trace: false,
             gdb: false,
+            keyboard: true,
         },
         "SK:KERNEL:TIMER_OK",
     )?;
@@ -806,6 +817,41 @@ fn hello_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String> {
     verdict
 }
 
+/// `m4-nokbd` (docs/12 section 8.2): a machine without a keyboard
+/// controller. The kernel gives up after one wait, says so, leaves the
+/// keyboard's line masked, and the boot is that of `m2-hello`.
+fn nokbd_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String> {
+    let name = "m4-nokbd";
+    let dir = cache_dir().join(name);
+    image::make(&dir, art, Some("qemu_exit=on test=m2-hello"), true)?;
+    let vm = Vm {
+        dir: &dir,
+        accel: o.accel,
+        timeout: Some(o.timeout),
+        serial: Serial::File,
+        gui: false,
+        monitor: true,
+        trace: false,
+        gdb: false,
+        keyboard: false,
+    };
+    let status = qemu::quit_after(&vm, "SK:KERNEL:TIMER_OK")?;
+    let raw = fs::read(dir.join("serial.log")).unwrap_or_default();
+    let (lines, firmware_lines) = sk_lines(crate::follow::whole(&raw));
+    let kept = keep_evidence(&dir, name, art, &lines)?;
+    let outcome = Outcome { status, lines, firmware_lines };
+    let lines = &outcome.lines;
+    let verdict = (|| {
+        check_expect(lines, name)?;
+        // The harness ended the VM: the kernel neither panicked nor stopped.
+        expect_status(&outcome, 0)?;
+        loader_digest(lines, art)?;
+        frames_add_up(lines)
+    })();
+    report(o, name, round, &outcome, &kept, &verdict);
+    verdict
+}
+
 /// What `m3-frames` asks of the lines of its run, besides its expect file:
 /// the program the kernel's check started is started once, like the one
 /// `init` starts, and the two give back the same number of frames.
@@ -837,6 +883,7 @@ fn frames_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String> 
         monitor: true,
         trace: false,
         gdb: false,
+        keyboard: true,
     };
     let status = qemu::quit_after(&vm, "SK:KERNEL:TIMER_OK")?;
     let raw = fs::read(dir.join("serial.log")).unwrap_or_default();
@@ -1272,6 +1319,7 @@ fn screen_boot(o: &TestOpts, art: &Artifacts) -> Result<(), String> {
             monitor: true,
             trace: false,
             gdb: false,
+            keyboard: true,
         },
         "SK:KERNEL:M1_OK",
         &ppm,

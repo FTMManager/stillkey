@@ -713,6 +713,7 @@ pub fn scenario_of(
         monitor: true,
         trace: false,
         gdb: false,
+        keyboard: true,
     };
     let mut seen = Vec::new();
     let followed = follow::follow(
@@ -819,6 +820,7 @@ pub fn screen_boot(o: &TestOpts, art: &Artifacts) -> Result<(), String> {
             monitor: true,
             trace: false,
             gdb: false,
+            keyboard: true,
         },
         "SK:KERNEL:PANIC_END\r\n",
         &ppm,

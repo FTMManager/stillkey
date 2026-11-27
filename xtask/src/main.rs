@@ -30,7 +30,8 @@ usage: cargo xtask <command>
   image  [--release] [--cmdline \"<boot options>\"]
   run    [--release] [--accel kvm|tcg] [--cmdline \"<boot options>\"] [--gui] [--gdb] [--monitor] [--trace]
   test   <m1-unit|m1-repro|m1-screen|m1-boot|m1-panic|m1-pge|m1-reject|m1-serial|m1-stalekey|m1|m2-unit|m2-repro|m2-screen|m2-hello|m2-crash|m2-preempt|m2-prober|m2-kwrite|m2-kexec|m2-badfs|m2|
-          m3-unit|m3-grant|m3-dup|m3-prober|m3-brokerkill|m3-brokerloop|m3-table|m3-initexit|m3-shell|m3-frames|m3|all>
+          m3-unit|m3-grant|m3-dup|m3-prober|m3-brokerkill|m3-brokerloop|m3-table|m3-initexit|m3-shell|m3-frames|m3|
+          m4-nokbd|m4|all>
          [--release] [--repeat N] [--accel kvm|tcg] [--timeout SECONDS]
   clean";
 
@@ -101,6 +102,7 @@ fn run_interactive(args: &Args) -> Result<(), String> {
         monitor: args.monitor,
         trace: args.trace,
         gdb: args.gdb,
+        keyboard: true,
     })?;
     let keep = util::workspace_root().join("build").join("run");
     fs::create_dir_all(&keep).map_err(|e| e.to_string())?;

@@ -233,6 +233,14 @@ pub const PIC_MASTER_MASK: u8 = 0xEE;
 pub const CONSOLE_IRQ: u8 = 4;
 pub const CONSOLE_VECTOR: u8 = 0x24;
 
+/// The keyboard (docs/12 section 4): its ring of scan-code bytes, its line
+/// of the 8259, and the master mask when the controller answered and that
+/// line is open too.
+pub const INPUT_RING: usize = 256;
+pub const INPUT_IRQ: u8 = 1;
+pub const INPUT_VECTOR: u8 = 0x21;
+pub const PIC_MASTER_MASK_KEYBOARD: u8 = 0xEC;
+
 /// Who decided or caused an audit entry (docs/04 section 8).
 pub mod actor {
     pub const PROMPT: u32 = 1;

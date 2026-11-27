@@ -14,14 +14,14 @@ use stillkey_abi::{
     ABI_VERSION, DEBUG_WRITE_MAX, MEM_ALLOC_MAX, SYS_ABI_VERSION, SYS_CHANNEL_CREATE, SYS_CHANNEL_READ,
     SYS_CHANNEL_WRITE, SYS_CLOCK, SYS_CONSOLE_READ, SYS_DEBUG_WRITE, SYS_DIAG_NOTE, SYS_DIAG_READ, SYS_DIR_OPEN,
     SYS_EXIT, SYS_FILE_READ, SYS_FILE_STAT, SYS_GRANT_CREATE, SYS_GRANT_REVOKE, SYS_HANDLE_CLOSE,
-    SYS_HANDLE_DUPLICATE, SYS_MEM_ALLOC, SYS_MEM_FREE, SYS_MEMORY_CREATE, SYS_MEMORY_MAP, SYS_MEMORY_UNMAP,
-    SYS_PROCESS_KILL, SYS_PROCESS_SPAWN, SYS_SLEEP, SYS_WAIT, SYS_WAIT_MANY, SYS_YIELD, Status, TICK_NS,
-    USER_HEAP_BASE, actor, diag, rights,
+    SYS_HANDLE_DUPLICATE, SYS_INPUT_READ, SYS_MEM_ALLOC, SYS_MEM_FREE, SYS_MEMORY_CREATE, SYS_MEMORY_MAP,
+    SYS_MEMORY_UNMAP, SYS_PROCESS_KILL, SYS_PROCESS_SPAWN, SYS_SLEEP, SYS_WAIT, SYS_WAIT_MANY, SYS_YIELD, Status,
+    TICK_NS, USER_HEAP_BASE, actor, diag, rights,
 };
 
 use crate::proc::{self, DATA, Process};
 use crate::virt::DirectMap;
-use crate::{arch, audit, console_in, fsobj, grant, ipc, log, memory, object, phys, sched, timer};
+use crate::{arch, audit, console_in, fsobj, grant, input, ipc, log, memory, object, phys, sched, timer};
 
 const OK: u64 = Status::Ok.as_return();
 const INVALID_ARGS: u64 = Status::InvalidArgs.as_return();
@@ -87,6 +87,7 @@ pub fn syscall(frame: &mut TrapFrame) {
         SYS_DIAG_NOTE => audit::diag_note(pid, a, b, c, d),
         SYS_WAIT_MANY => ipc::wait_many(pid, a, b, c),
         SYS_CONSOLE_READ => console_in::console_read(pid, a, b, c),
+        SYS_INPUT_READ => input::input_read(pid, a, b, c),
         SYS_MEMORY_CREATE => memory::memory_create(pid, a),
         SYS_MEMORY_MAP => memory::memory_map(pid, a, b),
         SYS_MEMORY_UNMAP => memory::memory_unmap(pid, a, b),

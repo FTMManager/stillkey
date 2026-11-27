@@ -142,6 +142,39 @@ pub fn init_pit() {
     }
 }
 
+/// A tenth of a millisecond in counts of the 8254.
+const PAUSE_COUNTS: u16 = 119;
+/// The reads of the count one pause makes at most: a counter that stands
+/// still does not hold the kernel.
+const PAUSE_READS: u32 = 1000;
+
+/// The count of channel 0. It runs down from `PIT_DIVISOR` and starts
+/// again, whether or not its interrupt is taken.
+fn pit_count() -> u16 {
+    // SAFETY: the latch command of the 8254 and the two reads it asks for,
+    // in ring 0 with interrupts off, so nothing comes between them.
+    unsafe {
+        outb(PIT_COMMAND, 0x00); // latch the count of channel 0
+        let low = inb(PIT_CHANNEL0);
+        let high = inb(PIT_CHANNEL0);
+        u16::from_le_bytes([low, high])
+    }
+}
+
+/// Lets about a tenth of a millisecond pass, for a caller that waits for
+/// a device before the tick runs. `init_pit` has run. The time is the
+/// counter's, so it is the same on a fast and on a slow machine.
+pub fn pause() {
+    let start = pit_count();
+    for _ in 0..PAUSE_READS {
+        let now = pit_count();
+        let passed = if now <= start { start - now } else { start + (PIT_DIVISOR - now) };
+        if passed >= PAUSE_COUNTS {
+            return;
+        }
+    }
+}
+
 /// Boot step 20: lets the tick through. It is taken as soon as interrupts
 /// are on, which is when the first program starts or the kernel idles.
 pub fn start() {
@@ -151,7 +184,8 @@ pub fn start() {
 
 /// Lets line `line` of the master 8259 through; the other lines stay as
 /// they are. With the tick and the console the mask is
-/// `stillkey_abi::PIC_MASTER_MASK`.
+/// `stillkey_abi::PIC_MASTER_MASK`, and with the keyboard
+/// `PIC_MASTER_MASK_KEYBOARD`.
 pub fn unmask(line: u8) {
     // SAFETY: reads the mask of the master 8259 and writes it back with
     // one bit cleared, in ring 0 with interrupts off.

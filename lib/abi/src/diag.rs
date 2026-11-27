@@ -42,6 +42,8 @@ pub const WAIT_SLEEP: u32 = 1;
 pub const WAIT_CHANNEL: u32 = 2;
 pub const WAIT_PROCESS: u32 = 3;
 pub const WAIT_CONSOLE: u32 = 4;
+/// In `input_read`, for a key.
+pub const WAIT_INPUT: u32 = 5;
 
 /// `CrashRecord::flags`, bit 0: the kernel kept the registers of the crash.
 pub const CRASH_HAS_REGISTERS: u32 = 1;

@@ -16,6 +16,7 @@ mod fbcon;
 mod fsobj;
 mod grant;
 mod heap;
+mod input;
 mod ipc;
 mod log;
 mod lowmap;

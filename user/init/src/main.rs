@@ -517,12 +517,13 @@ fn rest() -> ! {
 
 fn main() -> i32 {
     // The kernel's message: the boot command line, the three handles of
-    // Milestone 3 and, when there is a screen to hand out, the framebuffer
-    // (docs/12 section 8.2), which stays open here.
+    // Milestone 3, the keyboard as the fourth and, when there is a screen
+    // to hand out, the framebuffer as the fifth (docs/12 section 8.2). The
+    // last two stay open here.
     let mut cmdline = [0u8; CMDLINE_MAX];
-    let mut handles = [0u32; 4];
+    let mut handles = [0u32; 5];
     let len = match channel_read(BOOTSTRAP, &mut cmdline, &mut handles) {
-        Ok((len, 3 | 4)) => len,
+        Ok((len, 4 | 5)) => len,
         other => {
             out!("SK:INIT:FAILED step=message result={:?}", other);
             return 1;

@@ -96,6 +96,7 @@ fn state_name(record: &ProcessRecord) -> &'static str {
         (diag::STATE_ALIVE, diag::WAIT_CHANNEL) => "waiting-channel",
         (diag::STATE_ALIVE, diag::WAIT_PROCESS) => "waiting-process",
         (diag::STATE_ALIVE, diag::WAIT_CONSOLE) => "waiting-console",
+        (diag::STATE_ALIVE, diag::WAIT_INPUT) => "waiting-input",
         (diag::STATE_ALIVE, _) => "waiting",
         (diag::STATE_EXITED, _) => "exited",
         (diag::STATE_CRASHED, _) => "crashed",

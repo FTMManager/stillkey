@@ -79,6 +79,8 @@ pub struct Vm<'a> {
     pub monitor: bool,
     pub trace: bool,
     pub gdb: bool,
+    /// `false`: the machine has no 8042 (docs/12 section 8.2).
+    pub keyboard: bool,
 }
 
 /// The program and arguments of docs/07 section 6 for `vm`. Also puts a fresh
@@ -97,9 +99,10 @@ fn command(vm: &Vm) -> Result<(String, Vec<String>), String> {
         args.extend(["-k".into(), "5".into(), seconds.to_string(), "qemu-system-x86_64".into()]);
     }
     let path = |p: &Path| p.to_str().map(str::to_string).ok_or("path is not UTF-8".to_string());
+    let machine = if vm.keyboard { "q35" } else { "q35,i8042=off" };
     args.extend(
         [
-            "-machine", "q35", "-accel", vm.accel.as_str(), "-cpu", "max", "-smp", "1", "-m", "256M",
+            "-machine", machine, "-accel", vm.accel.as_str(), "-cpu", "max", "-smp", "1", "-m", "256M",
             "-nodefaults", "-no-user-config",
         ]
         .map(String::from),

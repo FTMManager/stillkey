@@ -157,6 +157,8 @@ pub enum Object {
     Process(u32),
     Diag,
     Console,
+    /// The keyboard's ring of scan-code bytes; there is one.
+    Input,
     /// The place of a `Memory` object in `memory::Memories`.
     Memory(Ref),
 }
@@ -173,6 +175,7 @@ impl Object {
             Object::Process(_) => object::PROCESS,
             Object::Diag => object::DIAG,
             Object::Console => object::CONSOLE,
+            Object::Input => object::INPUT,
             Object::Memory(_) => object::MEMORY,
         }
     }
@@ -269,6 +272,7 @@ mod tests {
             (Object::Process(1), object::PROCESS),
             (Object::Diag, object::DIAG),
             (Object::Console, object::CONSOLE),
+            (Object::Input, object::INPUT),
             (Object::Memory(Ref { index: 2, generation: 5 }), object::MEMORY),
         ];
         for (thing, number) in all {

@@ -108,7 +108,7 @@ fn milestone_3_sizes_kinds_and_codes() {
     assert_eq!((GrantRecord::SIZE, AuditRecord::SIZE, HandleCounts::SIZE), (168, 216, 32));
     assert_eq!((FileStat::SIZE, AuditNote::SIZE), (80, 152));
     assert_eq!((KIND_GRANTS, KIND_AUDIT_MAIN, KIND_AUDIT_DENIED, KIND_HANDLE_COUNTS), (5, 6, 7, 8));
-    assert_eq!((WAIT_CHANNEL, WAIT_PROCESS, WAIT_CONSOLE), (2, 3, 4));
+    assert_eq!((WAIT_CHANNEL, WAIT_PROCESS, WAIT_CONSOLE, WAIT_INPUT), (2, 3, 4, 5));
     assert_eq!((GRANT_ACTIVE, GRANT_REVOKED, GRANT_RELEASED), (1, 2, 3));
     let kinds = [AUDIT_ASKED, AUDIT_DENIED, AUDIT_GRANTED, AUDIT_REVOKED, AUDIT_RELEASED, AUDIT_CRASHED, AUDIT_ENDED];
     assert_eq!(kinds, [1, 2, 3, 4, 5, 6, 7]);
