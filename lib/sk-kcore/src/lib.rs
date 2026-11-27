@@ -21,6 +21,7 @@ pub mod logfmt;
 pub mod memory;
 pub mod objects;
 pub mod paging;
+pub mod ps2;
 pub mod rxring;
 pub mod sched;
 pub mod usercopy;
