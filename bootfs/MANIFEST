@@ -32,6 +32,9 @@ bin/prober-edge | program:prober-edge | prober-edge | Probe edge | app | 0 | -
 bin/prober-wtext | program:prober-wtext | prober-wtext | Probe wtext | app | 0 | -
 bin/prober-xstack | program:prober-xstack | prober-xstack | Probe xstack | app | 0 | -
 bin/prober-xheap | program:prober-xheap | prober-xheap | Probe xheap | app | 0 | -
+bin/prober-copyout | program:prober-copyout | prober-copyout | Probe copyout | app | 0 | -
+bin/prober-chan-flood | program:prober-chan-flood | prober-chflood | Probe chan-flood | app | 0 | -
+bin/prober-ask-flood | program:prober-ask-flood | prober-askflood | Probe ask-flood | app | 0 | -
 bin/bad-elf | program:ticker | bad-elf | Refused image | app | 0 | corrupt:wx
 licenses/spleen.txt | file:assets/spleen-LICENSE | spleen-license | Spleen licence | app | 0 | -
 docs/welcome.txt | file:bootfs/docs/welcome.txt | welcome | Welcome | app | 0 | -

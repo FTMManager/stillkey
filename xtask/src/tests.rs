@@ -16,7 +16,7 @@ use crate::{bootfs, check, image, m2, m3, screen};
 pub const NAMES: &str =
     "m1-unit, m1-repro, m1-screen, m1-boot, m1-panic, m1-pge, m1-reject, m1-serial, m1-stalekey, m1, \
      m2-unit, m2-repro, m2-screen, m2-hello, m2-crash, m2-preempt, m2-prober, m2-kwrite, m2-kexec, m2-badfs, \
-     m2, m3-grant, m3-dup, m3-brokerkill, m3-brokerloop, m3-initexit or all";
+     m2, m3-grant, m3-dup, m3-prober, m3-brokerkill, m3-brokerloop, m3-table, m3-initexit or all";
 
 pub struct TestOpts {
     pub release: bool,
@@ -72,7 +72,9 @@ pub fn run(name: &str, o: &TestOpts) -> Result<(), String> {
         "m2-badfs" => boots(&[badfs_boot]),
         "m3-grant" => boots(&[m3::grant_boot]),
         "m3-dup" => boots(&[m3::dup_boot]),
+        "m3-prober" => boots(&[m3::prober_boot]),
         "m3-brokerkill" => boots(&[m3::brokerkill_boot]),
+        "m3-table" => boots(&[table_boot]),
         "m3-brokerloop" => boots(&[brokerloop_boot]),
         "m3-initexit" => boots(&[initexit_boot]),
         "m1" => check::require_present().and_then(|_| m1_suite(o)),
@@ -681,6 +683,27 @@ fn initexit_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String
     })();
     report(o, name, round, &outcome, &kept, &verdict);
     verdict
+}
+
+/// `m3-table` (docs/11 section 8.10): a boot has room for 64 processes. The
+/// 65th start is refused, by name, and the caller is told `NO_MEMORY`; the
+/// 64 that were started run and end as ever.
+fn table_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String> {
+    let count = |lines: &[String], start: &str| lines.iter().filter(|line| line.starts_with(start)).count();
+    // Every program that was started has ended and been cleaned up.
+    let enough = |lines: &[String]| count(lines, "SK:KERNEL:REAPED ") == 63;
+    let check = |lines: &[String], strays: &[String]| {
+        if let Some(stray) = strays.first() {
+            return Err(format!("a line that is neither the kernel's nor an audit line: {stray}"));
+        }
+        let words = ["SPAWN ", "SPAWN_REFUSED ", "EXIT ", "CRASH "];
+        let counts = words.map(|word| count(lines, &format!("SK:KERNEL:{word}")));
+        if counts != [64, 1, 63, 0] {
+            return Err(format!("starts, refusals, exits and crashes are {counts:?}, expected [64, 1, 63, 0]"));
+        }
+        Ok(())
+    };
+    m2::scenario(o, art, round, "m3-table", &enough, &check, &|_, log| m2::crashes_only(log))
 }
 
 /// `m3-brokerloop` (D-S-9): `permd` is ended six times. `init` starts a new

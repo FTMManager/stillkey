@@ -1,6 +1,6 @@
 //! What the Milestone 3 tests read from a run (docs/11 section 10): the
-//! `AUDIT` lines of the kernel's log, and the runs `test=m3` and
-//! `test=m3-dup`.
+//! `AUDIT` lines of the kernel's log, and the runs in which `notes` checks
+//! itself: `test=m3`, `m3-dup`, `m3-brokerkill` and `m3-prober`.
 
 use std::fs;
 
@@ -153,10 +153,8 @@ pub fn crashes_audited(log: &str) -> Result<(), String> {
     Ok(())
 }
 
-// ---- The runs `test=m3` and `test=m3-dup` ------------------------------------
+// ---- The runs in which `notes` checks itself --------------------------------
 
-/// `notes` is the fifth process of these runs (docs/11 section 7).
-const NOTES_PID: u64 = 5;
 const WELCOME: &str = "read /docs/welcome.txt";
 const SECRET: &str = "read /docs/secret.txt";
 const ABSENT: &str = "read /docs/absent.txt";
@@ -167,19 +165,36 @@ const LARGE: &str = "read /docs/large.bin";
 const PERMD_PID: u64 = 2;
 const SECOND_PERMD_PID: u64 = 6;
 
+/// The three probes of `m3-prober` (docs/11 section 9): PID and name.
+const COPYOUT: (u64, &str) = (5, "prober-copyout");
+const CHAN_FLOOD: (u64, &str) = (6, "prober-chflood");
+const ASK_FLOOD: (u64, &str) = (7, "prober-askflood");
+
 /// Which of the runs: the scenario's name, which is also the policy's,
-/// whether grants carry `DUPLICATE`, and whether `notes` has `permd` ended
-/// in the middle of the run (`m3-brokerkill`).
+/// whether grants carry `DUPLICATE`, whether `notes` has `permd` ended in
+/// the middle of the run (`m3-brokerkill`), and whether the three probes
+/// run before `notes` is started (`m3-prober`).
 #[derive(Clone, Copy)]
 pub struct Variant {
     pub scenario: &'static str,
     pub duplicate: bool,
     pub restart: bool,
+    pub flood: bool,
 }
 
-pub const M3: Variant = Variant { scenario: "m3", duplicate: false, restart: false };
-pub const M3_DUP: Variant = Variant { scenario: "m3-dup", duplicate: true, restart: false };
-pub const M3_BROKERKILL: Variant = Variant { scenario: "m3-brokerkill", duplicate: false, restart: true };
+const PLAIN: Variant = Variant { scenario: "m3", duplicate: false, restart: false, flood: false };
+pub const M3: Variant = PLAIN;
+pub const M3_DUP: Variant = Variant { scenario: "m3-dup", duplicate: true, ..PLAIN };
+pub const M3_BROKERKILL: Variant = Variant { scenario: "m3-brokerkill", restart: true, ..PLAIN };
+pub const M3_PROBER: Variant = Variant { scenario: "m3-prober", flood: true, ..PLAIN };
+
+impl Variant {
+    /// `notes` is the fifth process of a run (docs/11 section 7), and the
+    /// eighth where the three probes come before it.
+    pub fn notes_pid(&self) -> u64 {
+        if self.flood { 8 } else { 5 }
+    }
+}
 
 /// The files of the image that the run reads or must not show.
 pub struct Files {
@@ -325,10 +340,89 @@ fn audit_sequence(entries: &[AuditLine], wanted: &[Want], pid: u64, name: &str) 
     Ok(ids)
 }
 
-/// Everything section 10 asks of a run of `test=m3` or `test=m3-dup`, from
+/// What section 10 asks of the three probes of `m3-prober`: the line of
+/// each, that two of them ended and the flood of channels stayed, and that
+/// the flood of requests left at most eight entries of a kind in a second.
+/// `others` are the audit entries that are not about `notes`.
+fn check_probes(lines: &[String], apps: &[AppLine<'_>], others: &[AuditLine], policy: &str) -> Result<(), String> {
+    let printed = |(pid, name): (u64, &str)| -> Vec<&str> {
+        apps.iter().filter(|app| app.pid == pid && app.name == name).map(|app| app.text).collect()
+    };
+    let lines_of = [
+        (COPYOUT, "PROBE copyout text=INVALID_ARGS ac=INVALID_ARGS data=16"),
+        (ASK_FLOOD, "PROBE ask-flood sent=1000 denied=1000 other=0"),
+    ];
+    for (probe, want) in lines_of {
+        let got = printed(probe);
+        if got != [want] {
+            return Err(format!("{} printed {got:?}, expected `{want}`", probe.1));
+        }
+        let exit = format!("SK:KERNEL:EXIT pid={} name={} code=0", probe.0, probe.1);
+        if !lines.contains(&exit) {
+            return Err(format!("no line `{exit}`"));
+        }
+    }
+
+    let start = "PROBE chan-flood channels=127 create=NO_MEMORY small=64 write=NO_MEMORY big=";
+    let end = " big_write=NO_MEMORY";
+    let got = printed(CHAN_FLOOD);
+    let big = match got.as_slice() {
+        [line] => line.strip_prefix(start).and_then(|rest| rest.strip_suffix(end)).and_then(number),
+        _ => None,
+    };
+    if !big.is_some_and(|big| (200..=255).contains(&big)) {
+        return Err(format!("{} printed {got:?}, expected `{start}<200 to 255>{end}`", CHAN_FLOOD.1));
+    }
+    // It holds what it took for as long as the run lasts.
+    let pid = format!(" pid={} ", CHAN_FLOOD.0);
+    let ends = ["SK:KERNEL:EXIT", "SK:KERNEL:CRASH", "SK:KERNEL:KILLED", "SK:KERNEL:REAPED"];
+    if let Some(line) = lines.iter().find(|line| ends.iter().any(|end| line.starts_with(end)) && line.contains(&pid)) {
+        return Err(format!("the flood of channels did not stay in place: {line}"));
+    }
+
+    let (mut asked, mut denied) = (0u64, 0u64);
+    for entry in others {
+        let about = (entry.pid, entry.name.as_str()) == ASK_FLOOD
+            && entry.grant.is_none()
+            && entry.object.starts_with("read /docs/none-")
+            && entry.object.ends_with(".txt");
+        let by = (entry.actor.as_str(), entry.reason.as_deref());
+        let known = match entry.kind.as_str() {
+            "asked" => {
+                asked += 1;
+                by == ("permd", None)
+            }
+            "denied" => {
+                denied += 1;
+                by == (policy, None) || by == ("permd", Some("busy"))
+            }
+            _ => false,
+        };
+        if !about || !known {
+            return Err(format!("an audit entry that the run should not have: seq={} kind={}", entry.seq, entry.kind));
+        }
+    }
+    if asked == 0 || denied == 0 {
+        return Err(format!("the flood of requests left {asked} `asked` and {denied} `denied` lines"));
+    }
+    // The kernel counts its seconds from the first refusal, and `permd`
+    // from the first request, so the whole seconds between the first and the
+    // last line bound how many seconds of either the lines can lie in.
+    let seconds = (others[others.len() - 1].t - others[0].t) / 1000;
+    let most = 8 * (seconds + 1);
+    if asked > most || denied > most {
+        return Err(format!(
+            "the flood of requests left {asked} `asked` and {denied} `denied` lines, more than {most} of a kind"
+        ));
+    }
+    Ok(())
+}
+
+/// Everything section 10 asks of a run in which `notes` checks itself, from
 /// its `SK:` lines and its whole log.
 pub fn check_grant_run(lines: &[String], log: &str, v: &Variant, files: &Files) -> Result<(), String> {
     let apps = app_lines(lines);
+    let notes_pid = v.notes_pid();
 
     // Whether `permd` was ended and started again, each once or not at all.
     let killed: Vec<&String> = lines.iter().filter(|line| line.starts_with("SK:KERNEL:KILLED ")).collect();
@@ -357,14 +451,16 @@ pub fn check_grant_run(lines: &[String], log: &str, v: &Variant, files: &Files) 
     if let Some(extra) = printed.get(expected.len()) {
         return Err(format!("notes printed a line too many: `{extra}`"));
     }
-    if apps.iter().any(|app| app.name == "notes" && app.pid != NOTES_PID) {
-        return Err(format!("a line of notes that is not from pid {NOTES_PID}"));
+    if apps.iter().any(|app| app.name == "notes" && app.pid != notes_pid) {
+        return Err(format!("a line of notes that is not from pid {notes_pid}"));
     }
 
     // The audit log, entry by entry. All entries are about `notes`, but for
-    // the end of `permd` where the run has one.
+    // the end of `permd` where the run has one, and for the flood of
+    // requests where the run has that.
+    let policy = format!("policy:{}", v.scenario);
     let (entries, others): (Vec<AuditLine>, Vec<AuditLine>) =
-        audit_lines(log)?.into_iter().partition(|entry| entry.pid == NOTES_PID);
+        audit_lines(log)?.into_iter().partition(|entry| entry.pid == notes_pid);
     let ended = others.iter().find(|entry| {
         v.restart
             && entry.kind == "ended"
@@ -372,10 +468,11 @@ pub fn check_grant_run(lines: &[String], log: &str, v: &Variant, files: &Files) 
             && (entry.grant, entry.object.as_str()) == (None, "-")
             && (entry.actor.as_str(), entry.reason.as_deref()) == ("init", None)
     });
-    if let Some(other) = others.iter().find(|other| ended.is_none_or(|ended| ended.seq != other.seq)) {
+    if v.flood {
+        check_probes(lines, &apps, &others, &policy)?;
+    } else if let Some(other) = others.iter().find(|other| ended.is_none_or(|ended| ended.seq != other.seq)) {
         return Err(format!("an audit entry that the run should not have: seq={} kind={}", other.seq, other.kind));
     }
-    let policy = format!("policy:{}", v.scenario);
     let wanted = if v.restart {
         vec![
             want("asked", WELCOME, "permd", None, None),
@@ -400,7 +497,7 @@ pub fn check_grant_run(lines: &[String], log: &str, v: &Variant, files: &Files) 
             want("granted", WELCOME, &policy, None, Some(2)),
         ]
     };
-    let ids = audit_sequence(&entries, &wanted, NOTES_PID, "notes")?;
+    let ids = audit_sequence(&entries, &wanted, notes_pid, "notes")?;
     // Then, when `notes` has ended, one `released` for each of its grants,
     // the revoked one included, in the order its handles closed.
     let released = &entries[wanted.len()..];
@@ -411,7 +508,7 @@ pub fn check_grant_run(lines: &[String], log: &str, v: &Variant, files: &Files) 
     };
     for entry in released {
         let plain = entry.kind == "released"
-            && (entry.pid, entry.name.as_str()) == (NOTES_PID, "notes")
+            && (entry.pid, entry.name.as_str()) == (notes_pid, "notes")
             && entry.actor == "kernel"
             && entry.reason.is_none();
         let found = left.iter().position(|&(id, object)| plain && entry.grant == Some(id) && entry.object == object);
@@ -459,7 +556,7 @@ pub fn check_grant_run(lines: &[String], log: &str, v: &Variant, files: &Files) 
             );
         }
     }
-    let exit = format!("SK:KERNEL:EXIT pid={NOTES_PID} name=notes code=0");
+    let exit = format!("SK:KERNEL:EXIT pid={notes_pid} name=notes code=0");
     let exit_at = place("EXIT line of notes", log_lines.iter().position(|line| *line == exit))?;
     for (at, line) in log_lines.iter().enumerate() {
         if let Some(entry) = AuditLine::parse(line) {
@@ -500,7 +597,7 @@ pub fn check_grant_run(lines: &[String], log: &str, v: &Variant, files: &Files) 
 fn grant_run(o: &TestOpts, art: &Artifacts, round: u32, v: &'static Variant) -> Result<(), String> {
     let files = Files::of_workspace()?;
     // `notes` has ended and been cleaned up, and the ticker has gone on.
-    let reaped = format!("SK:KERNEL:REAPED pid={NOTES_PID} ");
+    let reaped = format!("SK:KERNEL:REAPED pid={} ", v.notes_pid());
     let enough = |lines: &[String]| {
         lines
             .iter()
@@ -529,6 +626,12 @@ pub fn dup_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String>
 /// `permd` that `init` starts in its place serves the next request.
 pub fn brokerkill_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String> {
     grant_run(o, art, round, &M3_BROKERKILL)
+}
+
+/// `m3-prober`: three probes run into their limits, and `notes` is served
+/// as in `m3` while one of them still holds all it could take.
+pub fn prober_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String> {
+    grant_run(o, art, round, &M3_PROBER)
 }
 
 #[cfg(test)]
@@ -697,6 +800,28 @@ mod run_tests {
     struct Log {
         lines: Vec<String>,
         seq: u64,
+        /// The PID of `notes`.
+        pid: u64,
+        /// Milliseconds added to the time of every later entry.
+        late: u64,
+    }
+
+    /// One way the probes' part of a run of `m3-prober` can be wrong.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Flood {
+        None,
+        CopyoutWrote,
+        CopyoutNotEnded,
+        ChannelsFew,
+        ChannelsLineTwice,
+        ChannelsGone,
+        RequestsAnswered,
+        RequestsNotEnded,
+        NineInASecond,
+        NineInTwoSeconds,
+        NoEntries,
+        Granted,
+        OtherPath,
     }
 
     impl Log {
@@ -705,7 +830,7 @@ mod run_tests {
         }
 
         fn notes(&mut self, text: &str) {
-            self.lines.push(format!("SK:APP:OUT pid=5 name=notes | {text}"));
+            self.lines.push(format!("SK:APP:OUT pid={} name=notes | {text}", self.pid));
         }
 
         fn audit(&mut self, kind: &str, grant: Option<u64>, object: &str, actor: &str, reason: Option<&str>) {
@@ -713,19 +838,103 @@ mod run_tests {
             let grant = grant.map_or("-".to_string(), |id| id.to_string());
             let reason = reason.map_or(String::new(), |why| format!(" reason={why}"));
             self.lines.push(format!(
-                "AUDIT seq={} t={} kind={kind} pid=5 name=notes grant={grant} object=\"{object}\" actor={actor}{reason}",
+                "AUDIT seq={} t={} kind={kind} pid={} name=notes grant={grant} object=\"{object}\" actor={actor}{reason}",
                 self.seq,
-                3000 + 10 * self.seq
+                3000 + 10 * self.seq + self.late,
+                self.pid
             ));
+        }
+
+        /// An entry about the flood of requests.
+        fn flood(&mut self, kind: &str, object: &str, actor: &str) {
+            self.seq += 1;
+            let grant = if kind == "granted" { "9" } else { "-" };
+            self.lines.push(format!(
+                "AUDIT seq={} t={} kind={kind} pid=7 name=prober-askflood grant={grant} object=\"{object}\" actor={actor}",
+                self.seq,
+                3000 + 10 * self.seq + self.late
+            ));
+        }
+
+        /// The three probes of `m3-prober`, from their start to the point
+        /// where `notes` is started.
+        fn probes(&mut self, flaw: Flood) {
+            self.sk("SK:KERNEL:SPAWN pid=5 name=prober-copyout class=App handles=1");
+            self.sk("SK:KERNEL:SPAWN pid=6 name=prober-chflood class=App handles=1");
+            self.sk("SK:KERNEL:SPAWN pid=7 name=prober-askflood class=App handles=1");
+            self.sk(match flaw {
+                Flood::CopyoutWrote => {
+                    "SK:APP:OUT pid=5 name=prober-copyout | PROBE copyout text=16 ac=INVALID_ARGS data=16"
+                }
+                _ => "SK:APP:OUT pid=5 name=prober-copyout | PROBE copyout text=INVALID_ARGS ac=INVALID_ARGS data=16",
+            });
+            if flaw != Flood::CopyoutNotEnded {
+                self.sk("SK:KERNEL:EXIT pid=5 name=prober-copyout code=0");
+            }
+            let big = if flaw == Flood::ChannelsFew { 199 } else { 240 };
+            let channels = format!(
+                "SK:APP:OUT pid=6 name=prober-chflood | PROBE chan-flood channels=127 create=NO_MEMORY small=64 \
+                 write=NO_MEMORY big={big} big_write=NO_MEMORY"
+            );
+            self.sk(&channels);
+            if flaw == Flood::ChannelsLineTwice {
+                self.sk(&channels);
+            }
+            if flaw == Flood::ChannelsGone {
+                self.sk("SK:KERNEL:CRASH pid=6 name=prober-chflood vector=14 addr=0x0 rip=0x400071 error=0x6");
+            }
+            let pairs = match flaw {
+                Flood::NoEntries => 0,
+                Flood::NineInASecond | Flood::NineInTwoSeconds => 9,
+                _ => 7,
+            };
+            for at in 0..pairs {
+                // The ninth pair comes a second and more after the first.
+                if flaw == Flood::NineInTwoSeconds && at == 8 {
+                    self.late = 1000;
+                }
+                let object = match flaw {
+                    Flood::OtherPath if at == 3 => "read /docs/secret.txt".to_string(),
+                    _ => format!("read /docs/none-{at}.txt"),
+                };
+                self.flood("asked", &object, "permd");
+                let granted = flaw == Flood::Granted && at == 3;
+                self.flood(if granted { "granted" } else { "denied" }, &object, "policy:m3-prober");
+            }
+            if flaw != Flood::NoEntries {
+                self.seq += 1;
+                self.lines.push(format!(
+                    "AUDIT seq={} t={} kind=denied pid=7 name=prober-askflood grant=- \
+                     object=\"read /docs/none-8.txt\" actor=permd reason=busy",
+                    self.seq,
+                    3000 + 10 * self.seq + self.late
+                ));
+            }
+            self.sk(match flaw {
+                Flood::RequestsAnswered => {
+                    "SK:APP:OUT pid=7 name=prober-askflood | PROBE ask-flood sent=1000 denied=999 other=1"
+                }
+                _ => "SK:APP:OUT pid=7 name=prober-askflood | PROBE ask-flood sent=1000 denied=1000 other=0",
+            });
+            if flaw != Flood::RequestsNotEnded {
+                self.sk("SK:KERNEL:EXIT pid=7 name=prober-askflood code=0");
+            }
         }
     }
 
     /// A run of `v` as the serial log holds it, with one flaw or none.
     fn run(v: &Variant, flaw: Flaw) -> (Vec<String>, String) {
+        run_with(v, flaw, Flood::None)
+    }
+
+    /// The same, with one flaw or none in the part of the probes, where the
+    /// run has them.
+    fn run_with(v: &Variant, flaw: Flaw, flood: Flood) -> (Vec<String>, String) {
         let policy = format!("policy:{}", v.scenario);
         let policy_line = format!("SK:APP:OUT pid=2 name=permd | SK:PERMD:POLICY name={}", v.scenario);
         let expected = notes_lines(v, &files());
-        let mut log = Log { lines: Vec::new(), seq: 0 };
+        let pid = v.notes_pid();
+        let mut log = Log { lines: Vec::new(), seq: 0, pid, late: 0 };
         let third = if flaw == Flaw::GrantIdReused { 1 } else { 3 };
 
         log.sk("SK:KERNEL:SPAWN pid=1 name=init class=System handles=1");
@@ -733,12 +942,15 @@ mod run_tests {
         log.sk("SK:KERNEL:SPAWN pid=2 name=permd class=System handles=1");
         log.sk("SK:KERNEL:SPAWN pid=3 name=shell class=System handles=1");
         log.sk("SK:KERNEL:SPAWN pid=4 name=ticker class=App handles=1");
-        log.sk("SK:KERNEL:SPAWN pid=5 name=notes class=App handles=1");
         log.sk("SK:APP:OUT pid=1 name=init | SK:INIT:RUNNING");
         if flaw != Flaw::PolicyLineLate {
             log.sk(&policy_line);
         }
         log.sk("SK:APP:OUT pid=3 name=shell | SK:SHELL:READY");
+        if v.flood {
+            log.probes(flood);
+        }
+        log.sk(&format!("SK:KERNEL:SPAWN pid={pid} name=notes class=App handles=1"));
         for line in &expected[..3] {
             log.notes(line);
         }
@@ -801,7 +1013,7 @@ mod run_tests {
         if flaw == Flaw::ReleasedBeforeExit {
             log.audit("released", Some(1), WELCOME, "kernel", None);
         }
-        log.sk("SK:KERNEL:EXIT pid=5 name=notes code=0");
+        log.sk(&format!("SK:KERNEL:EXIT pid={pid} name=notes code=0"));
         if flaw != Flaw::ReleasedBeforeExit {
             log.audit("released", Some(1), WELCOME, "kernel", None);
         }
@@ -812,7 +1024,7 @@ mod run_tests {
         if flaw == Flaw::ReleasedTwice {
             log.audit("released", Some(2), LARGE, "kernel", None);
         }
-        log.sk("SK:KERNEL:REAPED pid=5 frames=40");
+        log.sk(&format!("SK:KERNEL:REAPED pid={pid} frames=40"));
         let sk = log.lines.iter().filter(|line| line.starts_with("SK:")).cloned().collect();
         (sk, log.lines.join("\r\n") + "\r\n")
     }
@@ -891,7 +1103,7 @@ mod run_tests {
         let policy = "policy:m3-brokerkill";
         let policy_text = "SK:PERMD:POLICY name=m3-brokerkill";
         let expected = notes_lines(v, &files());
-        let mut log = Log { lines: Vec::new(), seq: 0 };
+        let mut log = Log { lines: Vec::new(), seq: 0, pid: 5, late: 0 };
         let ended = |log: &mut Log, actor: &str| {
             log.seq += 1;
             log.lines.push(format!(
@@ -1010,6 +1222,60 @@ mod run_tests {
         lines.push("SK:KERNEL:KILLED pid=2 name=permd".to_string());
         let error = check_grant_run(&lines, &log, &M3, &files()).unwrap_err();
         assert!(error.contains("a line the run should not have"), "{error}");
+    }
+
+    #[test]
+    fn a_run_with_the_three_probes_passes() {
+        assert_eq!(verdict(&M3_PROBER, Flaw::None), Ok(()));
+        // The probes are no part of a run of `m3`, and must be in theirs.
+        let (lines, log) = run(&M3_PROBER, Flaw::None);
+        assert!(check_grant_run(&lines, &log, &M3, &files()).is_err());
+        let (lines, log) = run(&M3, Flaw::None);
+        assert!(check_grant_run(&lines, &log, &M3_PROBER, &files()).is_err());
+    }
+
+    #[test]
+    fn what_notes_must_show_is_asked_of_the_run_with_the_probes_too() {
+        let flaws = [
+            (Flaw::NotesLineWrong, "notes printed `N08 delegate duplicate=OK"),
+            (Flaw::GrantIdReused, "was used before"),
+            (Flaw::ReleasedMissing, "no `released` audit entry for grant"),
+            (Flaw::RevokeLineOtherGrant, "permd printed"),
+            (Flaw::SecretInLog, "secret.txt is in the log"),
+            (Flaw::TickerGap, "expected `tick 2`"),
+        ];
+        for (flaw, why) in flaws {
+            let error = verdict(&M3_PROBER, flaw).expect_err(why);
+            assert!(error.contains(why), "expected `{why}`, got `{error}`");
+        }
+    }
+
+    #[test]
+    fn each_flaw_of_the_probes_fails_the_run_for_its_own_reason() {
+        let flaws = [
+            (Flood::CopyoutWrote, "prober-copyout printed"),
+            (Flood::CopyoutNotEnded, "no line `SK:KERNEL:EXIT pid=5 name=prober-copyout code=0`"),
+            (Flood::ChannelsFew, "prober-chflood printed"),
+            (Flood::ChannelsLineTwice, "prober-chflood printed"),
+            (Flood::ChannelsGone, "the flood of channels did not stay in place"),
+            (Flood::RequestsAnswered, "prober-askflood printed"),
+            (Flood::RequestsNotEnded, "no line `SK:KERNEL:EXIT pid=7 name=prober-askflood code=0`"),
+            (Flood::NineInASecond, "left 9 `asked` and 10 `denied` lines, more than 8 of a kind"),
+            (Flood::NoEntries, "left 0 `asked` and 0 `denied` lines"),
+            (Flood::Granted, "should not have: seq=8 kind=granted"),
+            (Flood::OtherPath, "should not have: seq=7 kind=asked"),
+        ];
+        for (flood, why) in flaws {
+            let (lines, log) = run_with(&M3_PROBER, Flaw::None, flood);
+            let error = check_grant_run(&lines, &log, &M3_PROBER, &files()).expect_err(why);
+            assert!(error.contains(why), "expected `{why}`, got `{error}`");
+        }
+    }
+
+    #[test]
+    fn nine_requests_are_looked_at_when_they_reach_into_a_second_second() {
+        let (lines, log) = run_with(&M3_PROBER, Flaw::None, Flood::NineInTwoSeconds);
+        assert_eq!(check_grant_run(&lines, &log, &M3_PROBER, &files()), Ok(()));
     }
 
     #[test]

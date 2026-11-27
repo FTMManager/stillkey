@@ -8,8 +8,8 @@
 #![no_main]
 
 use libstill::abi::msg::{
-    EVENT_KILL_BROKER, EVENT_REVOKE_WELCOME, LAUNCH_SELF_TEST, MAX_MESSAGE, Msg, SCENARIO_M3, SCENARIO_M3_BROKERKILL,
-    SCENARIO_M3_BROKERLOOP, SCENARIO_M3_DUP, SCENARIO_NONE,
+    EVENT_FLOOD_IN_PLACE, EVENT_KILL_BROKER, EVENT_REVOKE_WELCOME, LAUNCH_SELF_TEST, MAX_MESSAGE, Msg, SCENARIO_M3,
+    SCENARIO_M3_BROKERKILL, SCENARIO_M3_BROKERLOOP, SCENARIO_M3_DUP, SCENARIO_M3_PROBER, SCENARIO_NONE,
 };
 use libstill::abi::rights::{EXECUTE, GRANT, INSPECT, LOOKUP, READ, TRANSFER, WRITE};
 use libstill::abi::signals::{EXITED, PEER_CLOSED, READABLE};
@@ -55,33 +55,51 @@ struct Program {
     role: Role,
     /// The flags of its launch message.
     flags: u32,
+    /// The programs a row holds back are started when this one has ended.
+    awaited: bool,
+}
+
+const fn program(path: &'static str, role: Role) -> Program {
+    Program { path, role, flags: 0, awaited: false }
 }
 
 const fn app(path: &'static str) -> Program {
-    Program { path, role: Role::App, flags: 0 }
+    program(path, Role::App)
 }
 
 /// An app that runs its self-test.
 const fn tested(path: &'static str) -> Program {
-    Program { path, role: Role::App, flags: LAUNCH_SELF_TEST }
+    Program { flags: LAUNCH_SELF_TEST, ..app(path) }
 }
 
-const INSPECTOR: Program = Program { path: "bin/inspector", role: Role::Inspector, flags: 0 };
-const PERMD: Program = Program { path: "bin/permd", role: Role::Permd, flags: 0 };
-const SHELL: Program = Program { path: "bin/shell", role: Role::Shell, flags: 0 };
+/// An app whose end the rest of its row waits for.
+const fn awaited(path: &'static str) -> Program {
+    Program { awaited: true, ..app(path) }
+}
+
+const INSPECTOR: Program = program("bin/inspector", Role::Inspector);
+const PERMD: Program = program("bin/permd", Role::Permd);
+const SHELL: Program = program("bin/shell", Role::Shell);
 
 /// A row of the table: the `test=` word that selects it, the scenario its
-/// launch messages name, and the programs it starts, in this order.
+/// launch messages name, the programs it starts, in this order, and those
+/// it starts later: when every program it waits for has ended and one that
+/// stays has said that its flood is in place (docs/11 section 9).
 struct Row {
     name: &'static str,
     scenario: u32,
     programs: &'static [Program],
+    later: &'static [Program],
 }
 
 /// Runs without a `test=` word that names a row: `permd` has no policy, and
 /// a person decides at the shell.
-const DEFAULT: Row =
-    Row { name: "default", scenario: SCENARIO_NONE, programs: &[PERMD, SHELL, app("bin/ticker"), app("bin/notes")] };
+const DEFAULT: Row = Row {
+    name: "default",
+    scenario: SCENARIO_NONE,
+    programs: &[PERMD, SHELL, app("bin/ticker"), app("bin/notes")],
+    later: &[],
+};
 
 /// `init` starts nothing, says so and ends (docs/11 section 10).
 const EXIT: &str = "m3-initexit";
@@ -90,16 +108,43 @@ const EXIT: &str = "m3-initexit";
 const GRANT_RUN: &[Program] = &[PERMD, SHELL, app("bin/ticker"), tested("bin/notes")];
 
 const ROWS: &[Row] = &[
-    Row { name: "m3", scenario: SCENARIO_M3, programs: GRANT_RUN },
-    Row { name: "m3-dup", scenario: SCENARIO_M3_DUP, programs: GRANT_RUN },
-    Row { name: "m3-brokerkill", scenario: SCENARIO_M3_BROKERKILL, programs: GRANT_RUN },
-    Row { name: "m3-brokerloop", scenario: SCENARIO_M3_BROKERLOOP, programs: GRANT_RUN },
-    Row { name: EXIT, scenario: SCENARIO_NONE, programs: &[] },
+    Row { name: "m3", scenario: SCENARIO_M3, programs: GRANT_RUN, later: &[] },
+    Row { name: "m3-dup", scenario: SCENARIO_M3_DUP, programs: GRANT_RUN, later: &[] },
+    Row { name: "m3-brokerkill", scenario: SCENARIO_M3_BROKERKILL, programs: GRANT_RUN, later: &[] },
+    Row { name: "m3-brokerloop", scenario: SCENARIO_M3_BROKERLOOP, programs: GRANT_RUN, later: &[] },
+    // Three probes run into their limits. `notes` checks itself when two
+    // have ended and the third holds all it could take.
+    Row {
+        name: "m3-prober",
+        scenario: SCENARIO_M3_PROBER,
+        programs: &[
+            PERMD,
+            SHELL,
+            app("bin/ticker"),
+            awaited("bin/prober-copyout"),
+            app("bin/prober-chan-flood"),
+            awaited("bin/prober-ask-flood"),
+        ],
+        later: &[tested("bin/notes")],
+    },
+    Row { name: EXIT, scenario: SCENARIO_NONE, programs: &[], later: &[] },
+    // More programs than a boot has room for: with `init` these are 65.
+    Row { name: "m3-table", scenario: SCENARIO_NONE, programs: &[app("bin/hello"); 64], later: &[] },
     // The scenarios of Milestone 2 (docs/10 section 9), which `init` starts
     // now (D-K-20).
-    Row { name: "m2", scenario: SCENARIO_NONE, programs: &[app("bin/ticker"), app("bin/faulter"), INSPECTOR] },
-    Row { name: "m2-hello", scenario: SCENARIO_NONE, programs: &[app("bin/hello")] },
-    Row { name: "m2-preempt", scenario: SCENARIO_NONE, programs: &[app("bin/ticker"), app("bin/spinner"), INSPECTOR] },
+    Row {
+        name: "m2",
+        scenario: SCENARIO_NONE,
+        programs: &[app("bin/ticker"), app("bin/faulter"), INSPECTOR],
+        later: &[],
+    },
+    Row { name: "m2-hello", scenario: SCENARIO_NONE, programs: &[app("bin/hello")], later: &[] },
+    Row {
+        name: "m2-preempt",
+        scenario: SCENARIO_NONE,
+        programs: &[app("bin/ticker"), app("bin/spinner"), INSPECTOR],
+        later: &[],
+    },
     Row {
         name: "m2-prober",
         scenario: SCENARIO_NONE,
@@ -125,6 +170,7 @@ const ROWS: &[Row] = &[
             // An image the kernel must refuse to start.
             app("bin/bad-elf"),
         ],
+        later: &[],
     },
 ];
 
@@ -147,10 +193,12 @@ struct Child {
     role: Role,
     /// The index of the program's entry in the image, which `permd` is told.
     registry_id: u32,
+    /// Whether the programs held back wait for the end of this one.
+    awaited: bool,
 }
 
 /// The place of a program that was not started yet.
-const NO_CHILD: Child = Child { pid: 0, channel: 0, role: Role::App, registry_id: 0 };
+const NO_CHILD: Child = Child { pid: 0, channel: 0, role: Role::App, registry_id: 0, awaited: false };
 
 /// Where a start went wrong, and how.
 type Failed = (&'static str, Status);
@@ -171,6 +219,10 @@ struct Init {
     permd_process: u32,
     /// How often `permd` was started again.
     restarts: u32,
+    /// The programs of the row that are not started yet.
+    later: &'static [Program],
+    /// Whether a program has said that its flood is in place.
+    flooded: bool,
     children: [Child; CHILDREN_MAX],
     count: usize,
 }
@@ -263,7 +315,7 @@ impl Init {
                 return Err(("spawn", status));
             }
         };
-        let child = Child { pid, channel: mine, role: program.role, registry_id };
+        let child = Child { pid, channel: mine, role: program.role, registry_id, awaited: program.awaited };
         match (program.role, self.permd) {
             // A `permd` that is started again takes the place of the last.
             (Role::Permd, Some(index)) => self.children[index] = child,
@@ -302,6 +354,30 @@ impl Init {
         }
     }
 
+    /// Starts the program and says so when that fails in a way the kernel's
+    /// log does not explain.
+    fn launch(&mut self, program: &Program) {
+        match self.start(program) {
+            // An image the kernel refuses: its `SPAWN_REFUSED` line says why.
+            Ok(()) | Err(("spawn", Status::InvalidArgs)) => {}
+            Err((step, status)) => {
+                out!("SK:INIT:FAILED path={} step={} status={}", program.path, step, status.name())
+            }
+        }
+    }
+
+    /// Starts the programs the row holds back, once every program they wait
+    /// for has ended and the flood is in place.
+    fn go_on(&mut self) {
+        let waiting = self.children[..self.count].iter().any(|child| child.awaited && child.channel != 0);
+        if self.later.is_empty() || !self.flooded || waiting {
+            return;
+        }
+        for program in core::mem::take(&mut self.later) {
+            self.launch(program);
+        }
+    }
+
     /// Stops listening to a program.
     fn forget(&mut self, index: usize) {
         if self.children[index].channel != 0 {
@@ -325,9 +401,7 @@ impl Init {
             exit(1);
         }
         self.restarts += 1;
-        if let Err((step, status)) = self.start(&PERMD) {
-            out!("SK:INIT:FAILED path={} step={} status={}", PERMD.path, step, status.name());
-        }
+        self.launch(&PERMD);
 
         let shell = self.children[..self.count].iter().find(|child| child.role == Role::Shell && child.channel != 0);
         if let Some((decide, admin)) = self.for_shell.take() {
@@ -363,6 +437,7 @@ impl Init {
                     let _ = send(permd, &Msg::TestCue { pid: from.pid, code }, &[]);
                 }
             }
+            EVENT_FLOOD_IN_PLACE => self.flooded = true,
             // The test run has the broker ended, in `init`'s name.
             EVENT_KILL_BROKER if self.permd_process != 0 => {
                 let _ = process_kill(self.permd_process, actor::INIT);
@@ -426,6 +501,7 @@ impl Init {
                     self.hear(index, item.observed);
                 }
             }
+            self.go_on();
         }
     }
 }
@@ -466,17 +542,13 @@ fn main() -> i32 {
         permd: None,
         permd_process: 0,
         restarts: 0,
+        later: row.later,
+        flooded: false,
         children: [NO_CHILD; CHILDREN_MAX],
         count: 0,
     };
     for program in row.programs {
-        match init.start(program) {
-            // An image the kernel refuses: its `SPAWN_REFUSED` line says why.
-            Ok(()) | Err(("spawn", Status::InvalidArgs)) => {}
-            Err((step, status)) => {
-                out!("SK:INIT:FAILED path={} step={} status={}", program.path, step, status.name())
-            }
-        }
+        init.launch(program);
     }
     out!("SK:INIT:RUNNING");
 

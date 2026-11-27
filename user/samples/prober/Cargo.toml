@@ -7,7 +7,8 @@ publish = false
 build = "build.rs"
 autobins = false
 
-# One binary per probe of docs/10 section 9: `prober-<probe>`.
+# One binary per probe of docs/10 section 9 and of docs/11 section 9:
+# `prober-<probe>`.
 
 [[bin]]
 name = "prober-kread"
@@ -124,6 +125,27 @@ bench = false
 [[bin]]
 name = "prober-xheap"
 path = "src/bin/xheap.rs"
+test = false
+doctest = false
+bench = false
+
+[[bin]]
+name = "prober-copyout"
+path = "src/bin/copyout.rs"
+test = false
+doctest = false
+bench = false
+
+[[bin]]
+name = "prober-chan-flood"
+path = "src/bin/chan-flood.rs"
+test = false
+doctest = false
+bench = false
+
+[[bin]]
+name = "prober-ask-flood"
+path = "src/bin/ask-flood.rs"
 test = false
 doctest = false
 bench = false

@@ -612,7 +612,7 @@ fn strays(raw: &[u8]) -> Vec<String> {
 /// and 11, step F): its lines are well formed and in order, every crash
 /// has its entry, and nothing else is recorded, because these scenarios
 /// have no grants and end no process.
-fn crashes_only(log: &str) -> Result<(), String> {
+pub fn crashes_only(log: &str) -> Result<(), String> {
     let entries = m3::audit_lines(log)?;
     m3::crashes_audited(log)?;
     match entries.iter().find(|entry| entry.kind != "crashed") {
