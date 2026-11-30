@@ -191,7 +191,7 @@ pub fn text_of(field: &[u8]) -> &[u8] {
     &field[..len]
 }
 
-/// Kind 5: one grant, Active or ended (docs/11 section 8.9).
+/// Kind 5: one grant, Active or ended (docs/11 section 8.9; docs/12 section 8.9).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GrantRecord {
     pub id: u64,
@@ -201,6 +201,9 @@ pub struct GrantRecord {
     pub created_ms: u64,
     /// When it was revoked, or released without a revocation; 0 while Active.
     pub ended_ms: u64,
+    /// When it was revoked; 0 if it never was. A release keeps it
+    /// (docs/12 section 8.9).
+    pub revoked_ms: u64,
     pub state: u32,
     pub rights: u32,
     pub actor: u32,
@@ -211,11 +214,12 @@ pub struct GrantRecord {
 }
 
 impl GrantRecord {
-    pub const SIZE: usize = 168;
+    pub const SIZE: usize = 176;
 
     pub fn encode(&self) -> [u8; Self::SIZE] {
         let mut w = Writer::new();
-        for value in [self.id, self.grantee_pid, self.creator_pid, self.created_ms, self.ended_ms] {
+        let times = [self.created_ms, self.ended_ms, self.revoked_ms];
+        for value in [self.id, self.grantee_pid, self.creator_pid].into_iter().chain(times) {
             w.u64(value);
         }
         for value in [self.state, self.rights, self.actor, self.handles] {
@@ -233,6 +237,7 @@ impl GrantRecord {
             creator_pid: r.u64(),
             created_ms: r.u64(),
             ended_ms: r.u64(),
+            revoked_ms: r.u64(),
             state: r.u32(),
             rights: r.u32(),
             actor: r.u32(),

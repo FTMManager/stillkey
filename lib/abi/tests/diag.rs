@@ -105,7 +105,8 @@ fn field<const N: usize>(text: &[u8]) -> [u8; N] {
 
 #[test]
 fn milestone_3_sizes_kinds_and_codes() {
-    assert_eq!((GrantRecord::SIZE, AuditRecord::SIZE, HandleCounts::SIZE), (168, 216, 32));
+    // The grant record has had `revoked_ms` since stage 4a (docs/12 section 8.9).
+    assert_eq!((GrantRecord::SIZE, AuditRecord::SIZE, HandleCounts::SIZE), (176, 216, 32));
     assert_eq!((FileStat::SIZE, AuditNote::SIZE), (80, 152));
     assert_eq!((KIND_GRANTS, KIND_AUDIT_MAIN, KIND_AUDIT_DENIED, KIND_HANDLE_COUNTS), (5, 6, 7, 8));
     assert_eq!((WAIT_CHANNEL, WAIT_PROCESS, WAIT_CONSOLE, WAIT_INPUT), (2, 3, 4, 5));
@@ -133,6 +134,7 @@ fn a_grant_record_has_its_fields_where_the_spec_puts_them() {
         creator_pid: 2,
         created_ms: 100,
         ended_ms: 200,
+        revoked_ms: 150,
         state: GRANT_REVOKED,
         rights: 1,
         actor: 16,
@@ -140,13 +142,13 @@ fn a_grant_record_has_its_fields_where_the_spec_puts_them() {
         label: field(b"read /docs/welcome.txt"),
     };
     let bytes = record.encode();
-    assert_eq!([0, 8, 16, 24, 32].map(|at| u64_at(&bytes, at)), [12, 5, 2, 100, 200]);
-    assert_eq!([40, 44, 48, 52].map(|at| u32_at(&bytes, at)), [2, 1, 16, 3]);
-    assert_eq!(&bytes[56..78], b"read /docs/welcome.txt");
-    assert!(bytes[78..].iter().all(|&b| b == 0));
+    assert_eq!([0, 8, 16, 24, 32, 40].map(|at| u64_at(&bytes, at)), [12, 5, 2, 100, 200, 150]);
+    assert_eq!([48, 52, 56, 60].map(|at| u32_at(&bytes, at)), [2, 1, 16, 3]);
+    assert_eq!(&bytes[64..86], b"read /docs/welcome.txt");
+    assert!(bytes[86..].iter().all(|&b| b == 0));
     assert_eq!(text_of(&record.label), b"read /docs/welcome.txt");
     assert_eq!(GrantRecord::decode(&bytes), Some(record));
-    assert_eq!(GrantRecord::decode(&bytes[..167]), None);
+    assert_eq!(GrantRecord::decode(&bytes[..175]), None);
 }
 
 #[test]

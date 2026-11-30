@@ -32,6 +32,8 @@ pub struct Grant {
     pub created_ms: u64,
     /// When it was revoked, or released without a revocation; 0 while Active.
     pub ended_ms: u64,
+    /// When it was revoked; 0 if it never was. A release keeps it.
+    pub revoked_ms: u64,
     /// `GRANT_ACTIVE`, `GRANT_REVOKED` or `GRANT_RELEASED`.
     pub state: u32,
     /// Handles in tables and in queued messages that refer to the grant. The
@@ -49,6 +51,7 @@ impl Grant {
             creator_pid: self.creator,
             created_ms: self.created_ms,
             ended_ms: self.ended_ms,
+            revoked_ms: self.revoked_ms,
             state: self.state,
             rights: self.rights,
             actor: self.actor,
@@ -161,6 +164,7 @@ impl Grants {
             grantee: 0,
             created_ms: new.now_ms,
             ended_ms: 0,
+            revoked_ms: 0,
             state: GRANT_ACTIVE,
             handles: 1,
             label,
@@ -213,6 +217,7 @@ impl Grants {
         let kept = self.get_mut(grant).filter(|kept| kept.state == GRANT_ACTIVE)?;
         kept.state = GRANT_REVOKED;
         kept.ended_ms = now_ms;
+        kept.revoked_ms = now_ms;
         Some(kept.note(how.actor, how.reason))
     }
 
@@ -300,7 +305,7 @@ mod tests {
         assert_eq!(grants.file(grant), Some(7));
         let record = grants.get(grant).unwrap().record();
         assert_eq!((record.id, record.grantee_pid, record.creator_pid), (1, 0, PERMD));
-        assert_eq!((record.created_ms, record.ended_ms), (100, 0));
+        assert_eq!((record.created_ms, record.ended_ms, record.revoked_ms), (100, 0, 0));
         assert_eq!((record.state, record.rights), (GRANT_ACTIVE, rights::READ));
         assert_eq!((record.actor, record.handles), (actor::SHELL, 1));
         // The action word, a space, and the path with its leading `/`.
@@ -326,6 +331,7 @@ mod tests {
         assert_eq!(grants.revoke(grant, BROKER_GONE, 300), None);
         let kept = grants.get(grant).unwrap();
         assert_eq!((kept.state, kept.ended_ms), (GRANT_REVOKED, 250));
+        assert_eq!(kept.record().revoked_ms, 250, "the first revocation's time, not the second's");
         assert!(!grants.usable(grant));
         assert_eq!(grants.file(grant), None);
     }
@@ -360,13 +366,14 @@ mod tests {
         assert_eq!(grants.handle_closed(grant, 400), Some(note(1, APP, actor::KERNEL, reason::NONE)));
         let kept = grants.get(grant).unwrap();
         assert_eq!((kept.state, kept.ended_ms, kept.handles), (GRANT_RELEASED, 400, 0));
+        assert_eq!(kept.record().revoked_ms, 0, "released, and never revoked");
         assert!(!grants.usable(grant));
         // No handle is left to close, and a control handle that closes later
         // finds nothing to revoke.
         assert_eq!(grants.handle_closed(grant, 500), None);
         assert_eq!(grants.revoke(grant, BROKER_GONE, 600), None);
         let kept = grants.get(grant).unwrap();
-        assert_eq!((kept.state, kept.ended_ms), (GRANT_RELEASED, 400));
+        assert_eq!((kept.state, kept.ended_ms, kept.revoked_ms), (GRANT_RELEASED, 400, 0));
     }
 
     #[test]
@@ -377,6 +384,8 @@ mod tests {
         assert!(grants.handle_closed(grant, 300).is_some());
         let kept = grants.get(grant).unwrap();
         assert_eq!((kept.state, kept.ended_ms), (GRANT_RELEASED, 250));
+        // That it was revoked is still to be read when it is Released.
+        assert_eq!(kept.record().revoked_ms, 250);
     }
 
     #[test]
