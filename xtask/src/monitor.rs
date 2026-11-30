@@ -31,6 +31,12 @@ pub enum Line {
     /// The desktop's `SHOWN` line for the program of this PID, with this
     /// number or a higher one (docs/12 section 8.7).
     Shown(u64, u32),
+    /// A line that says what a frame shows, and that frame on the screen:
+    /// the program of the first name, which has this PID, printed the
+    /// second text, then ` seq=<n> `, then a text that starts with the
+    /// third; and the desktop's `SHOWN` line for that PID has that number
+    /// or a higher one. The program's own number is whatever it was.
+    Frame(&'static str, u64, &'static str, &'static str),
 }
 
 /// One step of a script.
@@ -89,6 +95,20 @@ fn shown(text: &str, pid: u64) -> Option<u32> {
     seq.parse().ok()
 }
 
+/// Whether `lines` have a text of the program `name` that is `kind`, a
+/// number and a text that starts with `rest`, and a `SHOWN` line of the
+/// desktop for `pid` with that number or a higher one. The two may come in
+/// either order: each program writes when its own budget lets it.
+fn framed(lines: &[String], started: &[Started<'_>], name: &str, pid: u64, kind: &str, rest: &str) -> bool {
+    let number = |text: &str| -> Option<u32> {
+        let (seq, said) = text.strip_prefix(kind)?.strip_prefix(" seq=")?.split_once(' ')?;
+        said.starts_with(rest).then(|| seq.parse().ok())?
+    };
+    let on_screen = lines.iter().filter_map(|line| shown(text_of(line, "desktop", started)?, pid)).max();
+    let frames = lines.iter().filter_map(|line| number(text_of(line, name, started)?));
+    frames.min().is_some_and(|seq| on_screen.is_some_and(|shown| shown >= seq))
+}
+
 /// The mark of a step: the end of the log when its keys are written. A step
 /// without keys looks from the mark of the step before it, so that a line it
 /// waits for may have come while that step's screenshot was taken.
@@ -104,6 +124,9 @@ pub fn missing(lines: &[String], mark: usize, wanted: &[Line]) -> Vec<Line> {
         .iter()
         .copied()
         .filter(|want| {
+            if let Line::Frame(name, pid, kind, rest) = *want {
+                return !framed(after, &started, name, pid, kind, rest);
+            }
             !after.iter().any(|line| match *want {
                 Line::Kernel(start) => line.starts_with(start),
                 Line::Program(name, start) => text_of(line, name, &started).is_some_and(|text| text.starts_with(start)),
@@ -111,6 +134,8 @@ pub fn missing(lines: &[String], mark: usize, wanted: &[Line]) -> Vec<Line> {
                 Line::Shown(pid, seq) => {
                     text_of(line, "desktop", &started).and_then(|text| shown(text, pid)).is_some_and(|n| n >= seq)
                 }
+                // Looked for in the whole of `after`, below.
+                Line::Frame(..) => false,
             })
         })
         .collect()
@@ -338,6 +363,41 @@ mod tests {
         assert_eq!(missing(&lines, 0, &[Line::Shown(6, 1)]), [Line::Shown(6, 1)]);
         assert_eq!(missing(&lines, 0, &[Line::Shown(50, 1)]), [Line::Shown(50, 1)]);
         assert_eq!(missing(&lines, 5, &[Line::Shown(5, 1)]), [Line::Shown(5, 1)]);
+    }
+
+    #[test]
+    fn a_frame_is_its_line_and_the_shown_line_of_its_number() {
+        let mut lines = log(&BOOT);
+        lines.push("SK:KERNEL:SPAWN pid=4 name=workbench class=System handles=4".into());
+        let said = "SK:APP:OUT pid=4 name=workbench | SK:WORKBENCH:VIEW seq=7 pid=5 name=notes state=Running";
+        lines.push(said.into());
+        let view = Line::Frame("workbench", 4, "SK:WORKBENCH:VIEW", "pid=5 name=notes ");
+        // The line is there, and its frame is not on the screen yet.
+        assert_eq!(missing(&lines, 0, &[view]), [view]);
+        lines.push("SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHOWN pid=4 seq=6".into());
+        lines.push("SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHOWN pid=5 seq=9".into());
+        // What the Workbench prints is not the desktop's word.
+        lines.push("SK:APP:OUT pid=4 name=workbench | SK:DESKTOP:SHOWN pid=4 seq=9".into());
+        assert_eq!(missing(&lines, 0, &[view]), [view]);
+        lines.push("SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHOWN pid=4 seq=8".into());
+        assert_eq!(missing(&lines, 0, &[view]), []);
+        // The line of the frame is looked for from the mark onwards.
+        assert_eq!(missing(&lines, 5, &[view]), []);
+        assert_eq!(missing(&lines, 6, &[view]), [view]);
+        // Another text, another kind, another program, another PID.
+        for other in [
+            Line::Frame("workbench", 4, "SK:WORKBENCH:VIEW", "pid=6 "),
+            Line::Frame("workbench", 4, "SK:WORKBENCH:VIE", "pid=5 "),
+            Line::Frame("workbench", 4, "SK:WORKBENCH:VIEW seq=7", "pid=5 "),
+            Line::Frame("notes", 4, "SK:WORKBENCH:VIEW", "pid=5 "),
+            Line::Frame("workbench", 6, "SK:WORKBENCH:VIEW", "pid=5 "),
+        ] {
+            assert_eq!(missing(&lines, 0, &[other]), [other]);
+        }
+        // The newest line of the kind counts when the screen has not got that far.
+        lines.push("SK:APP:OUT pid=4 name=workbench | SK:WORKBENCH:VIEW seq=12 pid=5 name=notes state=Asks".into());
+        let asks = Line::Frame("workbench", 4, "SK:WORKBENCH:VIEW", "pid=5 name=notes state=Asks");
+        assert_eq!(missing(&lines, 0, &[view, asks]), [asks]);
     }
 
     #[test]

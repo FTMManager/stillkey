@@ -3,9 +3,6 @@
 //! then the windows. After each turn it draws what changed into a buffer of
 //! its own, copies that to the screen, and writes the text copies of what is
 //! there. What it decides is in `sk_desk`; this file reads, sends and draws.
-//!
-//! Whether a program that is gone has crashed comes with the Workbench's
-//! step.
 
 #![no_std]
 #![no_main]
@@ -13,7 +10,8 @@
 use core::{ptr, slice};
 
 use libstill::abi::diag::{
-    GRANT_ACTIVE, GrantRecord, KIND_GRANTS, KIND_SCREEN, KIND_TOTALS, SCREEN_BGRX, SCREEN_RGBX, ScreenRecord, Totals,
+    CrashRecord, GRANT_ACTIVE, GrantRecord, KIND_CRASHES, KIND_GRANTS, KIND_PROCESSES, KIND_SCREEN, KIND_TOTALS,
+    ProcessRecord, SCREEN_BGRX, SCREEN_RGBX, STATE_CRASHED, ScreenRecord, Totals, text_of,
 };
 use libstill::abi::msg::{MAX_MESSAGE, Msg, SURFACE_RGBX};
 use libstill::abi::rights::{MAP, READ, WRITE};
@@ -25,7 +23,7 @@ use libstill::{
 };
 use sk_desk::copies::Copies;
 use sk_desk::desk::{Bar, Desk, Effect};
-use sk_desk::launcher::Front;
+use sk_desk::launcher::{Crash, Front};
 use sk_desk::layout::Layout;
 use sk_desk::view::{self, Asked};
 use sk_ui::tokens::Theme;
@@ -46,8 +44,9 @@ const WINDOWS: usize = 13;
 /// The messages taken from one channel in one turn, so that no program
 /// keeps the others waiting.
 const TURN: usize = 32;
-/// The records of grants read with one call.
+/// The records of grants read with one call, and those of crashes.
 const GRANTS: usize = 8;
+const CRASHES: usize = 8;
 const MS_NS: u64 = 1_000_000;
 const SECOND_NS: u64 = 1_000_000_000;
 /// In the list of a wait: the channel to `init`, and the prompt channel.
@@ -539,12 +538,42 @@ impl Desktop {
     fn gone(&mut self, slot: usize) {
         if let Some(window) = self.windows[slot].take() {
             handle_close(window.channel);
-            // Whether it crashed is the kernel's to say, and is read with
-            // the Workbench's step.
-            self.desk.gone(window.pid, false);
+            let crashed = self.crashed(window.pid);
+            self.desk.gone(window.pid, crashed);
         }
         self.sync_bench();
         self.stale = true;
+    }
+
+    /// Whether the kernel says that the process crashed. The kernel puts a
+    /// process in its last state before it closes the process's handles, so
+    /// the answer is there when the window channel has ended.
+    fn crashed(&self, pid: u64) -> bool {
+        let mut raw = [0u8; ProcessRecord::SIZE];
+        let (ret, _) = diag_read(self.diag, KIND_PROCESSES, pid, raw.as_mut_ptr(), raw.len());
+        let record = if ret == raw.len() as u64 { ProcessRecord::decode(&raw) } else { None };
+        record.is_some_and(|record| record.pid == pid && record.state == STATE_CRASHED)
+    }
+
+    /// Asks the kernel for its crash records, oldest first, and tells the
+    /// launcher the last crash of each program for the details of its row.
+    fn crashes(&mut self) {
+        let mut raw = [0u8; CRASHES * CrashRecord::SIZE];
+        let mut cursor = 0;
+        loop {
+            let (ret, next) = diag_read(self.diag, KIND_CRASHES, cursor, raw.as_mut_ptr(), raw.len());
+            if ret > raw.len() as u64 {
+                return;
+            }
+            for record in raw[..ret as usize].chunks_exact(CrashRecord::SIZE).filter_map(CrashRecord::decode) {
+                let crash = Crash { time_ms: record.time_ms, vector: record.vector, addr: record.addr };
+                self.desk.set_crash(text_of(&record.name), crash);
+            }
+            if next <= cursor {
+                return;
+            }
+            cursor = next;
+        }
     }
 
     // ---- The frame --------------------------------------------------------
@@ -560,6 +589,9 @@ impl Desktop {
         if ret == Totals::SIZE as u64
             && let Some(totals) = Totals::decode(&raw)
         {
+            if totals.crashes != self.counted.crashes {
+                self.crashes();
+            }
             self.counted.crashes = totals.crashes;
         }
 

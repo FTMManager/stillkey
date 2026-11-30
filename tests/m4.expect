@@ -55,8 +55,25 @@ SK:KERNEL:SPAWN pid=6 name=ticker class=App handles=1
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=app pid=6 name=ticker
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHOWN pid=6 seq=
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=app pid=5 name=notes
-SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=workbench pid=4 name=workbench
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=app pid=6 name=ticker
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=launcher pid=0 name=-
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:LAUNCHER rows=4 sel=0 focus=list details=0 filter=0
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=app pid=5 name=notes
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=workbench pid=4 name=workbench
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHOWN pid=4 seq=
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=app pid=5 name=notes
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:BAR band=normal running=3 grants=0 crashes=0 asking=0 debug=0 app=-
+SK:KERNEL:CRASH pid=5 name=notes vector=14 addr=0x0 rip=
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=launcher pid=0 name=-
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:BAR band=normal running=2 grants=0 crashes=1 asking=0 debug=0 app=-
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=workbench pid=4 name=workbench
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=launcher pid=0 name=-
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:LAUNCHER rows=4 sel=1 focus=list details=0 filter=0
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:LAUNCHER rows=4 sel=2 focus=list details=0 filter=0
+SK:KERNEL:SPAWN pid=7 name=faulter class=App handles=1
+SK:KERNEL:CRASH pid=7 name=faulter vector=
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:BAR band=normal running=2 grants=0 crashes=2 asking=0 debug=0 app=-
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=workbench pid=4 name=workbench
 *SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHOWN pid=5 seq=
 *SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:BAR band=normal running=2 grants=1 crashes=0 asking=0 debug=0 app=-
 *SK:APP:OUT pid=5 name=notes | NOTES window w=1280 h=728
@@ -64,14 +81,29 @@ SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=app pid=5 name=notes
 *SK:APP:OUT pid=5 name=notes | NOTES asked path=/docs/welcome.txt status=OK
 *SK:APP:OUT pid=5 name=notes | NOTES read path=/docs/welcome.txt bytes=199 sha256=
 *SK:APP:OUT pid=5 name=notes | NOTES shown seq=2
+*SK:APP:OUT pid=5 name=notes | NOTES read path=/docs/welcome.txt status=REVOKED
+*SK:APP:OUT pid=5 name=notes | NOTES shown seq=3
 *SK:APP:OUT pid=6 name=ticker | tick 1
+*SK:APP:OUT pid=4 name=workbench | SK:WORKBENCH:HEADER seq=
+*SK:APP:OUT pid=4 name=workbench | SK:WORKBENCH:VIEW seq=
+*SK:APP:OUT pid=4 name=workbench | SK:WORKBENCH:GRANT seq=
+*SK:APP:OUT pid=4 name=workbench | SK:WORKBENCH:CRASH seq=
+*SK:KERNEL:REAPED pid=5 frames=
+*SK:KERNEL:REAPED pid=7 frames=
 !PANIC
 !SK:PERMD:POLICY
 !SK:APP:DROPPED
 !COPIES lost
-!CRASH
+!SK:KERNEL:CRASH pid=1
+!SK:KERNEL:CRASH pid=2
+!SK:KERNEL:CRASH pid=3
+!SK:KERNEL:CRASH pid=4
+!SK:KERNEL:CRASH pid=6
 !REJECTED
 !FAILED
 !REFUSED
+!registers=shown
+!debug=1
+!SK:WORKBENCH:PROBE
 !SK:DESKTOP:SHEET request=2
-!SK:KERNEL:SPAWN pid=7
+!SK:KERNEL:SPAWN pid=8

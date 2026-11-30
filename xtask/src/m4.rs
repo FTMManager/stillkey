@@ -1,12 +1,12 @@
-//! The tests of the desktop (docs/12 section 10): `m4`, the walkthrough, as
-//! far as it is built, and `m4-desktopkill`.
+//! The tests of the desktop (docs/12 section 10): `m4`, the walkthrough, and
+//! `m4-desktopkill`.
 
 use std::fs;
 use std::path::Path;
 
 use sk_desk::layout::Layout;
 use sk_ui::Rect;
-use sk_ui::tokens::{BASE, CYAN, Theme, VOID};
+use sk_ui::tokens::{BASE, CYAN, Theme, Token, VOID};
 
 use crate::build::Artifacts;
 use crate::follow::whole;
@@ -20,27 +20,38 @@ use crate::{image, png, screen};
 
 const DESKTOP: &str = "desktop";
 const NOTES: &str = "notes";
+const BENCH: &str = "workbench";
 const READY: &str = "SK:DESKTOP:READY ";
 const ROW: &str = "SK:DESKTOP:ROW ";
 const LAUNCHER: &str = "SK:DESKTOP:LAUNCHER ";
 const SHEET: &str = "SK:DESKTOP:SHEET ";
 const GUARD: &str = "SK:DESKTOP:GUARD ";
+const BAR: &str = "SK:DESKTOP:BAR ";
+const HEADER: &str = "SK:WORKBENCH:HEADER";
+const VIEW: &str = "SK:WORKBENCH:VIEW";
+const GRANT: &str = "SK:WORKBENCH:GRANT";
+const CRASH: &str = "SK:WORKBENCH:CRASH";
 /// The path Notes asks for when it starts.
 const WELCOME: &str = "/docs/welcome.txt";
 const FRONT_LAUNCHER: Line = Line::Program(DESKTOP, "SK:DESKTOP:FRONT view=launcher pid=0 name=-");
 const FRONT_WORKBENCH: Line = Line::Program(DESKTOP, "SK:DESKTOP:FRONT view=workbench pid=4 name=workbench");
 const FRONT_NOTES: Line = Line::Program(DESKTOP, "SK:DESKTOP:FRONT view=app pid=5 name=notes");
+const FRONT_TICKER: Line = Line::Program(DESKTOP, "SK:DESKTOP:FRONT view=app pid=6 name=ticker");
 /// The sheet of Notes' first request, as it appears: the focus is on Deny.
 const PROMPT_NOTES: Line = Line::Program(DESKTOP, "SK:DESKTOP:PROMPT app=notes path=/docs/welcome.txt action=read");
 const SHEET_DENY: Line = Line::Program(DESKTOP, "SK:DESKTOP:SHEET request=1 pid=5 x=320 y=190 w=640 h=452 focus=deny");
 const SHEET_ALLOW: Line =
     Line::Program(DESKTOP, "SK:DESKTOP:SHEET request=1 pid=5 x=320 y=190 w=640 h=452 focus=allow");
 
-/// The walkthrough so far: steps 1 to 4 of `m4` (docs/12 section 10), with
-/// the keys of the launcher and the Workbench's place between the first two,
-/// and then a second app and `F9`. Where a step sends more than one key they
-/// are in one write, and their lines can only come in this order (assumption
-/// A-29).
+/// A line of the Workbench, which is PID 4, and its frame on the screen.
+const fn bench(kind: &'static str, rest: &'static str) -> Line {
+    Line::Frame(BENCH, 4, kind, rest)
+}
+
+/// The walkthrough: the steps of `m4` (docs/12 section 10), with the keys of
+/// the launcher and the Workbench's place between the first two. Where a
+/// step sends more than one key they are in one write, and their lines can
+/// only come in this order (assumption A-29).
 const WALK: &[Step] = &[
     Step {
         keys: &[],
@@ -143,7 +154,7 @@ const WALK: &[Step] = &[
         keys: &["down", "ret"],
         lines: &[
             Line::Kernel("SK:KERNEL:SPAWN pid=6 name=ticker class=App handles=1"),
-            Line::Program(DESKTOP, "SK:DESKTOP:FRONT view=app pid=6 name=ticker"),
+            FRONT_TICKER,
             Line::Program(DESKTOP, "SK:DESKTOP:BAR band=normal running=3 "),
             Line::Program("ticker", "tick 1"),
             Line::Shown(6, 2),
@@ -152,8 +163,138 @@ const WALK: &[Step] = &[
     },
     // `F9` is the next app, and after the last the first.
     Step { keys: &["f9"], lines: &[FRONT_NOTES], shot: None },
-    Step { keys: &["f12"], lines: &[FRONT_WORKBENCH], shot: None },
-    Step { keys: &["esc"], lines: &[FRONT_NOTES], shot: None },
+    Step { keys: &["f9"], lines: &[FRONT_TICKER], shot: None },
+    // The launcher kept its selection. Enter on the row of a program that
+    // runs shows it.
+    Step { keys: &["f11"], lines: &[FRONT_LAUNCHER], shot: None },
+    Step {
+        keys: &["up"],
+        lines: &[Line::Program(DESKTOP, "SK:DESKTOP:LAUNCHER rows=4 sel=0 focus=list details=0 filter=0")],
+        shot: None,
+    },
+    Step { keys: &["ret"], lines: &[FRONT_NOTES], shot: None },
+    // Step 5. The Workbench selects the program that was in front, and says
+    // what it may read.
+    Step {
+        keys: &["f12"],
+        lines: &[
+            FRONT_WORKBENCH,
+            bench(HEADER, "processes=6 grants=1 crashes=0 asking=0 debug=0"),
+            bench(VIEW, "pid=5 name=notes state=Running access=files:1 focus=table button=none"),
+            bench(GRANT, "pid=5 grant=1 state=Active revoked=0 focused=0 action=read path=/docs/welcome.txt"),
+        ],
+        shot: Some("workbench"),
+    },
+    // Step 6. `R` asks, and Enter revokes: the grant has a time of
+    // revocation, and nothing counts it any more.
+    Step {
+        keys: &["r"],
+        lines: &[bench(VIEW, "pid=5 name=notes state=Running access=files:1 focus=revoke button=confirm")],
+        shot: None,
+    },
+    Step {
+        keys: &["ret"],
+        lines: &[
+            Line::Audit("kind=revoked pid=5 name=notes "),
+            bench(GRANT, "pid=5 grant=1 state=Revoked revoked=1 focused=0 action=read path=/docs/welcome.txt"),
+            bench(HEADER, "processes=6 grants=0 crashes=0 asking=0 debug=0"),
+            bench(VIEW, "pid=5 name=notes state=Running access=none focus=table button=none"),
+        ],
+        shot: None,
+    },
+    Step {
+        keys: &["esc"],
+        lines: &[
+            FRONT_NOTES,
+            Line::Program(DESKTOP, "SK:DESKTOP:BAR band=normal running=3 grants=0 crashes=0 asking=0 debug=0 app=-"),
+        ],
+        shot: None,
+    },
+    // Notes reads again what it holds, and is refused.
+    Step {
+        keys: &["r"],
+        lines: &[
+            Line::Program(NOTES, "NOTES read path=/docs/welcome.txt status=REVOKED"),
+            Line::Program(NOTES, "NOTES shown seq=3"),
+            Line::Shown(5, 3),
+        ],
+        shot: Some("revoked"),
+    },
+    // Step 7. Notes writes to address 0. Its grant is released, the
+    // launcher comes to the front, and its row says that it crashed.
+    Step {
+        keys: &["ctrl-shift-x"],
+        lines: &[
+            Line::Kernel("SK:KERNEL:CRASH pid=5 name=notes vector=14 addr=0x0 "),
+            Line::Audit("kind=crashed pid=5 name=notes "),
+            Line::Audit("kind=released pid=5 name=notes "),
+            FRONT_LAUNCHER,
+            Line::Program(DESKTOP, "SK:DESKTOP:ROW i=0 "),
+            Line::Program(DESKTOP, "SK:DESKTOP:BAR band=normal running=2 grants=0 crashes=1 asking=0 debug=0 app=-"),
+        ],
+        shot: None,
+    },
+    // The launcher was in front, so the Workbench keeps the row it had.
+    Step {
+        keys: &["f12"],
+        lines: &[
+            FRONT_WORKBENCH,
+            bench(HEADER, "processes=5 grants=0 crashes=1 asking=0 debug=0"),
+            bench(VIEW, "pid=5 name=notes state=Crashed access=none focus=table button=none"),
+            bench(GRANT, "pid=5 grant=1 state=Released revoked=1 focused=0 action=read path=/docs/welcome.txt"),
+        ],
+        shot: None,
+    },
+    Step {
+        keys: &["c"],
+        lines: &[
+            bench(CRASH, "pid=5 name=notes vector=14 addr=0x0 rip=0x"),
+            bench(VIEW, "pid=5 name=notes state=Crashed access=none focus=crash button=none"),
+        ],
+        shot: Some("crash"),
+    },
+    // Step 8. Faulter is started and crashes at once.
+    Step {
+        keys: &["esc"],
+        lines: &[bench(VIEW, "pid=5 name=notes state=Crashed access=none focus=table button=none")],
+        shot: None,
+    },
+    Step { keys: &["f11"], lines: &[FRONT_LAUNCHER], shot: None },
+    Step {
+        keys: &["down"],
+        lines: &[Line::Program(DESKTOP, "SK:DESKTOP:LAUNCHER rows=4 sel=1 focus=list details=0 filter=0")],
+        shot: None,
+    },
+    Step {
+        keys: &["down"],
+        lines: &[Line::Program(DESKTOP, "SK:DESKTOP:LAUNCHER rows=4 sel=2 focus=list details=0 filter=0")],
+        shot: None,
+    },
+    Step {
+        keys: &["ret"],
+        lines: &[
+            Line::Kernel("SK:KERNEL:SPAWN pid=7 name=faulter class=App handles=1"),
+            Line::Kernel("SK:KERNEL:CRASH pid=7 name=faulter "),
+            Line::Program(DESKTOP, "SK:DESKTOP:BAR band=normal running=2 grants=0 crashes=2 asking=0 debug=0 app=-"),
+        ],
+        shot: None,
+    },
+    // The details of its row say when it crashed and how: a person reads
+    // that on the screenshot.
+    Step {
+        keys: &["right"],
+        lines: &[Line::Program(DESKTOP, "SK:DESKTOP:LAUNCHER rows=4 sel=2 focus=list details=1 filter=0")],
+        shot: Some("details"),
+    },
+    Step {
+        keys: &["f12"],
+        lines: &[
+            FRONT_WORKBENCH,
+            bench(HEADER, "processes=5 grants=0 crashes=2 asking=0 debug=0"),
+            bench(VIEW, "pid=5 name=notes state=Crashed access=none focus=table button=none"),
+        ],
+        shot: Some("after-faulter"),
+    },
 ];
 
 /// The rows of the first frame: the name, the access and the state of each.
@@ -199,13 +340,12 @@ fn check_rows(lines: &[String]) -> Result<(), String> {
 /// waits of its steps (docs/12 section 10, steps 3 and 4). Up to the end of
 /// the guard that dropped the Right and the Enter nothing was granted, the
 /// focus was never on Allow and Notes was started once. In the whole run
-/// there is one grant, given at the prompt for that path; Notes read, once,
-/// the bytes the host has; and a row of the launcher said that it reads one
-/// file.
+/// there is one grant, given at the prompt for that path; and a row of the
+/// launcher said that Notes reads one file.
 ///
 /// `lines` are the lines of the whole log, the entries of the audit log
 /// among them: a list of the `SK:` lines alone has no grant in it.
-fn check_prompt(lines: &[String], welcome: &[u8]) -> Result<(), String> {
+fn check_prompt(lines: &[String]) -> Result<(), String> {
     let desktop = monitor::placed(lines, DESKTOP);
     let dropped = |text: &str| text.starts_with(GUARD) && text.ends_with(" state=off dropped=2");
     let end = desktop.iter().find(|(_, text)| dropped(text)).map(|&(at, _)| at);
@@ -229,11 +369,6 @@ fn check_prompt(lines: &[String], welcome: &[u8]) -> Result<(), String> {
     if !matches!(grants[..], [one] if one.contains(" name=notes ") && one.ends_with(&at_prompt)) {
         return Err(format!("the grants of the run are {grants:?}"));
     }
-    let read = format!("NOTES read path={WELCOME} bytes={} sha256={}", welcome.len(), sha256_hex(welcome));
-    let reads: Vec<&str> = texts_of(lines, NOTES).into_iter().filter(|text| text.starts_with("NOTES read ")).collect();
-    if reads != [read.as_str()] {
-        return Err(format!("Notes' reads are {reads:?}, not `{read}`"));
-    }
     let row = |text: &str| {
         text.starts_with("SK:DESKTOP:ROW i=0 ") && text.ends_with(" name=notes access=files:1 state=running")
     };
@@ -243,10 +378,83 @@ fn check_prompt(lines: &[String], welcome: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// Both, for the lines of the whole log.
+/// What the walkthrough asks of Notes' reads and of the revocation besides
+/// the waits of its steps (docs/12 section 10, steps 4 and 6). The run has
+/// one revocation: the Workbench's, of the grant the prompt gave. Notes read
+/// twice: before it the bytes the host has, and after it nothing.
+fn check_reads(lines: &[String], welcome: &[u8]) -> Result<(), String> {
+    let entry = |kind: &'static str| {
+        let kind = format!(" kind={kind} ");
+        lines.iter().enumerate().filter(move |(_, line)| line.starts_with("AUDIT seq=") && line.contains(&kind))
+    };
+    let id = entry("granted").find_map(|(_, line)| line.split(' ').find(|word| word.starts_with("grant=")));
+    let id = id.ok_or("the run has no grant")?;
+    let revoked: Vec<(usize, &String)> = entry("revoked").collect();
+    let by_bench = format!(" kind=revoked pid=5 name=notes {id} object=\"read {WELCOME}\" actor=workbench");
+    let at = match revoked[..] {
+        [(at, one)] if one.ends_with(&by_bench) => at,
+        _ => return Err(format!("the revocations of the run are {revoked:?}")),
+    };
+
+    let read = format!("NOTES read path={WELCOME} bytes={} sha256={}", welcome.len(), sha256_hex(welcome));
+    let refused = format!("NOTES read path={WELCOME} status=REVOKED");
+    let reads: Vec<(usize, &str)> =
+        monitor::placed(lines, NOTES).into_iter().filter(|(_, text)| text.starts_with("NOTES read ")).collect();
+    match reads[..] {
+        [(before, first), (after, second)] if first == read && second == refused && before < at && at < after => Ok(()),
+        _ => Err(format!("Notes' reads are {reads:?}, not `{read}` before the revocation and `{refused}` after it")),
+    }
+}
+
+/// What the walkthrough asks of the Workbench's steps besides their waits
+/// (docs/12 section 10, steps 7 and 8). No top bar and no header of the run
+/// is in debug mode. A crash sheet was open, and each that was is the
+/// summary of Notes' crash: the place the kernel's line has, a place in the
+/// image, no register, and no field that section 8.7 does not have. A row of
+/// the launcher said of Notes and of Faulter that they crashed.
+fn check_bench(lines: &[String]) -> Result<(), String> {
+    let desktop = texts_of(lines, DESKTOP);
+    let bench = texts_of(lines, BENCH);
+    let headers = || bench.iter().filter(|text| text.starts_with(HEADER));
+    if headers().next().is_none() {
+        return Err("the Workbench wrote no `HEADER` line".to_string());
+    }
+    let debug = |text: &&&str| !text.split(' ').any(|word| word == "debug=0");
+    if let Some(odd) = desktop.iter().filter(|text| text.starts_with(BAR)).chain(headers()).find(debug) {
+        return Err(format!("a line without `debug=0`: `{odd}`"));
+    }
+
+    let kernel = "SK:KERNEL:CRASH pid=5 name=notes vector=14 addr=0x0 ";
+    let rip = lines.iter().find_map(|line| line.strip_prefix(kernel)?.split(' ').next());
+    let sheets: Vec<&str> = bench.iter().copied().filter(|text| text.starts_with(CRASH)).collect();
+    let summary = |text: &&str| -> bool {
+        let fits = || {
+            let rest = text.strip_prefix(CRASH)?.strip_prefix(" seq=")?.split_once(' ')?.1;
+            let rest = rest.strip_prefix("pid=5 name=notes vector=14 addr=0x0 ")?.strip_prefix(rip?)?;
+            let offset = rest.strip_prefix(" offset=0x")?.strip_suffix(" registers=hidden")?;
+            Some(!offset.is_empty() && offset.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        };
+        fits() == Some(true)
+    };
+    if sheets.is_empty() || !sheets.iter().all(summary) {
+        return Err(format!("the lines of the crash sheet are {sheets:?}; the kernel's place is {rip:?}"));
+    }
+
+    for (index, name) in [(0, NOTES), (2, "faulter")] {
+        let (start, end) = (format!("{ROW}i={index} "), format!(" name={name} access=none state=crashed"));
+        if !desktop.iter().any(|text| text.starts_with(&start) && text.ends_with(&end)) {
+            return Err(format!("no row says that {name} crashed"));
+        }
+    }
+    Ok(())
+}
+
+/// All of them, for the lines of the whole log.
 fn check_walk(lines: &[String], welcome: &[u8]) -> Result<(), String> {
     check_rows(lines)?;
-    check_prompt(lines, welcome)
+    check_prompt(lines)?;
+    check_reads(lines, welcome)?;
+    check_bench(lines)
 }
 
 /// What a screenshot must show. In each, row 2 of the screen is `base` from
@@ -263,10 +471,11 @@ fn check_shot(name: &str, picture: &screen::Picture<'_>) -> Result<(), String> {
     let edge = |bottom: u32| Rect::new(app.x, app.y, 8, bottom - app.y);
     match name {
         // The launcher's panel on the ground, and the mark of its selected
-        // row, the first.
-        "launcher" => {
+        // row: the first, and Faulter's when the details are open.
+        "launcher" | "details" => {
             let launcher = layout.launcher();
-            let (panel, row) = (launcher.panel, launcher.row(0).ok_or("the launcher has no row")?);
+            let selected = if name == "details" { 2 } else { 0 };
+            let (panel, row) = (launcher.panel, launcher.row(selected).ok_or("the launcher has no such row")?);
             screen::check_rect(picture, Rect::new(app.x, app.y, panel.x - app.x, app.h), VOID)?;
             screen::check_rect(picture, Rect::new(panel.right(), app.y, app.right() - panel.right(), app.h), VOID)?;
             screen::check_rect(picture, Rect::new(row.x, row.y, 4, row.h), CYAN)
@@ -282,6 +491,21 @@ fn check_shot(name: &str, picture: &screen::Picture<'_>) -> Result<(), String> {
         // reaches the left edge, where the ground of the desktop is `void`.
         // The last rows of Notes' are under the result strip.
         "notes" => screen::check_rect(picture, edge(layout.strip().y), BASE),
+        // The Workbench has the whole screen, and the row of Notes, the
+        // fifth process, is selected. After Faulter, the seventh, its row
+        // has the ground of a crash.
+        "workbench" | "crash" | "after-faulter" => {
+            let bench = layout.bench();
+            let mark = |place: u32| {
+                let row = bench.row(place).ok_or_else(|| format!("the table has no row {place}"))?;
+                Ok::<Rect, String>(Rect::new(row.x, row.y, 4, row.h))
+            };
+            screen::check_rect(picture, mark(4)?, CYAN)?;
+            if name == "after-faulter" {
+                screen::check_rect(picture, mark(6)?, Theme::Normal.rgb(Token::DangerBg))?;
+            }
+            Ok(())
+        }
         _ => screen::check_rect(picture, edge(app.bottom()), BASE),
     }
 }
@@ -304,6 +528,17 @@ fn shot(
     check(&picture).map_err(|why| format!("screenshot `{name}`: {why}"))
 }
 
+/// Removes the screenshots of a run before this one from the evidence
+/// folder: a walk with other steps numbers its own differently.
+fn forget_shots(kept: &Path) {
+    let Ok(entries) = fs::read_dir(kept) else { return };
+    for path in entries.flatten().map(|entry| entry.path()) {
+        if path.extension().is_some_and(|ext| ext == "png") {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
 fn monitored<'a>(o: &TestOpts, dir: &'a Path) -> Vm<'a> {
     Vm {
         dir,
@@ -318,7 +553,7 @@ fn monitored<'a>(o: &TestOpts, dir: &'a Path) -> Vm<'a> {
     }
 }
 
-/// `m4`: the walkthrough (docs/12 section 10), as far as it is built.
+/// `m4`: the walkthrough (docs/12 section 10).
 pub fn walk_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String> {
     let name = "m4";
     let dir = cache_dir().join(name);
@@ -327,6 +562,7 @@ pub fn walk_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String
     let raw = fs::read(dir.join("serial.log")).unwrap_or_default();
     let (lines, firmware_lines) = sk_lines(whole(&raw));
     let kept = keep_evidence(&dir, name, art, &lines)?;
+    forget_shots(&kept);
     let outcome = Outcome { status: run.status, lines, firmware_lines };
     let lines = &outcome.lines;
     // The walk's own checks need the entries of the audit log too.
@@ -479,6 +715,16 @@ mod tests {
     const ALLOW_LINE: &str = "SK:DESKTOP:SHEET request=1 pid=5 x=320 y=190 w=640 h=452 focus=allow";
     const DROPPED: &str = "SK:DESKTOP:GUARD request=1 state=off dropped=2";
     const FILES_ROW: &str = "SK:DESKTOP:ROW i=0 id=4 name=notes access=files:1 state=running";
+    const REVOKED: &str =
+        "AUDIT seq=3 t=9000 kind=revoked pid=5 name=notes grant=1 object=\"read /docs/welcome.txt\" actor=workbench";
+    const REFUSED: &str = "NOTES read path=/docs/welcome.txt status=REVOKED";
+    const NOTES_CRASH: &str = "SK:KERNEL:CRASH pid=5 name=notes vector=14 addr=0x0 rip=0x401a2c error=0x6";
+    const SHEET_LINE: &str =
+        "SK:WORKBENCH:CRASH seq=9 pid=5 name=notes vector=14 addr=0x0 rip=0x401a2c offset=0x1a2c registers=hidden";
+    const HEADER_LINE: &str = "SK:WORKBENCH:HEADER seq=4 processes=6 grants=1 crashes=0 asking=0 debug=0";
+    const BAR_LINE: &str = "SK:DESKTOP:BAR band=normal running=3 grants=1 crashes=0 asking=0 debug=0 app=-";
+    const CRASHED_ROW: &str = "SK:DESKTOP:ROW i=0 id=4 name=notes access=none state=crashed";
+    const FAULTER_ROW: &str = "SK:DESKTOP:ROW i=2 id=7 name=faulter access=none state=crashed";
 
     fn of_desktop(text: &str) -> String {
         format!("SK:APP:OUT pid=3 name=desktop | {text}")
@@ -488,11 +734,16 @@ mod tests {
         format!("SK:APP:OUT pid=5 name=notes | {text}")
     }
 
+    fn of_bench(text: &str) -> String {
+        format!("SK:APP:OUT pid=4 name=workbench | {text}")
+    }
+
     /// The lines of a good walk after its first frame, as the serial port
     /// has them: the entries of the audit log among the `SK:` lines.
     fn request() -> Vec<String> {
         let read = format!("NOTES read path=/docs/welcome.txt bytes={} sha256={}", TEXT.len(), sha256_hex(TEXT));
         vec![
+            "SK:KERNEL:SPAWN pid=4 name=workbench class=System handles=1".to_string(),
             "SK:KERNEL:SPAWN pid=5 name=notes class=App handles=1".to_string(),
             ASKED.to_string(),
             of_desktop(DENY_LINE),
@@ -506,6 +757,14 @@ mod tests {
             of_notes("NOTES asked path=/docs/welcome.txt status=OK"),
             of_notes(&read),
             of_desktop(FILES_ROW),
+            of_desktop(BAR_LINE),
+            of_bench(HEADER_LINE),
+            REVOKED.to_string(),
+            of_notes(REFUSED),
+            NOTES_CRASH.to_string(),
+            of_desktop(CRASHED_ROW),
+            of_bench(SHEET_LINE),
+            of_desktop(FAULTER_ROW),
         ]
     }
 
@@ -559,6 +818,71 @@ mod tests {
     }
 
     #[test]
+    fn the_workbench_revoked_the_one_grant_and_notes_read_before_it_and_not_after() {
+        // No revocation, a second, by somebody else, of another grant, of another program's.
+        assert!(checked(&without("kind=revoked")).unwrap_err().contains("the revocations of the run"));
+        let again = REVOKED.replace("seq=3", "seq=4");
+        assert!(checked(&planted(&again, NOTES_CRASH)).unwrap_err().contains("the revocations of the run"));
+        assert!(checked(&changed("actor=workbench", "actor=shell")).is_err());
+        assert!(checked(&changed(REVOKED, &REVOKED.replace("grant=1", "grant=2"))).is_err());
+        assert!(checked(&changed(REVOKED, &REVOKED.replace("name=notes", "name=ticker"))).is_err());
+        assert!(checked(&changed(REVOKED, &REVOKED.replace("welcome", "second"))).is_err());
+        // What the Workbench prints is not an entry of the log.
+        assert!(checked(&changed(REVOKED, &of_bench(REVOKED))).is_err());
+
+        // The read that was refused: none, before the revocation, or one that gave the text after it.
+        assert!(checked(&without(REFUSED)).unwrap_err().contains("Notes' reads"));
+        let mut early = without(REFUSED);
+        let at = early.iter().position(|line| line == REVOKED).unwrap();
+        early.insert(at, of_notes(REFUSED));
+        assert!(checked(&early).unwrap_err().contains("Notes' reads"));
+        let read = format!("NOTES read path=/docs/welcome.txt bytes={} sha256={}", TEXT.len(), sha256_hex(TEXT));
+        assert!(checked(&changed(REFUSED, &read)).unwrap_err().contains("Notes' reads"));
+        assert!(checked(&changed(REFUSED, "NOTES read path=/docs/welcome.txt status=BAD_HANDLE")).is_err());
+    }
+
+    #[test]
+    fn no_bar_and_no_header_says_debug_and_the_crash_sheet_is_a_summary() {
+        // A top bar or a header in debug mode; a program's own line of that form is not one.
+        let debug = BAR_LINE.replace("debug=0", "debug=1");
+        assert!(checked(&changed(BAR_LINE, &debug)).unwrap_err().contains("debug"));
+        assert!(checked(&planted(&of_desktop(&debug), REVOKED)).unwrap_err().contains("debug"));
+        assert_eq!(checked(&planted(&of_notes(&debug), REVOKED)), Ok(()));
+        let debug = HEADER_LINE.replace("debug=0", "debug=1");
+        assert!(checked(&changed(HEADER_LINE, &debug)).unwrap_err().contains("debug"));
+        assert!(checked(&changed(HEADER_LINE, &HEADER_LINE.replace(" debug=0", ""))).is_err());
+        assert!(checked(&without("SK:WORKBENCH:HEADER")).unwrap_err().contains("no `HEADER` line"));
+
+        // The sheet: none; another place than the kernel's; no place in the image; registers; a field more;
+        // and a second sheet that shows them.
+        assert!(checked(&without("SK:WORKBENCH:CRASH")).unwrap_err().contains("crash sheet"));
+        assert!(checked(&without("SK:KERNEL:CRASH pid=5")).unwrap_err().contains("crash sheet"));
+        for (from, to) in [
+            ("rip=0x401a2c offset", "rip=0x401a30 offset"),
+            ("offset=0x1a2c", "offset=-"),
+            ("offset=0x1a2c", "offset=0x"),
+            ("registers=hidden", "registers=shown"),
+            ("registers=hidden", "registers=hidden rax=0x1"),
+            ("offset=0x1a2c", "rax=0x1 offset=0x1a2c"),
+            ("vector=14 addr=0x0 rip=0x401a2c offset", "vector=13 addr=0x0 rip=0x401a2c offset"),
+        ] {
+            let odd = SHEET_LINE.replace(from, to);
+            assert!(checked(&changed(SHEET_LINE, &odd)).unwrap_err().contains("crash sheet"), "{to}");
+        }
+        let shown = SHEET_LINE.replace("seq=9", "seq=11").replace("hidden", "shown");
+        assert!(checked(&planted(&of_bench(&shown), FAULTER_ROW)).unwrap_err().contains("crash sheet"));
+
+        // The rows of the two programs that crashed.
+        assert!(checked(&without(CRASHED_ROW)).unwrap_err().contains("no row says that notes crashed"));
+        assert!(checked(&without(FAULTER_ROW)).unwrap_err().contains("no row says that faulter crashed"));
+        assert!(
+            checked(&changed("name=faulter access=none state=crashed", "name=faulter access=none state=stopped"))
+                .is_err()
+        );
+        assert!(checked(&changed(CRASHED_ROW, &of_notes(CRASHED_ROW))).is_err());
+    }
+
+    #[test]
     fn the_run_has_one_grant_given_at_the_prompt_and_notes_read_what_the_host_has() {
         // No grant, a second, another actor, another path, another app.
         assert!(checked(&without("kind=granted")).unwrap_err().contains("the grants of the run"));
@@ -576,10 +900,9 @@ mod tests {
         sk_only.extend(request().into_iter().filter(|line| line.starts_with("SK:")));
         assert!(check_walk(&sk_only, TEXT).unwrap_err().contains("the grants of the run"));
 
-        // No read, a second read, other bytes, a failed read.
+        // No read, a third read, other bytes.
         assert!(checked(&without("NOTES read")).unwrap_err().contains("Notes' reads"));
-        let failed = of_notes("NOTES read path=/docs/welcome.txt status=REVOKED");
-        assert!(checked(&planted(&failed, FILES_ROW)).is_err());
+        assert!(checked(&planted(&of_notes(REFUSED), FILES_ROW)).unwrap_err().contains("Notes' reads"));
         assert!(checked(&changed("bytes=27", "bytes=26")).is_err());
         let digest = sha256_hex(TEXT);
         assert!(checked(&changed(&digest, &sha256_hex(b"other"))).is_err());

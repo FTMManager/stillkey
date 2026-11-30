@@ -7,10 +7,15 @@
 //! Beside the desktop it has a window (docs/12 section 9.4): it asks for the
 //! welcome text at once and shows that it waits for the answer. When the
 //! answer is there it shows the start of the text, or says that it has none.
+//! `2` asks for a second text, `R` reads again every text it holds, and
+//! `Ctrl+Shift+X` writes to address 0.
 
 #![no_std]
 #![no_main]
 
+use core::arch::asm;
+
+use libstill::abi::keys::{ALT, CTRL, SHIFT, STATE_DOWN};
 use libstill::abi::msg::{
     EVENT_KILL_BROKER, EVENT_REVOKE_WELCOME, LAUNCH_SELF_TEST, LAUNCH_WINDOW, MAX_MESSAGE, Msg, SCENARIO_M3_BROKERKILL,
     SCENARIO_M3_BROKERLOOP, SCENARIO_M3_DUP,
@@ -36,6 +41,8 @@ libstill::entry!(main);
 const BOOTSTRAP: u32 = FIRST_HANDLE;
 const SECOND_NS: u64 = 1_000_000_000;
 const WELCOME: &[u8] = b"/docs/welcome.txt";
+/// The text that `2` asks for.
+const SECOND: &[u8] = b"/docs/second.txt";
 /// The size of the buffer the large file is read into: 200 KiB.
 const LARGE_BUFFER: usize = 200 << 10;
 /// The self-test tries every handle value below this (docs/11 section 9).
@@ -427,6 +434,8 @@ const LINE: u32 = 24;
 /// What the window says of a text.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Shows {
+    /// Notes has not asked for it.
+    Nothing,
     /// The request has no answer yet.
     Waiting,
     /// The start of the text.
@@ -437,7 +446,7 @@ enum Shows {
     Unreadable,
 }
 
-/// A text Notes asked for, and what became of the request.
+/// A text Notes can ask for, and what became of the request.
 struct Doc {
     path: &'static [u8],
     shows: Shows,
@@ -449,7 +458,19 @@ struct Doc {
 
 impl Doc {
     const fn new(path: &'static [u8]) -> Doc {
-        Doc { path, shows: Shows::Waiting, grant: None, text: [0; SHOWN], len: 0 }
+        Doc { path, shows: Shows::Nothing, grant: None, text: [0; SHOWN], len: 0 }
+    }
+
+    /// Asks `permd` for the text. `true` when the request went: its answer
+    /// is due. Without a request channel there is nobody to ask, and the
+    /// status of the call says so.
+    fn ask(&mut self, request: u32) -> bool {
+        self.shows = Shows::Waiting;
+        let sent = send(request, &Msg::Request { action: action::READ, path: self.path }, &[]);
+        if sent != Status::Ok {
+            self.answered(sent, None);
+        }
+        sent == Status::Ok
     }
 
     fn path(&self) -> &'static str {
@@ -494,51 +515,57 @@ impl Doc {
     }
 }
 
-/// Draws the window: what this is, the path it asked for, and the start of
-/// the text or why there is none.
-fn draw(surface: &mut Surface, theme: Theme, doc: &Doc) {
+/// Writes to address 0, where no program has a page: the kernel ends Notes.
+fn fault() {
+    // SAFETY: none is claimed: the write must fault.
+    unsafe { asm!("mov qword ptr [0], 1", options(nostack)) };
+}
+
+/// Draws the window: what this is, and for each text Notes asked for its
+/// path and the start of the text or why there is none.
+fn draw(surface: &mut Surface, theme: Theme, docs: &[Doc]) {
     let (width, height) = (surface.width(), surface.height());
     let Some(mut canvas) = Canvas::new(surface.pixels(), width, height) else {
         return;
     };
     canvas.fill(canvas.bounds(), theme.rgb(Token::Base));
     canvas.text(PADDING, PADDING, Size::Heading, theme.rgb(Token::Text), "Notes");
-    canvas.text(PADDING, PADDING + 28, Size::Body, theme.rgb(Token::Text2), doc.path());
-    let mut y = PADDING + 52;
-    let says = match doc.shows {
-        Shows::Waiting => "Waiting for an answer",
-        Shows::Refused => "This text was not shared with Notes",
-        Shows::Unreadable => "This text can no longer be read",
-        Shows::Text => {
-            for line in doc.text[..doc.len].split(|&byte| byte == b'\n') {
-                if y.saturating_add(Size::Body.height()) > height {
-                    break;
-                }
-                let line = line.strip_suffix(b"\r").unwrap_or(line);
-                let line = core::str::from_utf8(line).unwrap_or("?");
-                canvas.text(PADDING, y, Size::Body, theme.rgb(Token::Text), line);
-                y += LINE;
-            }
-            return;
+    let mut y = PADDING + 28;
+    // A line of text at `y`, when the window has the rows for it.
+    let mut put = |y: &mut u32, token: Token, line: &str| {
+        if y.saturating_add(Size::Body.height()) <= height {
+            canvas.text(PADDING, *y, Size::Body, theme.rgb(token), line);
         }
+        *y = y.saturating_add(LINE);
     };
-    canvas.text(PADDING, y, Size::Body, theme.rgb(Token::Muted), says);
+    for doc in docs.iter().filter(|doc| doc.shows != Shows::Nothing) {
+        put(&mut y, Token::Text2, doc.path());
+        match doc.shows {
+            Shows::Nothing => {}
+            Shows::Waiting => put(&mut y, Token::Muted, "Waiting for an answer"),
+            Shows::Refused => put(&mut y, Token::Muted, "This text was not shared with Notes"),
+            Shows::Unreadable => put(&mut y, Token::Muted, "This text can no longer be read"),
+            Shows::Text => {
+                for line in doc.text[..doc.len].split(|&byte| byte == b'\n') {
+                    let line = line.strip_suffix(b"\r").unwrap_or(line);
+                    put(&mut y, Token::Text, core::str::from_utf8(line).unwrap_or("?"));
+                }
+            }
+        }
+    }
 }
 
 /// Beside the desktop (docs/12 section 9.4): asks for its surface and for
-/// the welcome text at once, and draws when the surface is there, when the
-/// answer of `permd` is, and when the theme changes.
+/// the welcome text at once, and draws when the surface is there, when an
+/// answer of `permd` is, when a key had it ask or read, and when the theme
+/// changes.
 fn windowed(request: Option<u32>, mut window: Window) -> ! {
     let _ = window.ask();
-    let mut doc = Doc::new(WELCOME);
-    // Without a request channel there is nobody to ask, and the status of
-    // the call says so.
+    let mut docs = [Doc::new(WELCOME), Doc::new(SECOND)];
     let request = request.unwrap_or(0);
-    let sent = send(request, &Msg::Request { action: action::READ, path: doc.path }, &[]);
-    let mut pending = sent == Status::Ok;
-    if !pending {
-        doc.answered(sent, None);
-    }
+    // The text whose answer is due: `permd` keeps one request of a program
+    // at a time.
+    let mut pending = docs[0].ask(request).then_some(0);
     let mut surface: Option<Surface> = None;
     let mut contrast = false;
     let mut open = true;
@@ -549,15 +576,17 @@ fn windowed(request: Option<u32>, mut window: Window) -> ! {
             WaitItem { handle: request, signals: either, observed: 0 },
         ];
         // The request channel is waited on only while an answer is due.
-        let count = if pending { 2 } else { 1 };
+        let count = if pending.is_some() { 2 } else { 1 };
         if wait_many(&mut items[..count], DEADLINE_NEVER).is_err() {
             break;
         }
         let mut stale = false;
-        if pending && items[1].observed != 0 {
+        if let Some(at) = pending
+            && items[1].observed != 0
+        {
             let (status, grant) = reply(request);
-            doc.answered(status, grant);
-            pending = false;
+            docs[at].answered(status, grant);
+            pending = None;
             stale = true;
         }
         while let Some(event) = window.poll() {
@@ -573,6 +602,25 @@ fn windowed(request: Option<u32>, mut window: Window) -> ! {
                     contrast = now;
                     stale = true;
                 }
+                Event::Key { key, mods, state: STATE_DOWN } => {
+                    let letter = u8::try_from(key).map_or(0, |byte| byte.to_ascii_lowercase());
+                    match (letter, mods & (SHIFT | CTRL | ALT)) {
+                        (b'x', chord) if chord == (SHIFT | CTRL) => fault(),
+                        // The second text, unless Notes holds it or waits
+                        // for an answer.
+                        (b'2', 0) if pending.is_none() && docs[1].grant.is_none() => {
+                            pending = docs[1].ask(request).then_some(1);
+                            stale = true;
+                        }
+                        (b'r', 0 | SHIFT) => {
+                            for doc in docs.iter_mut().filter(|doc| doc.grant.is_some()) {
+                                doc.read();
+                                stale = true;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 Event::Closed => {
                     open = false;
                     break;
@@ -581,7 +629,7 @@ fn windowed(request: Option<u32>, mut window: Window) -> ! {
             }
         }
         if let (true, Some(surface)) = (stale, surface.as_mut()) {
-            draw(surface, if contrast { Theme::Contrast } else { Theme::Normal }, &doc);
+            draw(surface, if contrast { Theme::Contrast } else { Theme::Normal }, &docs);
             let (width, height) = (surface.width(), surface.height());
             if let Ok(seq) = window.present(0, 0, width, height) {
                 out!("NOTES shown seq={seq}");
