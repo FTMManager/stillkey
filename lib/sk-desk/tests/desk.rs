@@ -930,6 +930,28 @@ fn a_strip_that_had_its_line_has_one_more_when_it_is_shown_no_longer() {
 }
 
 #[test]
+fn the_strip_of_a_grant_ends_when_the_workbench_comes_to_the_front() {
+    const ALLOWED: &str = "SK:DESKTOP:STRIP kind=allowed app=notes path=/docs/welcome.txt";
+    // It says what Notes can read, and the Workbench is where that is taken
+    // back: a person who returns from there within the strip's time must not
+    // read it still.
+    let (mut desk, mut copies) = answerable();
+    tap(&mut desk, RIGHT);
+    assert_eq!(desk.key(down(ENTER)), allow(1));
+    desk.key(up(ENTER));
+    desk.outcome(1, OUTCOME_GRANTED);
+    assert_eq!(strip_lines(frame(&mut desk, &mut copies)), [ALLOWED]);
+    let stamp = desk.stamp();
+    tap(&mut desk, F12);
+    assert_eq!((desk.strip(), desk.wake()), (None, None));
+    assert_ne!(desk.stamp(), stamp);
+    desk.leave(BENCH);
+    assert_eq!(strip_lines(frame(&mut desk, &mut copies)), [STRIP_GONE]);
+    // A strip that says something else stays its time under the Workbench:
+    // `the_strip_has_no_line_while_the_workbench_is_in_front`.
+}
+
+#[test]
 fn nothing_reaches_an_app_while_its_sheet_is_open() {
     let mut desk = with_notes();
     desk.set_sheet(SHEET);

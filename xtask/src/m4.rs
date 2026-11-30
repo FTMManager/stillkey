@@ -1,5 +1,5 @@
-//! The tests of the desktop (docs/12 section 10): `m4`, the walkthrough, and
-//! `m4-desktopkill`.
+//! The tests of the desktop (docs/12 section 10): `m4`, the walkthrough,
+//! `m4-twogrants` and `m4-desktopkill`.
 
 use std::fs;
 use std::path::Path;
@@ -33,6 +33,8 @@ const GRANT: &str = "SK:WORKBENCH:GRANT";
 const CRASH: &str = "SK:WORKBENCH:CRASH";
 /// The path Notes asks for when it starts.
 const WELCOME: &str = "/docs/welcome.txt";
+/// The path its key `2` asks for.
+const SECOND: &str = "/docs/second.txt";
 const FRONT_LAUNCHER: Line = Line::Program(DESKTOP, "SK:DESKTOP:FRONT view=launcher pid=0 name=-");
 const FRONT_WORKBENCH: Line = Line::Program(DESKTOP, "SK:DESKTOP:FRONT view=workbench pid=4 name=workbench");
 const FRONT_NOTES: Line = Line::Program(DESKTOP, "SK:DESKTOP:FRONT view=app pid=5 name=notes");
@@ -297,6 +299,141 @@ const WALK: &[Step] = &[
     },
 ];
 
+/// The second sheet of Notes, for the text its key `2` asks for.
+const PROMPT_SECOND: Line = Line::Program(DESKTOP, "SK:DESKTOP:PROMPT app=notes path=/docs/second.txt action=read");
+const GRANT_FIRST: &str = "pid=5 grant=1 state=Active revoked=0 focused=0 action=read path=/docs/welcome.txt";
+const GRANT_SECOND: &str = "pid=5 grant=2 state=Active revoked=0 focused=0 action=read path=/docs/second.txt";
+
+/// `m4-twogrants` (docs/12 section 10): Notes holds two grants, and the
+/// Workbench takes back the second.
+const TWOGRANTS: &[Step] = &[
+    Step {
+        keys: &[],
+        lines: &[
+            Line::Kernel("SK:KERNEL:FB owner=user pid="),
+            Line::Program(DESKTOP, "SK:DESKTOP:READY mode=1280x800 theme=normal debug=0"),
+            Line::Program(DESKTOP, "SK:DESKTOP:LAUNCHER rows=4 sel=0 focus=list details=0 filter=0"),
+            FRONT_LAUNCHER,
+            Line::Program(DESKTOP, "SK:DESKTOP:BAR band=normal running=1 grants=0 crashes=0 asking=0 debug=0 app=-"),
+        ],
+        shot: None,
+    },
+    // Step 1. The first grant, at the prompt.
+    Step {
+        keys: &["ret"],
+        lines: &[
+            Line::Kernel("SK:KERNEL:SPAWN pid=5 name=notes class=App handles=1"),
+            FRONT_NOTES,
+            PROMPT_NOTES,
+            SHEET_DENY,
+            Line::Program(DESKTOP, "SK:DESKTOP:GUARD request=1 state=off dropped=0"),
+        ],
+        shot: None,
+    },
+    Step { keys: &["right"], lines: &[SHEET_ALLOW], shot: None },
+    Step {
+        keys: &["ret"],
+        lines: &[
+            Line::Audit("kind=granted pid=5 name=notes "),
+            Line::Program(NOTES, "NOTES read path=/docs/welcome.txt bytes="),
+            Line::Program(NOTES, "NOTES shown seq=2"),
+            Line::Program(DESKTOP, "SK:DESKTOP:BAR band=normal running=2 grants=1 crashes=0 asking=0 debug=0 app=-"),
+        ],
+        shot: None,
+    },
+    // Step 2. `2` asks for the second text, and the second grant is given.
+    Step {
+        keys: &["2"],
+        lines: &[
+            Line::Audit("kind=asked pid=5 name=notes "),
+            PROMPT_SECOND,
+            Line::Program(DESKTOP, "SK:DESKTOP:SHEET request=2 pid=5 x=320 y=190 w=640 h=452 focus=deny"),
+            Line::Program(DESKTOP, "SK:DESKTOP:GUARD request=2 state=off dropped=0"),
+        ],
+        shot: None,
+    },
+    Step {
+        keys: &["right"],
+        lines: &[Line::Program(DESKTOP, "SK:DESKTOP:SHEET request=2 pid=5 x=320 y=190 w=640 h=452 focus=allow")],
+        shot: None,
+    },
+    Step {
+        keys: &["ret"],
+        lines: &[
+            Line::Audit("kind=granted pid=5 name=notes "),
+            Line::Program(NOTES, "NOTES asked path=/docs/second.txt status=OK"),
+            Line::Program(NOTES, "NOTES read path=/docs/second.txt bytes="),
+            Line::Program(NOTES, "NOTES shown seq=4"),
+            Line::Shown(5, 4),
+            Line::Program(DESKTOP, "SK:DESKTOP:BAR band=normal running=2 grants=2 crashes=0 asking=0 debug=0 app=-"),
+        ],
+        shot: Some("notes"),
+    },
+    // Step 3. The Workbench lists both. `R` in the table cannot know which
+    // is meant: the focus goes to the grants, and nothing is asked.
+    Step {
+        keys: &["f12"],
+        lines: &[
+            FRONT_WORKBENCH,
+            bench(HEADER, "processes=5 grants=2 crashes=0 asking=0 debug=0"),
+            bench(VIEW, "pid=5 name=notes state=Running access=files:2 focus=table button=none"),
+            bench(GRANT, GRANT_FIRST),
+            bench(GRANT, GRANT_SECOND),
+        ],
+        shot: None,
+    },
+    Step {
+        keys: &["r"],
+        lines: &[
+            bench(VIEW, "pid=5 name=notes state=Running access=files:2 focus=grants button=none"),
+            bench(GRANT, "pid=5 grant=1 state=Active revoked=0 focused=1 action=read path=/docs/welcome.txt"),
+        ],
+        shot: None,
+    },
+    Step {
+        keys: &["down"],
+        lines: &[
+            bench(GRANT, GRANT_FIRST),
+            bench(GRANT, "pid=5 grant=2 state=Active revoked=0 focused=1 action=read path=/docs/second.txt"),
+        ],
+        shot: Some("grants"),
+    },
+    // Step 4. `R` on a grant asks, and Enter revokes that one.
+    Step {
+        keys: &["r"],
+        lines: &[bench(VIEW, "pid=5 name=notes state=Running access=files:2 focus=revoke button=confirm")],
+        shot: Some("question"),
+    },
+    Step {
+        keys: &["ret"],
+        lines: &[
+            Line::Audit("kind=revoked pid=5 name=notes "),
+            bench(HEADER, "processes=5 grants=1 crashes=0 asking=0 debug=0"),
+            bench(VIEW, "pid=5 name=notes state=Running access=files:1 focus=grants button=none"),
+            bench(GRANT, "pid=5 grant=2 state=Revoked revoked=1 focused=1 action=read path=/docs/second.txt"),
+        ],
+        shot: None,
+    },
+    Step {
+        keys: &["esc"],
+        lines: &[bench(VIEW, "pid=5 name=notes state=Running access=files:1 focus=table button=none")],
+        shot: None,
+    },
+    Step { keys: &["esc"], lines: &[FRONT_NOTES], shot: None },
+    // Notes reads again what it holds: the first text as before, the second
+    // no more.
+    Step {
+        keys: &["r"],
+        lines: &[
+            Line::Program(NOTES, "NOTES read path=/docs/welcome.txt bytes="),
+            Line::Program(NOTES, "NOTES read path=/docs/second.txt status=REVOKED"),
+            Line::Program(NOTES, "NOTES shown seq=5"),
+            Line::Shown(5, 5),
+        ],
+        shot: Some("reads"),
+    },
+];
+
 /// The rows of the first frame: the name, the access and the state of each.
 const ROWS: [[&str; 3]; 4] = [
     ["name=notes", "access=none", "state=stopped"],
@@ -406,6 +543,60 @@ fn check_reads(lines: &[String], welcome: &[u8]) -> Result<(), String> {
     }
 }
 
+/// What `m4-twogrants` asks besides the waits of its steps (docs/12 section
+/// 10). The prompt gave Notes two grants: for the welcome text, and then for
+/// the second. While the choice between them was open nothing asked to
+/// revoke: no such question was on the screen before the second grant had
+/// the focus. The run has one revocation, the Workbench's, of the second
+/// grant. Before it Notes read each text once, the bytes the host has; after
+/// it the first text reads as before and the second does not.
+fn check_two(lines: &[String], welcome: &[u8], second: &[u8]) -> Result<(), String> {
+    let entry = |kind: &'static str| {
+        let kind = format!(" kind={kind} ");
+        lines.iter().enumerate().filter(move |(_, line)| line.starts_with("AUDIT seq=") && line.contains(&kind))
+    };
+    let granted: Vec<&String> = entry("granted").map(|(_, line)| line).collect();
+    // The id of a grant that the prompt gave Notes for `path`.
+    fn given<'a>(line: &'a str, path: &str) -> Option<&'a str> {
+        let id = line.split(' ').find(|word| word.starts_with("grant="))?;
+        let fits =
+            line.contains(" pid=5 name=notes ") && line.ends_with(&format!(" object=\"read {path}\" actor=prompt"));
+        fits.then_some(id)
+    }
+    let id = match granted[..] {
+        [first, other] => given(first, WELCOME).zip(given(other, SECOND)).filter(|(first, other)| first != other),
+        _ => None,
+    };
+    let (_, id) = id.ok_or_else(|| format!("the grants of the run are {granted:?}"))?;
+    let revoked: Vec<(usize, &String)> = entry("revoked").collect();
+    let by_bench = format!(" kind=revoked pid=5 name=notes {id} object=\"read {SECOND}\" actor=workbench");
+    let at = match revoked[..] {
+        [(at, one)] if one.ends_with(&by_bench) => at,
+        _ => return Err(format!("the revocations of the run are {revoked:?}")),
+    };
+
+    let bench = texts_of(lines, BENCH);
+    let word = format!(" {id} ");
+    let focused = |text: &&str| text.starts_with(GRANT) && text.contains(&word) && text.contains(" focused=1 ");
+    let chosen = bench.iter().position(|text| focused(&text)).ok_or("the second grant never had the focus")?;
+    if bench[..chosen].iter().any(|text| text.starts_with(VIEW) && text.contains(" focus=revoke ")) {
+        return Err("a question to revoke was open before the second grant had the focus".to_string());
+    }
+
+    let read =
+        |path: &str, bytes: &[u8]| format!("NOTES read path={path} bytes={} sha256={}", bytes.len(), sha256_hex(bytes));
+    let before = [read(WELCOME, welcome), read(SECOND, second)];
+    let after = [read(WELCOME, welcome), format!("NOTES read path={SECOND} status=REVOKED")];
+    let reads: Vec<(usize, &str)> =
+        monitor::placed(lines, NOTES).into_iter().filter(|(_, text)| text.starts_with("NOTES read ")).collect();
+    let part = |early: bool| reads.iter().filter(move |&&(index, _)| (index < at) == early).map(|&(_, text)| text);
+    if part(true).eq(before.iter().map(String::as_str)) && part(false).eq(after.iter().map(String::as_str)) {
+        Ok(())
+    } else {
+        Err(format!("Notes' reads are {reads:?}, not {before:?} before the revocation and {after:?} after it"))
+    }
+}
+
 /// What the walkthrough asks of the Workbench's steps besides their waits
 /// (docs/12 section 10, steps 7 and 8). No top bar and no header of the run
 /// is in debug mode. A crash sheet was open, and each that was is the
@@ -494,7 +685,7 @@ fn check_shot(name: &str, picture: &screen::Picture<'_>) -> Result<(), String> {
         // The Workbench has the whole screen, and the row of Notes, the
         // fifth process, is selected. After Faulter, the seventh, its row
         // has the ground of a crash.
-        "workbench" | "crash" | "after-faulter" => {
+        "workbench" | "crash" | "after-faulter" | "grants" | "question" => {
             let bench = layout.bench();
             let mark = |place: u32| {
                 let row = bench.row(place).ok_or_else(|| format!("the table has no row {place}"))?;
@@ -553,21 +744,26 @@ fn monitored<'a>(o: &TestOpts, dir: &'a Path) -> Vm<'a> {
     }
 }
 
-/// `m4`: the walkthrough (docs/12 section 10).
-pub fn walk_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String> {
-    let name = "m4";
+/// A walk: the image of `test=<name>`, the steps with their screenshots, the
+/// expect file of that name, and `check` for the lines of the whole log, the
+/// entries of the audit log among them.
+fn walked(
+    o: &TestOpts,
+    art: &Artifacts,
+    round: u32,
+    name: &str,
+    steps: &[Step],
+    check: &dyn Fn(&[String]) -> Result<(), String>,
+) -> Result<(), String> {
     let dir = cache_dir().join(name);
-    image::make(&dir, art, Some("test=m4"), true)?;
-    let run = monitor::run(&monitored(o, &dir), WALK, &dir)?;
+    image::make(&dir, art, Some(&format!("test={name}")), true)?;
+    let run = monitor::run(&monitored(o, &dir), steps, &dir)?;
     let raw = fs::read(dir.join("serial.log")).unwrap_or_default();
     let (lines, firmware_lines) = sk_lines(whole(&raw));
     let kept = keep_evidence(&dir, name, art, &lines)?;
     forget_shots(&kept);
     let outcome = Outcome { status: run.status, lines, firmware_lines };
     let lines = &outcome.lines;
-    // The walk's own checks need the entries of the audit log too.
-    let all = monitor::log_lines(&raw);
-    let welcome = workspace_root().join("bootfs").join("docs").join("welcome.txt");
     let verdict = (|| {
         for (index, (shot_name, ppm)) in run.shots.iter().enumerate() {
             shot(&kept, index + 1, shot_name, ppm, &|picture| check_shot(shot_name, picture))?;
@@ -579,11 +775,26 @@ pub fn walk_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String
         // The harness ended the VM: the kernel neither panicked nor stopped.
         expect_status(&outcome, 0)?;
         loader_digest(lines, art)?;
-        let welcome = fs::read(&welcome).map_err(|e| format!("{}: {e}", welcome.display()))?;
-        check_walk(&all, &welcome)
+        check(&monitor::log_lines(&raw))
     })();
     report(o, name, round, &outcome, &kept, &verdict);
     verdict
+}
+
+/// A text of the boot filesystem as the host has it.
+fn doc(name: &str) -> Result<Vec<u8>, String> {
+    let path = workspace_root().join("bootfs").join("docs").join(name);
+    fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// `m4`: the walkthrough (docs/12 section 10).
+pub fn walk_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String> {
+    walked(o, art, round, "m4", WALK, &|all| check_walk(all, &doc("welcome.txt")?))
+}
+
+/// `m4-twogrants` (docs/12 section 10, criterion 10).
+pub fn twogrants_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String> {
+    walked(o, art, round, "m4-twogrants", TWOGRANTS, &|all| check_two(all, &doc("welcome.txt")?, &doc("second.txt")?))
 }
 
 /// The lines of the kernel's banner: from `PANIC_BEGIN` to `PANIC_END`.
@@ -1055,5 +1266,110 @@ mod tests {
         // A frame with a sheet is not that of an app alone.
         let alone = |rgb: &[u8]| check_shot("ticker", &screen::Picture { width: 1280, height: 800, rgb });
         assert!(alone(&picture(&layers(CYAN, dimmed, CYAN), None)).is_err());
+    }
+
+    const SECOND_TEXT: &[u8] = b"A second text.\n";
+    const GRANTED_2: &str =
+        "AUDIT seq=4 t=3000 kind=granted pid=5 name=notes grant=2 object=\"read /docs/second.txt\" actor=prompt";
+    const REVOKED_2: &str =
+        "AUDIT seq=5 t=9000 kind=revoked pid=5 name=notes grant=2 object=\"read /docs/second.txt\" actor=workbench";
+    const FOCUSED_2: &str =
+        "SK:WORKBENCH:GRANT seq=7 pid=5 grant=2 state=Active revoked=0 focused=1 action=read path=/docs/second.txt";
+    const ASKS_REVOKE: &str =
+        "SK:WORKBENCH:VIEW seq=8 pid=5 name=notes state=Running access=files:2 focus=revoke button=confirm";
+    const REFUSED_2: &str = "NOTES read path=/docs/second.txt status=REVOKED";
+
+    fn read_line(path: &str, text: &[u8]) -> String {
+        of_notes(&format!("NOTES read path={path} bytes={} sha256={}", text.len(), sha256_hex(text)))
+    }
+
+    /// The lines of a good run of `m4-twogrants` that its check looks at.
+    fn two() -> Vec<String> {
+        vec![
+            "SK:KERNEL:SPAWN pid=4 name=workbench class=System handles=1".to_string(),
+            "SK:KERNEL:SPAWN pid=5 name=notes class=App handles=1".to_string(),
+            GRANTED.to_string(),
+            read_line(WELCOME, TEXT),
+            GRANTED_2.to_string(),
+            read_line(SECOND, SECOND_TEXT),
+            of_bench("SK:WORKBENCH:VIEW seq=6 pid=5 name=notes state=Running access=files:2 focus=grants button=none"),
+            of_bench(FOCUSED_2),
+            of_bench(ASKS_REVOKE),
+            REVOKED_2.to_string(),
+            read_line(WELCOME, TEXT),
+            of_notes(REFUSED_2),
+        ]
+    }
+
+    fn two_checked(lines: &[String]) -> Result<(), String> {
+        let mut raw = Vec::new();
+        for line in lines {
+            raw.extend_from_slice(line.as_bytes());
+            raw.extend_from_slice(b"\r\n");
+        }
+        check_two(&monitor::log_lines(&raw), TEXT, SECOND_TEXT)
+    }
+
+    #[test]
+    fn of_two_grants_the_workbench_revoked_the_second_and_the_first_still_reads() {
+        let swapped = |from: &str, to: &str| two().iter().map(|line| line.replace(from, to)).collect::<Vec<_>>();
+        let without = |part: &str| two().into_iter().filter(|line| !line.contains(part)).collect::<Vec<_>>();
+        let with = |at: usize, line: &str| {
+            let mut lines = two();
+            lines.insert(at, line.to_string());
+            lines
+        };
+        assert_eq!(two_checked(&two()), Ok(()));
+
+        // One grant, a third, one the prompt did not give, two with one id, the two the other way round.
+        assert!(two_checked(&without(GRANTED_2)).unwrap_err().contains("the grants of the run"));
+        let third = GRANTED_2.replace("grant=2", "grant=3");
+        assert!(two_checked(&with(5, &third)).unwrap_err().contains("the grants of the run"));
+        assert!(two_checked(&swapped(GRANTED_2, &GRANTED_2.replace("actor=prompt", "actor=shell"))).is_err());
+        assert!(two_checked(&swapped(GRANTED_2, &GRANTED_2.replace("grant=2", "grant=1"))).is_err());
+        let mut turned = two();
+        turned.swap(2, 4);
+        assert!(two_checked(&turned).unwrap_err().contains("the grants of the run"));
+
+        // No revocation, a second, of the first grant, by somebody else.
+        assert!(two_checked(&without(REVOKED_2)).unwrap_err().contains("the revocations of the run"));
+        assert!(two_checked(&with(10, REVOKED)).unwrap_err().contains("the revocations of the run"));
+        assert!(two_checked(&swapped(REVOKED_2, REVOKED)).unwrap_err().contains("the revocations of the run"));
+        assert!(two_checked(&swapped(REVOKED_2, &REVOKED_2.replace("actor=workbench", "actor=shell"))).is_err());
+
+        // The question to revoke was open before the second grant had the focus, or that grant never had it.
+        let mut early = two();
+        early.swap(7, 8);
+        assert!(two_checked(&early).unwrap_err().contains("before the second grant had the focus"));
+        assert!(two_checked(&without(FOCUSED_2)).unwrap_err().contains("never had the focus"));
+        // The focus on the first grant is not the focus on the second.
+        assert!(two_checked(&swapped(FOCUSED_2, &FOCUSED_2.replace("grant=2", "grant=1"))).is_err());
+        // What Notes prints is not the Workbench's line.
+        assert_eq!(two_checked(&with(7, &of_notes(ASKS_REVOKE))), Ok(()));
+
+        // After the revocation: the second text still read, the first refused, the first not read, a read more.
+        assert!(two_checked(&swapped(REFUSED_2, "NOTES read path=/docs/second.txt bytes=1 sha256=00")).is_err());
+        let late = read_line(SECOND, SECOND_TEXT);
+        let mut reads = two();
+        reads[11] = late.clone();
+        assert!(two_checked(&reads).unwrap_err().contains("Notes' reads"));
+        let mut refused = two();
+        refused[10] = of_notes(REFUSED);
+        assert!(two_checked(&refused).unwrap_err().contains("Notes' reads"));
+        let mut fewer = two();
+        fewer.remove(10);
+        assert!(two_checked(&fewer).unwrap_err().contains("Notes' reads"));
+        assert!(two_checked(&with(12, &late)).unwrap_err().contains("Notes' reads"));
+        // Before it: the second text not read, or other bytes than the host has.
+        let mut unread = two();
+        unread.remove(5);
+        assert!(two_checked(&unread).unwrap_err().contains("Notes' reads"));
+        let mut other = two();
+        other[5] = read_line(SECOND, b"Other bytes.\n");
+        assert!(two_checked(&other).unwrap_err().contains("Notes' reads"));
+        // A read of the second text that was refused before the revocation.
+        let mut soon = two();
+        soon.swap(9, 11);
+        assert!(two_checked(&soon).is_err());
     }
 }

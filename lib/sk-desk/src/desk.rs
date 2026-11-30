@@ -197,6 +197,13 @@ impl Desk {
         let front = self.launcher.front();
         if front != before {
             self.router.forget();
+            // The Workbench is where a grant is taken back: the strip that
+            // says what an app can read must not say it still when the
+            // person returns.
+            if front == Front::Workbench && self.strip.is_some_and(|shown| shown.strip.kind == Kind::Allowed) {
+                self.strip = None;
+                self.strips = self.strips.wrapping_add(1);
+            }
         }
         if self.prompt.open().is_some_and(|open| front != Front::App(open.request.pid)) {
             self.prompt.cover();
