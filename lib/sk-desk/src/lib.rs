@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 pub mod bench;
+pub mod bench_view;
 pub mod copies;
 pub mod desk;
 pub mod keys;

@@ -19,9 +19,9 @@ use crate::layout::{LAUNCHER_ROWS, LINE, Launcher as Panel, Layout, SHEET_PATH_L
 use crate::prompt::{Focus as Button, Kind};
 
 /// The width of a cell of body text.
-const CELL: u32 = 8;
+pub(crate) const CELL: u32 = 8;
 /// The space between two things of a bar: three cells.
-const GAP: u32 = 3 * CELL;
+pub(crate) const GAP: u32 = 3 * CELL;
 /// The cells of a row of the launcher at which what the app is, its state's
 /// glyph and its state's word begin.
 const ABOUT_CELL: u32 = 12;
@@ -32,12 +32,12 @@ const STATE_CELL: u32 = 47;
 const VALUE_CELL: u32 = 10;
 const NOTE_CELL: u32 = 27;
 /// The glyphs that say a program runs and that it crashed.
-const RUNS: &str = "\u{25cf}";
-const CRASHED: &str = "\u{d7}";
+pub(crate) const RUNS: &str = "\u{25cf}";
+pub(crate) const CRASHED: &str = "\u{d7}";
 
 /// Draws with the clip narrowed to `rect`; nothing when the clip leaves no
 /// pixel of it.
-fn within(canvas: &mut Canvas, rect: Rect, draw: impl FnOnce(&mut Canvas)) {
+pub(crate) fn within(canvas: &mut Canvas, rect: Rect, draw: impl FnOnce(&mut Canvas)) {
     let outer = canvas.clip();
     if let Some(inner) = rect.intersect(outer) {
         canvas.set_clip(inner);
@@ -71,10 +71,33 @@ pub fn uptime(secs: u64) -> Buf<24> {
 }
 
 /// A number with its word, which has another form for one.
-fn counted(count: u32, one: &str, many: &str) -> Buf<24> {
+pub(crate) fn counted(count: u32, one: &str, many: &str) -> Buf<24> {
     let mut text = Buf::new();
     let _ = write!(text, "{count} {}", if count == 1 { one } else { many });
     text
+}
+
+/// The `items` of a bar that are shown, from `end` to the left with a gap
+/// between two of them, in the row `y`; nothing is drawn left of `left`.
+/// The first is left out when there is no room for all of them.
+pub(crate) fn from_right(
+    canvas: &mut Canvas,
+    theme: Theme,
+    items: &[(Buf<24>, Token, bool)],
+    left: u32,
+    end: u32,
+    y: u32,
+) {
+    let shown = |from: usize| items.iter().skip(from).filter(|item| item.2);
+    let all = shown(0).map(|item| Size::Body.of(item.0.as_str()).saturating_add(GAP)).sum::<u32>();
+    let from = usize::from(end.saturating_sub(all.saturating_sub(GAP)) < left);
+    within(canvas, Rect::new(left, y, end.saturating_sub(left), Size::Body.height()), |canvas| {
+        let mut end = end;
+        for (text, token, _) in shown(from) {
+            let start = canvas.text_end(end, y, Size::Body, theme.rgb(*token), text.as_str());
+            end = start.saturating_sub(GAP);
+        }
+    });
 }
 
 /// The ground of the desktop, where nothing else is.
@@ -124,19 +147,7 @@ pub fn top_bar(canvas: &mut Canvas, theme: Theme, layout: &Layout, launcher: &La
             (counted(launcher.running(), "running", "running"), Token::Text, true),
         ];
         let end = rect.right().saturating_sub(PADDING);
-        let left = marker.right().saturating_add(GAP);
-        let width = |from: usize| -> u32 {
-            let shown = items[from..].iter().filter(|item| item.2);
-            shown.map(|item| Size::Body.of(item.0.as_str()).saturating_add(GAP)).sum::<u32>().saturating_sub(GAP)
-        };
-        let from = usize::from(end.saturating_sub(width(0)) < left);
-        within(canvas, Rect::new(left, y, end.saturating_sub(left), line.h), |canvas| {
-            let mut end = end;
-            for (text, token, _) in items[from..].iter().filter(|item| item.2) {
-                let start = canvas.text_end(end, y, Size::Body, theme.rgb(*token), text.as_str());
-                end = start.saturating_sub(GAP);
-            }
-        });
+        from_right(canvas, theme, &items, marker.right().saturating_add(GAP), end, y);
     });
 }
 
@@ -389,7 +400,7 @@ fn verb(code: u32) -> (&'static str, &'static str) {
 /// Calls `line` with the lines of `text`, broken at spaces into lines of at
 /// most `cells` characters; no more than `lines` of them. A word longer than
 /// a line is broken at the line's end.
-fn wrapped(text: &str, cells: usize, lines: u32, mut line: impl FnMut(u32, &str)) {
+pub(crate) fn wrapped(text: &str, cells: usize, lines: u32, mut line: impl FnMut(u32, &str)) {
     let mut rest = text;
     for index in 0..lines {
         rest = rest.trim_start_matches(' ');
