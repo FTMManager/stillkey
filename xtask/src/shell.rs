@@ -201,7 +201,7 @@ pub fn shell_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), Strin
         Some(stray) => Err(format!("a line that is neither the kernel's nor an audit line: {stray}")),
         None => Ok(()),
     };
-    let boot = Boot { name: "m3-shell", cmdline: "qemu_exit=on", script: &SCRIPT };
+    let boot = Boot { name: "m3-shell", cmdline: "qemu_exit=on test=m3-shell", script: &SCRIPT };
     m2::scenario_of(o, art, round, &boot, &enough, &check, &check_shell_run)
 }
 

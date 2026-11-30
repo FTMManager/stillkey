@@ -8,10 +8,11 @@
 #![no_main]
 
 use libstill::abi::msg::{
-    EVENT_FLOOD_IN_PLACE, EVENT_KILL_BROKER, EVENT_REVOKE_WELCOME, LAUNCH_SELF_TEST, MAX_MESSAGE, Msg, SCENARIO_M3,
-    SCENARIO_M3_BROKERKILL, SCENARIO_M3_BROKERLOOP, SCENARIO_M3_DUP, SCENARIO_M3_PROBER, SCENARIO_NONE,
+    EVENT_FLOOD_IN_PLACE, EVENT_KILL_BROKER, EVENT_REVOKE_WELCOME, LAUNCH_DESKTOP, LAUNCH_SELF_TEST, MAX_MESSAGE, Msg,
+    SCENARIO_M3, SCENARIO_M3_BROKERKILL, SCENARIO_M3_BROKERLOOP, SCENARIO_M3_DUP, SCENARIO_M3_PROBER, SCENARIO_M4,
+    SCENARIO_M4_DESKTOPKILL, SCENARIO_NONE,
 };
-use libstill::abi::rights::{EXECUTE, GRANT, INSPECT, LOOKUP, READ, TRANSFER, WRITE};
+use libstill::abi::rights::{EXECUTE, GRANT, INSPECT, LOOKUP, MAP, READ, TRANSFER, WRITE};
 use libstill::abi::signals::{EXITED, PEER_CLOSED, READABLE};
 use libstill::abi::{DEADLINE_NEVER, FIRST_HANDLE, HandleItem, Status, WaitItem, actor};
 use libstill::{
@@ -47,6 +48,9 @@ enum Role {
     Permd,
     /// The console, a `Diag` to read, and the other ends of those channels.
     Shell,
+    /// The framebuffer, the keyboard, a `Diag` to read, and the deciding
+    /// end of the prompt channel (docs/12 section 8.5).
+    Desktop,
 }
 
 #[derive(Clone, Copy)]
@@ -80,6 +84,9 @@ const fn awaited(path: &'static str) -> Program {
 const INSPECTOR: Program = program("bin/inspector", Role::Inspector);
 const PERMD: Program = program("bin/permd", Role::Permd);
 const SHELL: Program = program("bin/shell", Role::Shell);
+const DESKTOP: Program = program("bin/desktop", Role::Desktop);
+/// `permd` beside the desktop: who answered is the desktop's prompt (D-S-11).
+const PERMD_DESKTOP: Program = Program { flags: LAUNCH_DESKTOP, ..PERMD };
 
 /// A row of the table: the `test=` word that selects it, the scenario its
 /// launch messages name, the programs it starts, in this order, and those
@@ -92,10 +99,18 @@ struct Row {
     later: &'static [Program],
 }
 
-/// Runs without a `test=` word that names a row: `permd` has no policy, and
-/// a person decides at the shell.
-const DEFAULT: Row = Row {
-    name: "default",
+/// The desktop (docs/12 section 9.1): `permd` has no policy, and a person
+/// decides at the prompt.
+const DESKTOP_RUN: &[Program] = &[PERMD_DESKTOP, DESKTOP];
+
+/// Runs without a `test=` word that names a row.
+const DEFAULT: Row = Row { name: "default", scenario: SCENARIO_NONE, programs: DESKTOP_RUN, later: &[] };
+
+/// What a boot without `test=` started in Milestone 3 (D-W-11): a person
+/// decides at the shell. It is also what runs when there is no screen to
+/// hand out, whatever row was asked for.
+const SHELL_RUN: Row = Row {
+    name: "m3-shell",
     scenario: SCENARIO_NONE,
     programs: &[PERMD, SHELL, app("bin/ticker"), app("bin/notes")],
     later: &[],
@@ -108,6 +123,10 @@ const EXIT: &str = "m3-initexit";
 const GRANT_RUN: &[Program] = &[PERMD, SHELL, app("bin/ticker"), tested("bin/notes")];
 
 const ROWS: &[Row] = &[
+    Row { name: "m4", scenario: SCENARIO_M4, programs: DESKTOP_RUN, later: &[] },
+    // `init` ends the desktop once its first frame is on the screen.
+    Row { name: "m4-desktopkill", scenario: SCENARIO_M4_DESKTOPKILL, programs: DESKTOP_RUN, later: &[] },
+    SHELL_RUN,
     Row { name: "m3", scenario: SCENARIO_M3, programs: GRANT_RUN, later: &[] },
     Row { name: "m3-dup", scenario: SCENARIO_M3_DUP, programs: GRANT_RUN, later: &[] },
     Row { name: "m3-brokerkill", scenario: SCENARIO_M3_BROKERKILL, programs: GRANT_RUN, later: &[] },
@@ -191,6 +210,9 @@ struct Child {
     pid: u64,
     /// `init`'s end of the program's bootstrap channel; 0 once it is closed.
     channel: u32,
+    /// The handle to the program's process; 0 for `permd`, whose handle is
+    /// kept apart.
+    process: u32,
     role: Role,
     /// The index of the program's entry in the image, which `permd` is told.
     registry_id: u32,
@@ -199,21 +221,31 @@ struct Child {
 }
 
 /// The place of a program that was not started yet.
-const NO_CHILD: Child = Child { pid: 0, channel: 0, role: Role::App, registry_id: 0, awaited: false };
+const NO_CHILD: Child = Child { pid: 0, channel: 0, process: 0, role: Role::App, registry_id: 0, awaited: false };
 
 /// Where a start went wrong, and how.
 type Failed = (&'static str, Status);
 
 struct Init {
-    /// What the kernel's message brought (docs/11 section 7). The console
-    /// is 0 once the shell has it.
+    /// What the kernel's message brought (docs/11 section 7, docs/12 section
+    /// 8.2). The console is 0 once the shell has it; the keyboard and the
+    /// framebuffer are 0 once the desktop has them, and the framebuffer
+    /// also when there is none.
     root: Dir,
     diag: u32,
     console: u32,
+    input: u32,
+    screen: u32,
     scenario: u32,
-    /// The shell's ends of the prompt channel and the grant-admin channel,
-    /// from when `permd` got its own until the shell starts.
+    /// Whether the row is the desktop's: `permd` is then started, and
+    /// started again, with `LAUNCH_DESKTOP`.
+    desktop: bool,
+    /// The other ends of the prompt channel and the grant-admin channel,
+    /// from when `permd` got its own until the shell or the desktop starts.
     for_shell: Option<(u32, u32)>,
+    /// Beside the desktop: the other end of the grant-admin channel, which
+    /// waits here for the Workbench; 0 when there is none.
+    for_workbench: u32,
     /// Where `permd` is among the children, once it was started.
     permd: Option<usize>,
     /// The handle to the process of the `permd` that runs; 0 when none does.
@@ -274,6 +306,18 @@ impl Init {
                 ];
                 Ok(4)
             }
+            Role::Desktop => {
+                // The desktop decides for `permd`: it comes after it in a row.
+                let (decide, admin) = self.for_shell.take().ok_or(("order", Status::InvalidArgs))?;
+                self.keep_for_workbench(admin);
+                *items = [
+                    HandleItem { handle: self.screen, rights: MAP | READ | WRITE },
+                    HandleItem { handle: self.input, rights: READ },
+                    HandleItem { handle: self.diag_with(INSPECT)?, rights: INSPECT },
+                    HandleItem { handle: decide, rights: BOTH_WAYS },
+                ];
+                Ok(4)
+            }
             Role::App => match self.connect(pid, registry_id)? {
                 Some(request) => {
                     items[0] = HandleItem { handle: request, rights: BOTH_WAYS };
@@ -282,6 +326,15 @@ impl Init {
                 None => Ok(0),
             },
         }
+    }
+
+    /// Keeps the end of a new grant-admin channel for the Workbench, in the
+    /// place of the last.
+    fn keep_for_workbench(&mut self, admin: u32) {
+        if self.for_workbench != 0 {
+            handle_close(self.for_workbench);
+        }
+        self.for_workbench = admin;
     }
 
     /// A request channel for the app `pid`: `permd` is sent the serving end,
@@ -316,7 +369,9 @@ impl Init {
                 return Err(("spawn", status));
             }
         };
-        let child = Child { pid, channel: mine, role: program.role, registry_id, awaited: program.awaited };
+        let kept = if program.role == Role::Permd { 0 } else { process };
+        let child =
+            Child { pid, channel: mine, process: kept, role: program.role, registry_id, awaited: program.awaited };
         match (program.role, self.permd) {
             // A `permd` that is started again takes the place of the last.
             (Role::Permd, Some(index)) => self.children[index] = child,
@@ -338,15 +393,19 @@ impl Init {
         let launch = Msg::Launch { scenario: self.scenario, flags: program.flags, registry_id };
         match send(mine, &launch, &items[..count]) {
             Status::Ok => {
-                if program.role == Role::Shell {
-                    self.console = 0;
+                match program.role {
+                    Role::Shell => self.console = 0,
+                    Role::Desktop => (self.screen, self.input) = (0, 0),
+                    _ => {}
                 }
                 Ok(())
             }
             status => {
                 // Nothing was sent. What the program was to get is closed,
-                // but for the console, of which there is one.
-                for item in items[..count].iter().filter(|item| item.handle != self.console) {
+                // but for the console, the keyboard and the framebuffer, of
+                // which there is one each.
+                let only = [self.console, self.input, self.screen];
+                for item in items[..count].iter().filter(|item| !only.contains(&item.handle)) {
                     handle_close(item.handle);
                 }
                 // A program that has ended already: the kernel's log says how.
@@ -388,9 +447,10 @@ impl Init {
     }
 
     /// `permd` has ended. A new one takes its place, with a new root and new
-    /// channels to the shell, which is told first; then every app that runs
-    /// gets a new request channel, `permd`'s end before its own. At the
-    /// sixth end `init` gives up, and the kernel stops with it (D-S-9).
+    /// channels to the shell or the desktop, which is told first; then every
+    /// app that runs gets a new request channel, `permd`'s end before its
+    /// own. At the sixth end `init` gives up, and the kernel stops with it
+    /// (D-S-9).
     fn restart(&mut self) {
         handle_close(self.permd_process);
         self.permd_process = 0;
@@ -402,12 +462,19 @@ impl Init {
             exit(1);
         }
         self.restarts += 1;
-        self.launch(&PERMD);
+        self.launch(if self.desktop { &PERMD_DESKTOP } else { &PERMD });
 
-        let shell = self.children[..self.count].iter().find(|child| child.role == Role::Shell && child.channel != 0);
+        let decides = |child: &&Child| matches!(child.role, Role::Shell | Role::Desktop) && child.channel != 0;
+        let heir = self.children[..self.count].iter().find(decides).copied();
         if let Some((decide, admin)) = self.for_shell.take() {
-            let ends = [decide, admin].map(|handle| HandleItem { handle, rights: BOTH_WAYS });
-            if shell.is_none_or(|shell| send(shell.channel, &Msg::NewChannels, &ends) != Status::Ok) {
+            let both = [decide, admin].map(|handle| HandleItem { handle, rights: BOTH_WAYS });
+            // The shell gets both ends. The desktop gets the deciding end,
+            // and the other waits for the Workbench.
+            let ends = if self.desktop { &both[..1] } else { &both[..] };
+            if self.desktop {
+                self.keep_for_workbench(admin);
+            }
+            if heir.is_none_or(|heir| send(heir.channel, &Msg::NewChannels, ends) != Status::Ok) {
                 ends.iter().for_each(|end| _ = handle_close(end.handle));
             }
         }
@@ -447,6 +514,15 @@ impl Init {
         }
     }
 
+    /// The desktop's first frame is on the screen.
+    fn ready(&mut self, desktop: Child) {
+        // The test run has the desktop ended, in `init`'s name: the kernel
+        // must stop, and take the screen back (docs/12 section 9.1).
+        if self.scenario == SCENARIO_M4_DESKTOPKILL && desktop.process != 0 {
+            let _ = process_kill(desktop.process, actor::INIT);
+        }
+    }
+
     /// Something happened on a program's bootstrap channel.
     fn hear(&mut self, index: usize, observed: u32) {
         let child = self.children[index];
@@ -457,6 +533,7 @@ impl Init {
         let mut bytes = [0u8; MAX_MESSAGE];
         match recv(child.channel, &mut bytes, &mut []) {
             Ok((Some(Msg::TestEvent { code }), _)) => self.event(child, code),
+            Ok((Some(Msg::Ready), _)) if child.role == Role::Desktop => self.ready(child),
             // No message that `init` takes: it is dropped.
             Ok(_) => {}
             // A message that is too long or brings handles. Closing the end
@@ -522,15 +599,21 @@ fn main() -> i32 {
     // last two stay open here.
     let mut cmdline = [0u8; CMDLINE_MAX];
     let mut handles = [0u32; 5];
-    let len = match channel_read(BOOTSTRAP, &mut cmdline, &mut handles) {
-        Ok((len, 4 | 5)) => len,
+    let (len, count) = match channel_read(BOOTSTRAP, &mut cmdline, &mut handles) {
+        Ok((len, count @ (4 | 5))) => (len, count),
         other => {
             out!("SK:INIT:FAILED step=message result={:?}", other);
             return 1;
         }
     };
 
-    let row = row_of(&cmdline[..len]);
+    let mut row = row_of(&cmdline[..len]);
+    let for_desktop = |row: &Row| row.programs.iter().any(|program| program.role == Role::Desktop);
+    if count == 4 && for_desktop(row) {
+        // No screen to hand out (D-K-35): there is no desktop to start.
+        out!("SK:INIT:NO_SCREEN");
+        row = &SHELL_RUN;
+    }
     out!("SK:INIT:SCENARIO name={} programs={}", row.name, row.programs.len());
     if row.name == EXIT {
         out!("SK:INIT:EXITING");
@@ -541,8 +624,12 @@ fn main() -> i32 {
         root: Dir::of(handles[0]),
         diag: handles[1],
         console: handles[2],
+        input: handles[3],
+        screen: if count == 5 { handles[4] } else { 0 },
         scenario: row.scenario,
+        desktop: for_desktop(row),
         for_shell: None,
+        for_workbench: 0,
         permd: None,
         permd_process: 0,
         restarts: 0,

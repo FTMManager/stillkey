@@ -55,8 +55,10 @@ impl fmt::Write for Writer {
     }
 }
 
-/// The screen shows the lines from here on in `red`.
+/// The screen shows the lines from here on in `red`, and nothing else if
+/// a program had it (docs/12 section 8.3).
 pub fn banner() {
+    fbcon::take_back();
     BANNER.store(true, Ordering::Relaxed);
 }
 

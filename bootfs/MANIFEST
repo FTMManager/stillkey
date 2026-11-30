@@ -9,6 +9,7 @@
 bin/init | program:init | init | Init | system | 0 | critical
 bin/permd | program:permd | permd | Permission broker | system | 0 | -
 bin/shell | program:shell | shell | Shell | system | 0 | -
+bin/desktop | program:desktop | desktop | Desktop | system | 64 | critical,display
 bin/notes | program:notes | notes | Notes | app | 0 | -
 bin/hello | program:hello | hello | Hello | app | 0 | -
 bin/ticker | program:ticker | ticker | Ticker | app | 0 | -

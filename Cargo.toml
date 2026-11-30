@@ -4,7 +4,7 @@ members = [
     "xtask", "boot/bootinfo", "boot/loader", "kernel",
     "lib/sk-elf", "lib/sk-serial", "lib/abi", "lib/sk-bootfs", "lib/sk-kcore", "lib/sk-broker",
     "lib/sk-ui", "lib/sk-desk",
-    "user/libstill", "user/init", "user/permd", "user/shell", "user/samples/hello", "user/samples/ticker",
+    "user/libstill", "user/init", "user/permd", "user/shell", "user/desktop", "user/samples/hello", "user/samples/ticker",
     "user/samples/faulter", "user/samples/spinner", "user/samples/inspector", "user/samples/prober",
     "user/samples/notes", "user/probers/memshare",
 ]

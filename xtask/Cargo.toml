@@ -8,7 +8,9 @@ publish = false
 [dependencies]
 sha2 = { workspace = true }
 sk-bootfs = { workspace = true, features = ["std"] }
+sk-desk = { workspace = true }
 sk-elf = { workspace = true }
 sk-kcore = { workspace = true }
+sk-ui = { workspace = true }
 stillkey-abi = { workspace = true }
 stillkey-bootinfo = { workspace = true }

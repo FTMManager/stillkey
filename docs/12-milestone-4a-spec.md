@@ -95,7 +95,7 @@ Everything of [11 §4](11-milestone-3-spec.md#4-pinned-configuration) holds unle
 | Surface format | 1 = RGBX8888: four bytes a pixel, red first; the stride is the width times 4 |
 | Screen | The mode the loader chose (section 8.3). Every test but `m4-mode` runs at 1280×800. Smaller than 1024×720, `desktop` fills the screen with `void`, draws the one line "This screen is too small for the desktop", and writes `SK:DESKTOP:TOO_SMALL mode=<w>x<h>` |
 | Limits met by the desktop | 16 objects in one wait: `init` and `desktop` wait in parts of 16 with a deadline of one tick, as `permd` does. 15 children of `init` at a time. 64 processes in one boot (D-K-17), after which every start is refused |
-| Time limit of a run | 60 s under KVM and 240 s under TCG as before; step C measures a frame under TCG and may raise the two numbers for the `m4` tests only |
+| Time limit of a run | 60 s under KVM and 240 s under TCG as before. Step C measured a frame under TCG, 30 ms, and the two numbers stay |
 
 ## 5. Build and the boot filesystem
 
@@ -358,7 +358,7 @@ An App with a window, started only by `init` under `test=m4-imposter`.
 
 ## 10. Acceptance tests
 
-`cargo xtask test m4` runs `m4-unit` once and then the boots below, `--repeat` times each. `cargo xtask test all` runs `m1`, `m2`, `m3` and `m4`. In the scripts a step is written "keys → lines"; "→ lines" alone is a step without keys. A grant id, request id, sequence number or PID in a later step is the one an earlier line gave.
+`cargo xtask test m4` runs `m4-unit` once and then the boots below, `--repeat` times each. The walkthrough alone is `cargo xtask test m4-walk`; its result line and its evidence folder carry the scenario's name, `m4`, as `m3-grant` does for `m3`. `cargo xtask test all` runs `m1`, `m2`, `m3` and `m4`. In the scripts a step is written "keys → lines"; "→ lines" alone is a step without keys. A grant id, request id, sequence number or PID in a later step is the one an earlier line gave.
 
 | Test | What it runs | Criteria |
 |---|---|---|
@@ -458,10 +458,10 @@ Documents that change with this one, in both editions: 01 §3 (the decisions); 0
 
 | # | Assumption | Verified by |
 |---|---|---|
-| A-26 | QEMU's monitor keys reach the i8042 of a `q35` machine started with `-nodefaults`, as set-2 codes that the controller translates; arrows come with the `E0` prefix and without made-up shifts; the emulated keyboard does not repeat by itself | Step C |
-| A-27 | A full frame, drawn and copied by `desktop` under TCG, takes well under a second | Step C, measured and written here |
-| A-28 | `screendump` taken after a guest line shows the framebuffer as the guest left it | Step C |
-| A-29 | Several `sendkey` commands written to the monitor in one go reach the guest in that order, none lost, spaced by their hold times on the guest's clock | Step C, and `dropped=2` in every repeat of `m4`, under KVM and TCG |
+| A-26 | QEMU's monitor keys reach the i8042 of a `q35` machine started with `-nodefaults`, as set-2 codes that the controller translates; arrows come with the `E0` prefix and without made-up shifts; the emulated keyboard does not repeat by itself | Step C, under KVM and TCG: `down` arrives as `E0 50` and, 20 ms later, `E0 D0`; `up` as `E0 48` and `E0 C8`; two bytes a read and no others |
+| A-27 | A full frame, drawn and copied by `desktop` under TCG, takes well under a second | Step C: three fills and the copy of 1280×800 took 30 ms under TCG and less than one tick of 10 ms under KVM |
+| A-28 | `screendump` taken after a guest line shows the framebuffer as the guest left it | Step C: the screenshot of `m4` after `READY` is the three bands, pixel for pixel, under KVM and TCG |
+| A-29 | Several `sendkey` commands written to the monitor in one go reach the guest in that order, none lost, spaced by their hold times on the guest's clock | Step C: `up`, `down`, `down` in one write move the launcher's selection to 0, 1 and 2, in that order, in every run (10 under KVM and 5 under TCG). The spacing on the guest's clock was not measured. From step G on, `dropped=2` in every repeat of `m4`, under KVM and TCG |
 | A-30 | OVMF offers 1024×768 at 32 bits on QEMU's `VGA` device, and `SetMode` to it works before `ExitBootServices` | Step J |
 | A-31 | QEMU's `q35` machine takes `i8042=off`, OVMF boots without the controller, and the two ports then read as a bus with nothing on it | Step B: `m4-nokbd`, 5 runs under KVM and 5 under TCG, each with `state=absent` |
 

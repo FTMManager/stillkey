@@ -124,6 +124,33 @@ pub fn render_console(width: usize, height: usize, lines: &[String]) -> Result<V
     Ok(buf.chunks_exact(4).flat_map(|pixel| [pixel[0], pixel[1], pixel[2]]).collect())
 }
 
+/// Every pixel of `rect` is the colour `0xRRGGBB`, exactly. A rectangle
+/// that does not lie in the picture is a failure too.
+pub fn check_rect(picture: &Picture<'_>, rect: sk_ui::Rect, rgb: u32) -> Result<(), String> {
+    let want = &rgb.to_be_bytes()[1..];
+    let (left, top) = (rect.x as usize, rect.y as usize);
+    let (right, bottom) = (left + rect.w as usize, top + rect.h as usize);
+    if right > picture.width || bottom > picture.height {
+        return Err(format!("{rect:?} does not lie in a picture of {}x{}", picture.width, picture.height));
+    }
+    let hex = |c: &[u8]| format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2]);
+    let mut wrong = 0usize;
+    let mut first = None;
+    for y in top..bottom {
+        for x in left..right {
+            let pixel = &picture.rgb[(y * picture.width + x) * 3..][..3];
+            if pixel != want {
+                wrong += 1;
+                first.get_or_insert_with(|| format!("x={x} y={y}: {}, expected {}", hex(pixel), hex(want)));
+            }
+        }
+    }
+    match first {
+        None => Ok(()),
+        Some(first) => Err(format!("{wrong} pixel(s) of {rect:?} differ; the first is {first}")),
+    }
+}
+
 /// Every pixel of the picture is the pixel of `want`, exactly.
 pub fn check_same(picture: &Picture<'_>, want: &[u8]) -> Result<(), String> {
     if want.len() != picture.rgb.len() {
@@ -156,6 +183,23 @@ mod tests {
             }
         }
         file
+    }
+
+    #[test]
+    fn a_rectangle_is_one_colour_or_the_first_other_pixel_is_named() {
+        use sk_ui::Rect;
+        // Four by three, white but for the two pixels at the right of row 1.
+        let file = ppm(4, 3, |x, y| if y == 1 && x >= 2 { CYAN } else { [0xFF; 3] });
+        let picture = parse_ppm(&file).unwrap();
+        assert_eq!(check_rect(&picture, Rect::new(2, 1, 2, 1), 0x3DDCFF), Ok(()));
+        assert_eq!(check_rect(&picture, Rect::new(0, 0, 4, 1), 0xFFFFFF), Ok(()));
+        assert_eq!(check_rect(&picture, Rect::new(0, 1, 2, 2), 0xFFFFFF), Ok(()));
+        let why = check_rect(&picture, Rect::new(0, 0, 4, 3), 0xFFFFFF).unwrap_err();
+        assert!(why.starts_with("2 pixel(s)"), "{why}");
+        assert!(why.contains("x=2 y=1: #3ddcff, expected #ffffff"), "{why}");
+        // One column, one row too far.
+        assert!(check_rect(&picture, Rect::new(3, 0, 2, 1), 0xFFFFFF).is_err());
+        assert!(check_rect(&picture, Rect::new(0, 2, 1, 2), 0xFFFFFF).is_err());
     }
 
     fn painted(_x: usize, y: usize) -> [u8; 3] {

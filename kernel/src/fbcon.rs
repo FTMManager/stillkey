@@ -10,6 +10,7 @@ use sk_kcore::console::Console;
 use stillkey_bootinfo::Framebuffer;
 
 use crate::arch::Global;
+use crate::fb;
 
 struct Screen {
     fb: Framebuffer,
@@ -24,6 +25,8 @@ static ON: AtomicBool = AtomicBool::new(false);
 /// A line is being drawn. A fault in the middle of that prints a banner,
 /// which must not come back here.
 static BUSY: AtomicBool = AtomicBool::new(false);
+/// A program has the screen: `stop` was called and `take_back` was not.
+static GIVEN: AtomicBool = AtomicBool::new(false);
 
 /// Lays the grid over the screen. Returns its columns and rows, or `None`
 /// if the screen has no room for one cell. `fb` must come from
@@ -45,6 +48,29 @@ pub fn start() {
 /// 8.3).
 pub fn stop() {
     ON.store(false, Ordering::Relaxed);
+    GIVEN.store(true, Ordering::Relaxed);
+}
+
+/// The kernel stops and takes the screen back for its banner (docs/12
+/// section 8.3): it paints what boot step 5 painted, the band included,
+/// and the grid starts at its first row again. While the kernel has the
+/// screen this does nothing, and the banner follows the lines above it.
+pub fn take_back() {
+    if !GIVEN.swap(false, Ordering::Relaxed) {
+        return;
+    }
+    // SAFETY: one processor, interrupts off. No line is being drawn: none
+    // was begun since `stop`, so the reference is the only one.
+    let Some(screen) = (unsafe { (*SCREEN.get()).as_mut() }) else {
+        return;
+    };
+    let Some(console) = Console::new(&screen.fb) else {
+        return;
+    };
+    // The program that had the screen never runs again: the kernel stops.
+    fb::fill(&screen.fb);
+    screen.console = console;
+    ON.store(true, Ordering::Relaxed);
 }
 
 /// Draws one line of the log in the colour `0xRRGGBB`.
