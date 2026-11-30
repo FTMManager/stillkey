@@ -572,10 +572,9 @@ fn check_log_header(log: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Removes terminal escape sequences and carriage returns, then keeps the
-/// lines that start with `SK:`. Also counts the non-empty lines firmware
-/// printed before the first of them.
-pub fn sk_lines(raw: &[u8]) -> (Vec<String>, usize) {
+/// A serial log as text, without terminal escape sequences and carriage
+/// returns.
+pub fn clean(raw: &[u8]) -> String {
     let mut clean = Vec::with_capacity(raw.len());
     let mut i = 0;
     while i < raw.len() {
@@ -597,7 +596,14 @@ pub fn sk_lines(raw: &[u8]) -> (Vec<String>, usize) {
             }
         }
     }
-    let text = String::from_utf8_lossy(&clean);
+    String::from_utf8_lossy(&clean).into_owned()
+}
+
+/// The lines of a serial log that start with `SK:`, without terminal escape
+/// sequences and carriage returns. Also counts the non-empty lines firmware
+/// printed before the first of them.
+pub fn sk_lines(raw: &[u8]) -> (Vec<String>, usize) {
+    let text = clean(raw);
     let mut lines = Vec::new();
     let mut firmware_lines = 0;
     for line in text.split('\n') {

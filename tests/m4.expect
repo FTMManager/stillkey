@@ -28,6 +28,20 @@ SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:BAR band=normal running=1 grants=0 cr
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:LAUNCHER rows=4 sel=1 focus=list details=0 filter=0
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=workbench pid=4 name=workbench
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=launcher pid=0 name=-
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:LAUNCHER rows=4 sel=0 focus=list details=0 filter=0
+SK:KERNEL:SPAWN pid=5 name=notes class=App handles=1
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=app pid=5 name=notes
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHOWN pid=5 seq=
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=launcher pid=0 name=-
+SK:KERNEL:SPAWN pid=6 name=ticker class=App handles=1
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=app pid=6 name=ticker
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHOWN pid=6 seq=
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=app pid=5 name=notes
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=workbench pid=4 name=workbench
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=app pid=5 name=notes
+*SK:APP:OUT pid=5 name=notes | NOTES window w=1280 h=728
+*SK:APP:OUT pid=5 name=notes | NOTES shown seq=1
+*SK:APP:OUT pid=6 name=ticker | tick 1
 !PANIC
 !SK:PERMD:POLICY
 !SK:APP:DROPPED
@@ -36,4 +50,4 @@ SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=launcher pid=0 name=-
 !REJECTED
 !FAILED
 !REFUSED
-!SK:KERNEL:SPAWN pid=5
+!SK:KERNEL:SPAWN pid=7

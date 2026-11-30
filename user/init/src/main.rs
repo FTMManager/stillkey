@@ -9,9 +9,9 @@
 
 use libstill::abi::launcher::{self, REGISTRY};
 use libstill::abi::msg::{
-    EVENT_FLOOD_IN_PLACE, EVENT_KILL_BROKER, EVENT_REVOKE_WELCOME, LAUNCH_DESKTOP, LAUNCH_SELF_TEST, MAX_MESSAGE, Msg,
-    SCENARIO_M3, SCENARIO_M3_BROKERKILL, SCENARIO_M3_BROKERLOOP, SCENARIO_M3_DUP, SCENARIO_M3_PROBER, SCENARIO_M4,
-    SCENARIO_M4_DESKTOPKILL, SCENARIO_NONE,
+    EVENT_FLOOD_IN_PLACE, EVENT_KILL_BROKER, EVENT_REVOKE_WELCOME, LAUNCH_DESKTOP, LAUNCH_SELF_TEST, LAUNCH_WINDOW,
+    MAX_MESSAGE, Msg, SCENARIO_M3, SCENARIO_M3_BROKERKILL, SCENARIO_M3_BROKERLOOP, SCENARIO_M3_DUP, SCENARIO_M3_PROBER,
+    SCENARIO_M4, SCENARIO_M4_DESKTOPKILL, SCENARIO_NONE,
 };
 use libstill::abi::rights::{EXECUTE, GRANT, INSPECT, LOOKUP, MAP, READ, TRANSFER, WRITE};
 use libstill::abi::signals::{EXITED, PEER_CLOSED, READABLE};
@@ -374,6 +374,18 @@ impl Init {
                     items[count] = HandleItem { handle: request, rights: BOTH_WAYS };
                     count += 1;
                 }
+                // Beside the desktop an app has a window channel: the last
+                // handle of its launch message.
+                if let Some(desktop) = desktop {
+                    match self.window(desktop, pid, registry_id) {
+                        Ok(window) => items[count] = HandleItem { handle: window, rights: BOTH_WAYS },
+                        Err(failed) => {
+                            items[..count].iter().for_each(|item| _ = handle_close(item.handle));
+                            return Err(failed);
+                        }
+                    }
+                    count += 1;
+                }
                 Ok(count)
             }
         }
@@ -472,6 +484,8 @@ impl Init {
         let mut items = [HandleItem::default(); 4];
         let count = self.gifts(program.role, pid, registry_id, desktop, &mut items)?;
         let flags = program.flags;
+        // An app beside the desktop has a window.
+        let flags = if program.role == Role::App && desktop.is_some() { flags | LAUNCH_WINDOW } else { flags };
         let launch = Msg::Launch { scenario: self.scenario, flags, registry_id };
         match send(mine, &launch, &items[..count]) {
             Status::Ok => {
@@ -517,6 +531,21 @@ impl Init {
             let registry_id = self.names[launcher::WORKBENCH as usize].unwrap_or(u32::MAX);
             let _ = send(desktop, &Msg::StartFailed { registry_id, status: status as u32 }, &[]);
         }
+    }
+
+    /// The desktop asks for the program of a registry id (docs/12 section
+    /// 8.5). `init` starts it when its row of the registry is listed and of
+    /// class App, and tells the desktop when it did not start.
+    fn asked(&mut self, desktop: Child, registry_id: u32) {
+        let row = self.names.iter().position(|&name| name == Some(registry_id));
+        let status = match row.filter(|&row| launcher::startable(row as u32)) {
+            Some(row) => match self.start(&app(REGISTRY[row].image)) {
+                Ok(()) => return,
+                Err((_, status)) => status,
+            },
+            None => Status::AccessDenied,
+        };
+        let _ = send(desktop.channel, &Msg::StartFailed { registry_id, status: status as u32 }, &[]);
     }
 
     /// Starts the programs the row holds back, once every program they wait
@@ -627,6 +656,7 @@ impl Init {
         match recv(child.channel, &mut bytes, &mut []) {
             Ok((Some(Msg::TestEvent { code }), _)) => self.event(child, code),
             Ok((Some(Msg::Ready), _)) if child.role == Role::Desktop => self.ready(child),
+            Ok((Some(Msg::Start { registry_id }), _)) if child.role == Role::Desktop => self.asked(child, registry_id),
             // No message that `init` takes: it is dropped.
             Ok(_) => {}
             // A message that is too long or brings handles. Closing the end

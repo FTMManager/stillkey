@@ -16,3 +16,4 @@ bench = false
 [dependencies]
 libstill = { workspace = true }
 sha2 = { workspace = true }
+sk-ui = { workspace = true }

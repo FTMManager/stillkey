@@ -24,9 +24,12 @@ const ROW: &str = "SK:DESKTOP:ROW ";
 const LAUNCHER: &str = "SK:DESKTOP:LAUNCHER ";
 const FRONT_LAUNCHER: Line = Line::Program(DESKTOP, "SK:DESKTOP:FRONT view=launcher pid=0 name=-");
 const FRONT_WORKBENCH: Line = Line::Program(DESKTOP, "SK:DESKTOP:FRONT view=workbench pid=4 name=workbench");
+const FRONT_NOTES: Line = Line::Program(DESKTOP, "SK:DESKTOP:FRONT view=app pid=5 name=notes");
 
 /// The walkthrough so far. The first step is step 1 of `m4` (docs/12 section
-/// 10); the others are the keys of the launcher and the Workbench's place.
+/// 10); the others are the keys of the launcher, the Workbench's place, and
+/// two apps with their windows. Where a step sends two keys they are in one
+/// write, and their lines can only come in this order (assumption A-29).
 const WALK: &[Step] = &[
     Step {
         keys: &[],
@@ -49,6 +52,43 @@ const WALK: &[Step] = &[
     // there.
     Step { keys: &["f12"], lines: &[FRONT_WORKBENCH], shot: None },
     Step { keys: &["esc"], lines: &[FRONT_LAUNCHER], shot: None },
+    Step {
+        keys: &["up"],
+        lines: &[Line::Program(DESKTOP, "SK:DESKTOP:LAUNCHER rows=4 sel=0 focus=list details=0 filter=0")],
+        shot: None,
+    },
+    // Notes is started, asks for its file, gets its window and comes to the
+    // front. Nobody answers the request yet.
+    Step {
+        keys: &["ret"],
+        lines: &[
+            Line::Kernel("SK:KERNEL:SPAWN pid=5 name=notes class=App handles=1"),
+            Line::Audit("kind=asked pid=5 name=notes "),
+            Line::Program("notes", "NOTES window w=1280 h=728"),
+            Line::Program("notes", "NOTES shown seq=1"),
+            FRONT_NOTES,
+            Line::Program(DESKTOP, "SK:DESKTOP:BAR band=normal running=2 "),
+            Line::Shown(5, 1),
+        ],
+        shot: Some("notes"),
+    },
+    Step { keys: &["f11"], lines: &[FRONT_LAUNCHER], shot: None },
+    // Ticker presents once when it has its window and once a tick.
+    Step {
+        keys: &["down", "ret"],
+        lines: &[
+            Line::Kernel("SK:KERNEL:SPAWN pid=6 name=ticker class=App handles=1"),
+            Line::Program(DESKTOP, "SK:DESKTOP:FRONT view=app pid=6 name=ticker"),
+            Line::Program(DESKTOP, "SK:DESKTOP:BAR band=normal running=3 "),
+            Line::Program("ticker", "tick 1"),
+            Line::Shown(6, 2),
+        ],
+        shot: Some("ticker"),
+    },
+    // `F9` is the next app, and after the last the first.
+    Step { keys: &["f9"], lines: &[FRONT_NOTES], shot: None },
+    Step { keys: &["f12"], lines: &[FRONT_WORKBENCH], shot: None },
+    Step { keys: &["esc"], lines: &[FRONT_NOTES], shot: None },
 ];
 
 /// The rows of the first frame: the name, the access and the state of each.

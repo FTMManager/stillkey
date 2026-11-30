@@ -3,21 +3,31 @@
 //!
 //! Started with the self-test flag it runs the checks of the acceptance
 //! criteria instead, prints a line for each, and ends.
+//!
+//! Beside the desktop it has a window (docs/12 section 9.4): it asks for the
+//! welcome text at once, and shows that it waits for the answer.
 
 #![no_std]
 #![no_main]
 
 use libstill::abi::msg::{
-    EVENT_KILL_BROKER, EVENT_REVOKE_WELCOME, LAUNCH_SELF_TEST, MAX_MESSAGE, Msg, SCENARIO_M3_BROKERKILL,
+    EVENT_KILL_BROKER, EVENT_REVOKE_WELCOME, LAUNCH_SELF_TEST, LAUNCH_WINDOW, MAX_MESSAGE, Msg, SCENARIO_M3_BROKERKILL,
     SCENARIO_M3_BROKERLOOP, SCENARIO_M3_DUP,
 };
 use libstill::abi::rights::{DUPLICATE, READ, TRANSFER, WRITE};
-use libstill::abi::{DEADLINE_NOW, FIRST_HANDLE, HandleItem, Status, TICK_NS, action, actor, guess, signals};
+use libstill::abi::{
+    DEADLINE_NEVER, DEADLINE_NOW, FIRST_HANDLE, HandleItem, Status, TICK_NS, action, actor, guess, signals,
+};
+use libstill::window::{Event, Surface, Window};
 use libstill::{
     alloc_bytes, channel_create, channel_write, clock, dir_open, file_read, file_stat, grant_create, handle_close,
     handle_duplicate, out, process_spawn, recv, send, sleep, wait,
 };
 use sha2::{Digest, Sha256};
+use sk_ui::Canvas;
+use sk_ui::font::Size;
+use sk_ui::tokens::{Theme, Token};
+use sk_ui::widgets::PADDING;
 
 libstill::entry!(main);
 
@@ -400,16 +410,84 @@ fn show(request: u32) -> ! {
     }
 }
 
+// ---- With a window ----------------------------------------------------------
+
+/// Draws the window: what this is, the path it asked for, and that no
+/// answer has come.
+fn draw(surface: &mut Surface, theme: Theme) {
+    let (width, height) = (surface.width(), surface.height());
+    let Some(mut canvas) = Canvas::new(surface.pixels(), width, height) else {
+        return;
+    };
+    canvas.fill(canvas.bounds(), theme.rgb(Token::Base));
+    canvas.text(PADDING, PADDING, Size::Heading, theme.rgb(Token::Text), "Notes");
+    let path = core::str::from_utf8(WELCOME).unwrap_or("?");
+    canvas.text(PADDING, PADDING + 28, Size::Body, theme.rgb(Token::Text2), path);
+    canvas.text(PADDING, PADDING + 52, Size::Body, theme.rgb(Token::Muted), "Waiting for an answer");
+}
+
+/// Beside the desktop (docs/12 section 9.4): asks for its surface and for
+/// the welcome text at once, and draws when the surface is there and when
+/// the theme changes. The answer of `permd` is not read yet.
+fn windowed(request: Option<u32>, mut window: Window) -> ! {
+    let _ = window.ask();
+    if let Some(request) = request {
+        let _ = send(request, &Msg::Request { action: action::READ, path: WELCOME }, &[]);
+    }
+    let mut surface: Option<Surface> = None;
+    let mut contrast = false;
+    let mut open = true;
+    while open && wait(window.channel(), signals::READABLE | signals::PEER_CLOSED, DEADLINE_NEVER).is_ok() {
+        let mut stale = false;
+        while let Some(event) = window.poll() {
+            match event {
+                Event::Surface(Ok(new)) => {
+                    out!("NOTES window w={} h={}", new.width(), new.height());
+                    contrast = new.contrast();
+                    surface = Some(new);
+                    stale = true;
+                }
+                Event::Surface(Err(status)) => out!("NOTES window status={}", status.name()),
+                Event::Theme { contrast: now } => {
+                    contrast = now;
+                    stale = true;
+                }
+                Event::Closed => {
+                    open = false;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        if let (true, Some(surface)) = (stale, surface.as_mut()) {
+            draw(surface, if contrast { Theme::Contrast } else { Theme::Normal });
+            let (width, height) = (surface.width(), surface.height());
+            if let Ok(seq) = window.present(0, 0, width, height) {
+                out!("NOTES shown seq={seq}");
+            }
+        }
+    }
+    // Without `desktop` there is nobody to show anything to.
+    loop {
+        sleep(SECOND_NS);
+    }
+}
+
 fn main() -> i32 {
-    // The launch message, and with it this app's end of a request channel.
+    // The launch message, and with it this app's end of a request channel
+    // and, beside the desktop, its end of a window channel: the last handle.
     let mut bytes = [0u8; MAX_MESSAGE];
-    let mut handles = [0u32; 1];
-    let (scenario, flags, request) = match recv(BOOTSTRAP, &mut bytes, &mut handles) {
-        Ok((Some(Msg::Launch { scenario, flags, .. }), count)) => (scenario, flags, handles[..count].first().copied()),
+    let mut handles = [0u32; 2];
+    let (scenario, flags, count) = match recv(BOOTSTRAP, &mut bytes, &mut handles) {
+        Ok((Some(Msg::Launch { scenario, flags, .. }), count)) => (scenario, flags, count),
         _ => {
             out!("NOTES error=\"no launch message\"");
             return 1;
         }
+    };
+    let (request, window) = match &handles[..count] {
+        [rest @ .., window] if flags & LAUNCH_WINDOW != 0 => (rest.first().copied(), Some(Window::of(*window))),
+        all => (all.first().copied(), None),
     };
     if flags & LAUNCH_SELF_TEST != 0 {
         let request = request.unwrap_or(0);
@@ -417,6 +495,9 @@ fn main() -> i32 {
             SCENARIO_M3_BROKERLOOP => broker_loop(request),
             _ => self_test(request, scenario),
         };
+    }
+    if let Some(window) = window {
+        windowed(request, window);
     }
     match request {
         Some(request) => show(request),

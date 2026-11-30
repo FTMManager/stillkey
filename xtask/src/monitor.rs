@@ -7,9 +7,10 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::follow::whole_lines;
+use crate::follow::whole;
 use crate::qemu::{self, Vm};
 use crate::screen;
+use crate::tests::clean;
 
 /// How long a key is held, in milliseconds.
 const HOLD_MS: u32 = 20;
@@ -19,11 +20,17 @@ const LOOK: Duration = Duration::from_millis(20);
 /// A line a step waits for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Line {
-    /// A line of the kernel, or an audit line: it starts with this text.
+    /// A line of the kernel: it starts with this text.
     Kernel(&'static str),
     /// A line of the program of this name: the text it printed starts with
     /// the second text.
     Program(&'static str, &'static str),
+    /// An entry of the audit log: the line starts with `AUDIT seq=` and has
+    /// this text in it.
+    Audit(&'static str),
+    /// The desktop's `SHOWN` line for the program of this PID, with this
+    /// number or a higher one (docs/12 section 8.7).
+    Shown(u64, u32),
 }
 
 /// One step of a script.
@@ -72,6 +79,16 @@ pub fn text_of<'a>(line: &'a str, name: &str, started: &[(&str, &str, bool)]) ->
     (said == name && known).then_some(text)
 }
 
+/// The number of the desktop's `SHOWN` line `text`, when it is one for the
+/// program `pid`.
+fn shown(text: &str, pid: u64) -> Option<u32> {
+    let (of, seq) = text.strip_prefix("SK:DESKTOP:SHOWN pid=")?.split_once(" seq=")?;
+    if of.parse() != Ok(pid) {
+        return None;
+    }
+    seq.parse().ok()
+}
+
 /// The lines of `wanted` that are not in `lines` at or after `mark`.
 pub fn missing(lines: &[String], mark: usize, wanted: &[Line]) -> Vec<Line> {
     let started = started(lines);
@@ -83,6 +100,10 @@ pub fn missing(lines: &[String], mark: usize, wanted: &[Line]) -> Vec<Line> {
             !after.iter().any(|line| match *want {
                 Line::Kernel(start) => line.starts_with(start),
                 Line::Program(name, start) => text_of(line, name, &started).is_some_and(|text| text.starts_with(start)),
+                Line::Audit(part) => line.starts_with("AUDIT seq=") && line.contains(part),
+                Line::Shown(pid, seq) => {
+                    text_of(line, "desktop", &started).and_then(|text| shown(text, pid)).is_some_and(|n| n >= seq)
+                }
             })
         })
         .collect()
@@ -92,6 +113,14 @@ pub fn missing(lines: &[String], mark: usize, wanted: &[Line]) -> Vec<Line> {
 pub fn texts_of<'a>(lines: &'a [String], name: &str) -> Vec<&'a str> {
     let started = started(lines);
     lines.iter().filter_map(|line| text_of(line, name, &started)).collect()
+}
+
+/// The whole lines of a serial log that a step can wait for: the `SK:` lines
+/// and the entries of the audit log, in their order.
+pub fn log_lines(raw: &[u8]) -> Vec<String> {
+    let text = clean(whole(raw));
+    let wanted = |line: &&str| line.starts_with("SK:") || line.starts_with("AUDIT seq=");
+    text.split('\n').filter(wanted).map(str::to_string).collect()
 }
 
 /// What a run left.
@@ -114,7 +143,7 @@ pub fn run(vm: &Vm, steps: &[Step], shots: &Path) -> Result<Run, String> {
     let mut child = qemu::spawn_monitored(vm)?;
     let mut monitor = child.stdin.take().ok_or("QEMU has no standard input")?;
     let serial_log = vm.dir.join("serial.log");
-    let lines = || whole_lines(&fs::read(&serial_log).unwrap_or_default());
+    let lines = || log_lines(&fs::read(&serial_log).unwrap_or_default());
     let say = |monitor: &mut std::process::ChildStdin, text: &str| {
         monitor.write_all(text.as_bytes()).and_then(|_| monitor.flush()).map_err(|e| format!("QEMU monitor: {e}"))
     };
@@ -246,6 +275,48 @@ mod tests {
         let lines =
             log(&["SK:KERNEL:SPAWN pid=4 name=shell class=System handles=1", "SK:APP:OUT pid=4 name=shell | hello"]);
         assert_eq!(missing(&lines, 0, &[Line::Program("shell", "hello")]), []);
+    }
+
+    #[test]
+    fn the_lines_of_a_run_are_the_sk_lines_and_the_audit_entries() {
+        let raw =
+            b"\x1b[2JBdsDxe: loading\r\nSK:A one\r\nAUDIT seq=1 t=2 kind=asked\r\nnoise\r\nSK:B two\r\nAUDIT seq=2 t";
+        assert_eq!(log_lines(raw), ["SK:A one", "AUDIT seq=1 t=2 kind=asked", "SK:B two"]);
+        // Text that only has the word is no entry, and an escape sequence
+        // before a line is not part of it.
+        assert_eq!(log_lines(b"AUDITOR\n\x1b[0mSK:C\n AUDIT seq=3\n"), ["SK:C"]);
+        assert_eq!(log_lines(b""), [""; 0]);
+    }
+
+    #[test]
+    fn an_audit_entry_is_a_line_of_the_log_that_has_the_text() {
+        let mut lines = log(&BOOT);
+        let entry = "AUDIT seq=41 t=131204 kind=asked pid=5 name=notes grant=0 object=\"read /docs/welcome.txt\"";
+        lines.push(format!("{entry} actor=permd"));
+        // What a program prints is no entry of the log.
+        lines.push("SK:APP:OUT pid=5 name=notes | AUDIT seq=42 t=5 kind=granted pid=5 name=notes grant=12".into());
+        let asked = [Line::Audit("kind=asked pid=5 name=notes ")];
+        assert_eq!(missing(&lines, 0, &asked), []);
+        assert_eq!(missing(&lines, 4, &asked), []);
+        assert_eq!(missing(&lines, 5, &asked), asked);
+        let granted = [Line::Audit("kind=granted pid=5 name=notes")];
+        assert_eq!(missing(&lines, 0, &granted), granted);
+        assert_eq!(missing(&lines, 0, &[Line::Audit("seq=41")]), []);
+    }
+
+    #[test]
+    fn a_shown_line_counts_from_its_number_upwards() {
+        let mut lines = log(&BOOT);
+        lines.push("SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHOWN pid=5 seq=3".into());
+        // What an app prints is not the desktop's word.
+        lines.push("SK:APP:OUT pid=5 name=notes | SK:DESKTOP:SHOWN pid=5 seq=9".into());
+        for seq in [0, 1, 3] {
+            assert_eq!(missing(&lines, 0, &[Line::Shown(5, seq)]), []);
+        }
+        assert_eq!(missing(&lines, 0, &[Line::Shown(5, 4)]), [Line::Shown(5, 4)]);
+        assert_eq!(missing(&lines, 0, &[Line::Shown(6, 1)]), [Line::Shown(6, 1)]);
+        assert_eq!(missing(&lines, 0, &[Line::Shown(50, 1)]), [Line::Shown(50, 1)]);
+        assert_eq!(missing(&lines, 5, &[Line::Shown(5, 1)]), [Line::Shown(5, 1)]);
     }
 
     #[test]

@@ -135,6 +135,7 @@ version = "0.1.0"
 dependencies = [
  "libstill",
  "sha2",
+ "sk-ui",
 ]
 
 [[package]]
@@ -305,6 +306,7 @@ name = "ticker"
 version = "0.1.0"
 dependencies = [
  "libstill",
+ "sk-ui",
 ]
 
 [[package]]
