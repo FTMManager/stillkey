@@ -368,9 +368,18 @@ impl<T: Copy, const N: usize> List<T, N> {
 
     /// Puts `item` first. A full list lets its last go.
     fn push_front(&mut self, item: T) {
+        self.insert(0, item);
+    }
+
+    /// Puts `item` at `place`, before what is there. A full list lets its
+    /// last go, and has no place after its last.
+    fn insert(&mut self, place: usize, item: T) {
+        if place >= N || place > self.len {
+            return;
+        }
         let stay = self.len.min(N - 1);
-        self.items.copy_within(..stay, 1);
-        self.items[0] = item;
+        self.items.copy_within(place..stay, place + 1);
+        self.items[place] = item;
         self.len = stay + 1;
     }
 }
@@ -626,9 +635,28 @@ impl Bench {
         }
     }
 
-    /// One more entry of the audit log.
+    /// One entry of the audit log. The two rings are read one after the
+    /// other, so the entries do not come in the order of their numbers: those
+    /// with the highest are kept. An entry that comes again takes the place
+    /// of what was kept of it: a refusal can be counted in an entry that
+    /// exists.
     pub fn event(&mut self, record: &AuditRecord) {
-        self.events.push_front(*record);
+        let kept = self.events.as_mut_slice();
+        if let Some(same) = kept.iter_mut().find(|event| event.seq == record.seq) {
+            *same = *record;
+            return;
+        }
+        let place = kept.iter().position(|event| event.seq < record.seq).unwrap_or(kept.len());
+        self.events.insert(place, *record);
+    }
+
+    /// The number from which the rings are read: no entry below it can be
+    /// among the last events, and every one from it on can have changed.
+    pub fn events_from(&self) -> u64 {
+        match self.events.as_slice().last() {
+            Some(oldest) if self.events.len == EVENTS => oldest.seq,
+            _ => 0,
+        }
     }
 
     // ---- The screen -------------------------------------------------------

@@ -1,7 +1,7 @@
 //! What the Workbench draws (docs/05 section 3.2).
 
 use sk_desk::bench::Bench;
-use sk_desk::bench_view::{self, since, size};
+use sk_desk::bench_view::{self, lasted, since, size};
 use sk_desk::keys::KeyEvent;
 use sk_desk::layout::{BUTTON_ROWS, BUTTON_WIDTH, Layout};
 use sk_ui::font::{self, Size};
@@ -191,6 +191,25 @@ fn sizes_and_times_are_said_as_the_design_says_them() {
     assert_eq!(since(0).as_str(), "+00:00");
     assert_eq!(since(131_999).as_str(), "+02:11");
     assert_eq!(since(3_734_000).as_str(), "+1:02:14");
+    assert_eq!(lasted(14_999).as_str(), "14 s");
+    assert_eq!(lasted(134_000).as_str(), "2 min 14 s");
+    assert_eq!(lasted(3_734_000).as_str(), "1 h 2 min");
+}
+
+#[test]
+fn a_process_that_runs_says_for_how_long_and_one_that_is_gone_when_it_started() {
+    let theme = Theme::Normal;
+    let world = World::walk();
+    let text = theme.rgb(Token::Text);
+    let (mut bytes, layout) = drawn(&world.opened(NOTES, false), theme, None);
+    let detail = layout.bench().detail;
+    assert!(has(&mut bytes, detail, "Waiting for a key", text));
+    assert!(has(&mut bytes, detail, "3 min 8 s \u{b7} 1 thread", text));
+    assert!(has(&mut bytes, detail, "4.0 MiB", text));
+    let (mut bytes, _) = drawn(&world.opened(FAULTER, false), theme, None);
+    assert!(has(&mut bytes, detail, "+00:06", text));
+    assert!(!has(&mut bytes, detail, "thread", text));
+    assert!(!has(&mut bytes, detail, "MiB", text));
 }
 
 #[test]

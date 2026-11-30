@@ -81,6 +81,20 @@ pub fn since(ms: u64) -> Buf<16> {
     text
 }
 
+/// How long something lasted: `14 s`, `2 min 14 s`, and `1 h 2 min` from an
+/// hour on.
+pub fn lasted(ms: u64) -> Buf<24> {
+    let mut text = Buf::new();
+    let secs = ms / 1000;
+    let (hours, minutes, seconds) = (secs / 3600, secs / 60 % 60, secs % 60);
+    let _ = match (hours, minutes) {
+        (0, 0) => write!(text, "{seconds} s"),
+        (0, _) => write!(text, "{minutes} min {seconds} s"),
+        _ => write!(text, "{hours} h {minutes} min"),
+    };
+    text
+}
+
 /// How many cells a line of the detail pane has between its paddings.
 fn line_cells(panes: &Panes) -> u32 {
     panes.detail.w.saturating_sub(2 * PADDING) / CELL
@@ -420,13 +434,14 @@ impl Pane<'_, '_> {
             (life, _) => life.word(),
         };
         self.fact("State", state, Token::Text);
-        let mut started = Buf::<48>::new();
-        let _ = write!(started, "{}", since(row.start_ms).as_str());
-        if row.is_alive() {
-            let _ = write!(started, " \u{b7} {}", counted(row.threads, "thread", "threads").as_str());
-        }
-        self.fact("Started", started.as_str(), Token::Text);
-        if row.is_alive() {
+        if !row.is_alive() {
+            self.fact("Started", since(row.start_ms).as_str(), Token::Text);
+        } else {
+            let mut running = Buf::<48>::new();
+            let time = lasted(bench.now_ms().saturating_sub(row.start_ms));
+            let threads = counted(row.threads, "thread", "threads");
+            let _ = write!(running, "{} \u{b7} {}", time.as_str(), threads.as_str());
+            self.fact("Running", running.as_str(), Token::Text);
             let mut cpu = Buf::<8>::new();
             let _ = write!(cpu, "{}%", row.cpu);
             self.fact("CPU", cpu.as_str(), Token::Text);

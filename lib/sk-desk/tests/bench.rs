@@ -435,6 +435,29 @@ fn the_events_are_kept_newest_first() {
     assert_eq!(bench.events().len(), EVENTS);
     assert_eq!(bench.events().first().map(|event| event.seq), Some(10));
     assert_eq!(bench.events().last().map(|event| event.seq), Some(11 - EVENTS as u64));
+
+    // The entries of the two rings come ring after ring, not in the order of their numbers. Those with
+    // the highest numbers are kept, and one that comes again takes the place of what was kept of it.
+    let mut bench = Bench::new(false);
+    let seqs = |bench: &Bench| bench.events().iter().map(|event| event.seq).collect::<Vec<_>>();
+    assert_eq!(bench.events_from(), 0);
+    for seq in [2, 4, 6, 8, 10] {
+        bench.event(&event(seq, AUDIT_ASKED));
+    }
+    // Fewer than the strip can show: every entry is asked for again.
+    assert_eq!(bench.events_from(), 0);
+    for seq in [12, 1, 3, 5, 7, 9, 11] {
+        bench.event(&event(seq, AUDIT_ASKED));
+    }
+    assert_eq!(seqs(&bench), [12, 11, 10, 9, 8, 7]);
+    // The entries from the oldest one kept are asked for: what is older can not come back.
+    assert_eq!(bench.events_from(), 7);
+    let mut again = event(9, AUDIT_ASKED);
+    again.count = 4;
+    bench.event(&again);
+    bench.event(&event(3, AUDIT_ASKED));
+    assert_eq!(seqs(&bench), [12, 11, 10, 9, 8, 7]);
+    assert_eq!(bench.events().iter().map(|event| event.count).collect::<Vec<_>>(), [1, 1, 1, 4, 1, 1]);
 }
 
 // ---- Revoke (criterion 10) ------------------------------------------------
