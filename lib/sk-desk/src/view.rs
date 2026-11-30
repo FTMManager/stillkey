@@ -1,6 +1,8 @@
-//! What `desktop` draws of its own (docs/05 section 3.1): the ground, the
-//! top bar, the shelf and the launcher. Each call draws in its rectangle of
-//! the layout and nowhere else, and never where the clip does not let it.
+//! What `desktop` draws of its own (docs/05 sections 3.1 and 3.3): the
+//! ground, the top bar, the shelf and the launcher, and for a request the
+//! trusted band, the sheet and the result strip. Each call draws in its
+//! rectangle of the layout and nowhere else, and never where the clip does
+//! not let it.
 
 use core::fmt::Write;
 
@@ -9,10 +11,12 @@ use sk_ui::font::Size;
 use sk_ui::tokens::{Theme, Token};
 use sk_ui::widgets::{self, PADDING};
 use sk_ui::{Canvas, Rect, icons};
+use stillkey_abi::action;
 
 use crate::desk::Bar;
 use crate::launcher::{Focus, Front, Launcher, RowView, State, Tile};
-use crate::layout::{LAUNCHER_ROWS, Launcher as Panel, Layout};
+use crate::layout::{LAUNCHER_ROWS, LINE, Launcher as Panel, Layout, SHEET_PATH_LINES, SHEET_TEXT_LINES};
+use crate::prompt::{Focus as Button, Kind};
 
 /// The width of a cell of body text.
 const CELL: u32 = 8;
@@ -23,6 +27,10 @@ const GAP: u32 = 3 * CELL;
 const ABOUT_CELL: u32 = 12;
 const GLYPH_CELL: u32 = 45;
 const STATE_CELL: u32 = 47;
+/// The cells of a line of the sheet's facts at which its value begins, and
+/// what is said beside the app's name.
+const VALUE_CELL: u32 = 10;
+const NOTE_CELL: u32 = 27;
 /// The glyphs that say a program runs and that it crashed.
 const RUNS: &str = "\u{25cf}";
 const CRASHED: &str = "\u{d7}";
@@ -43,6 +51,11 @@ fn label(canvas: &mut Canvas, rect: Rect, x: u32, y: u32, rgb: u32, text: &str) 
     within(canvas, rect, |canvas| {
         canvas.text(x, y, Size::Body, rgb, text);
     });
+}
+
+/// Body text at `x`, in the middle of `rect`, that ends where `rect` does.
+fn label_in(canvas: &mut Canvas, rect: Rect, x: u32, rgb: u32, text: &str) {
+    label(canvas, rect, x, widgets::middle(rect, Size::Body), rgb, text);
 }
 
 /// How long the system has been up: `up MM:SS`, and `up H:MM:SS` from an
@@ -71,10 +84,10 @@ pub fn ground(canvas: &mut Canvas, theme: Theme, rect: Rect) {
 
 /// The top bar while no sheet is open: the system's name and what is in
 /// front on the left, and on the right what runs, what is granted, what
-/// crashed, what waits for an answer, the time and the Workbench's key.
-/// Its text is in the rows 8 to 23; the rows above and below stay `base`
-/// from edge to edge.
-pub fn top_bar(canvas: &mut Canvas, theme: Theme, layout: &Layout, launcher: &Launcher, bar: &Bar) {
+/// crashed, the `asking` requests that wait for an answer, the time and the
+/// Workbench's key. Its text is in the rows 8 to 23; the rows above and
+/// below stay `base` from edge to edge.
+pub fn top_bar(canvas: &mut Canvas, theme: Theme, layout: &Layout, launcher: &Launcher, bar: &Bar, asking: u32) {
     let rect = layout.top_bar;
     within(canvas, rect, |canvas| {
         canvas.fill(rect, theme.rgb(Token::Base));
@@ -99,7 +112,6 @@ pub fn top_bar(canvas: &mut Canvas, theme: Theme, layout: &Layout, launcher: &La
 
         // From the right edge to the left. The hint is left out when there
         // is no room for all of it.
-        let asking = launcher.asking();
         let crashes = if bar.crashes > 0 { Token::Red } else { Token::Text2 };
         let mut hint = Buf::<24>::new();
         hint.push_str("F12 Workbench");
@@ -327,5 +339,177 @@ pub fn launcher(canvas: &mut Canvas, theme: Theme, layout: &Layout, launcher: &L
         };
         let hint = panel.hint;
         label(canvas, hint, hint.x, widgets::middle(hint, Size::Body), theme.rgb(Token::Muted), keys);
+    });
+}
+
+/// The top bar while a sheet is open (docs/05 section 3.3): the trusted band
+/// on all of its rows, with the key, who asks, and on the right how many
+/// requests wait and the Workbench's key. Its text is in the rows 8 to 23.
+/// What does not fit beside the name is left out.
+pub fn trusted_bar(canvas: &mut Canvas, theme: Theme, layout: &Layout, name: &str, asking: u32) {
+    let rect = layout.top_bar;
+    within(canvas, rect, |canvas| {
+        let mut text = Buf::<64>::new();
+        let _ = write!(text, "Stillkey asks \u{b7} {name}");
+        let after = widgets::band(canvas, theme, rect, Size::Body, text.as_str());
+        let y = widgets::middle(rect, Size::Body);
+        let waiting = counted(asking, "asking", "asking");
+        let mut end = rect.right().saturating_sub(PADDING);
+        for item in ["F12 Workbench", waiting.as_str()] {
+            let start = end.saturating_sub(Size::Body.of(item));
+            if start < after.saturating_add(GAP) {
+                continue;
+            }
+            canvas.text_end(end, y, Size::Body, theme.rgb(Token::Void), item);
+            end = start.saturating_sub(GAP);
+        }
+    });
+}
+
+/// What a sheet asks.
+#[derive(Clone, Copy, Debug)]
+pub struct Asked<'a> {
+    /// The name the registry has for the app that asks.
+    pub name: &'a str,
+    pub pid: u64,
+    pub path: &'a str,
+    pub action: u32,
+    /// The button that has the focus.
+    pub focus: Button,
+}
+
+/// The verb of an action, as a sentence has it and as a label has it.
+fn verb(code: u32) -> (&'static str, &'static str) {
+    match code {
+        action::READ => ("read", "Read"),
+        _ => ("use", "Use"),
+    }
+}
+
+/// Calls `line` with the lines of `text`, broken at spaces into lines of at
+/// most `cells` characters; no more than `lines` of them. A word longer than
+/// a line is broken at the line's end.
+fn wrapped(text: &str, cells: usize, lines: u32, mut line: impl FnMut(u32, &str)) {
+    let mut rest = text;
+    for index in 0..lines {
+        rest = rest.trim_start_matches(' ');
+        if rest.is_empty() {
+            break;
+        }
+        let limit = rest.char_indices().nth(cells).map_or(rest.len(), |(at, _)| at);
+        let end = match rest[..limit].rfind(' ') {
+            _ if limit == rest.len() || rest[limit..].starts_with(' ') => limit,
+            Some(space) => space,
+            None => limit,
+        };
+        line(index, &rest[..end]);
+        rest = &rest[end..];
+    }
+}
+
+/// One line of the sheet's facts: what it is, and its value.
+fn fact(canvas: &mut Canvas, theme: Theme, at: Option<Rect>, label: &str, value: &str, ink: Token) {
+    let Some(at) = at else {
+        return;
+    };
+    within(canvas, at, |canvas| {
+        let y = widgets::middle(at, Size::Body);
+        canvas.text(at.x, y, Size::Body, theme.rgb(Token::Text2), label);
+        canvas.text(at.x.saturating_add(VALUE_CELL * CELL), y, Size::Body, theme.rgb(ink), value);
+    });
+}
+
+/// The request sheet (docs/05 section 3.3): its band, who asks for what, the
+/// three facts in their order, what allowing means, the two buttons with the
+/// focus mark on one, and the keys. A path that is longer than a line goes
+/// on in the next and is never cut in the middle.
+pub fn sheet(canvas: &mut Canvas, theme: Theme, layout: &Layout, asked: &Asked) {
+    let sheet = layout.sheet();
+    let (name, (does, act)) = (asked.name, verb(asked.action));
+    within(canvas, sheet.rect, |canvas| {
+        widgets::panel(canvas, theme, sheet.rect);
+        canvas.frame(sheet.rect, 1, theme.rgb(Token::BorderStrong));
+        widgets::band(canvas, theme, sheet.band, Size::Heading, "Stillkey asks");
+        let end = sheet.band.right().saturating_sub(PADDING);
+        let y = widgets::middle(sheet.band, Size::Body);
+        canvas.text_end(end, y, Size::Body, theme.rgb(Token::Void), "F12 Workbench");
+
+        let mut title = Buf::<64>::new();
+        let _ = write!(title, "{name} wants to {does} one file");
+        within(canvas, sheet.title, |canvas| {
+            let y = widgets::middle(sheet.title, Size::Heading);
+            canvas.text(sheet.title.x, y, Size::Heading, theme.rgb(Token::Text), title.as_str());
+        });
+
+        // App, then the lines of the path and the volume under them, then
+        // Action.
+        fact(canvas, theme, sheet.fact(0), "App", name, Token::Text);
+        if let Some(at) = sheet.fact(0) {
+            let mut note = Buf::<48>::new();
+            let _ = write!(note, "PID {} \u{b7} untrusted app", asked.pid);
+            let cell = NOTE_CELL.max(VALUE_CELL + name.chars().count() as u32 + 2);
+            let x = at.x.saturating_add(cell.saturating_mul(CELL));
+            label_in(canvas, at, x, theme.rgb(Token::Text2), note.as_str());
+        }
+        let per_line = (sheet.facts.w / CELL).saturating_sub(VALUE_CELL) as usize;
+        let (mut row, mut rest) = (1, asked.path);
+        while row <= SHEET_PATH_LINES && !rest.is_empty() {
+            let cut = rest.char_indices().nth(per_line).map_or(rest.len(), |(at, _)| at);
+            fact(canvas, theme, sheet.fact(row), if row == 1 { "File" } else { "" }, &rest[..cut], Token::Text);
+            rest = &rest[cut..];
+            row += 1;
+        }
+        fact(canvas, theme, sheet.fact(row), "", "read-only test volume", Token::Text2);
+        fact(canvas, theme, sheet.fact(row + 1), "Action", act, Token::Text);
+
+        let mut means = Buf::<320>::new();
+        let _ = write!(
+            means,
+            "If you allow this, {name} can {does} this file until you revoke it in the Workbench or {name} closes. \
+             It cannot change the file or see other files. Revoking stops further reading; it cannot take back \
+             what {name} has already read."
+        );
+        within(canvas, sheet.text, |canvas| {
+            let x = sheet.text.x;
+            wrapped(means.as_str(), (sheet.text.w / CELL) as usize, SHEET_TEXT_LINES, |index, line| {
+                let y = sheet.text.y.saturating_add(index * LINE).saturating_add((LINE - Size::Body.height()) / 2);
+                canvas.text(x, y, Size::Body, theme.rgb(Token::Text), line);
+            });
+        });
+
+        let mut allow = Buf::<24>::new();
+        let _ = write!(allow, "Allow {does}");
+        widgets::button(canvas, theme, sheet.deny, "Deny", asked.focus == Button::Deny);
+        widgets::button(canvas, theme, sheet.allow, allow.as_str(), asked.focus == Button::Allow);
+
+        let keys = "Left/Right or Tab choose   Enter or Space confirm   Esc deny";
+        label_in(canvas, sheet.hint, sheet.hint.x, theme.rgb(Token::Muted), keys);
+    });
+}
+
+/// What the result strip says (docs/05 section 3.3). `name` is the name the
+/// registry has for the app; `path` is empty when the strip is about no
+/// path.
+pub fn strip_text(kind: Kind, name: &str, path: &str) -> Buf<160> {
+    let mut text = Buf::new();
+    let _ = match (kind, path.is_empty()) {
+        (Kind::Allowed, _) => write!(text, "{name} can now read {path} \u{b7} F12 to manage"),
+        (Kind::Denied, _) => write!(text, "{name} was not given {path}"),
+        (Kind::NoFile, _) => write!(text, "{path} does not exist; nothing was shared"),
+        (Kind::Failed, false) => write!(text, "{name} could not be given {path}"),
+        (Kind::Failed, true) => write!(text, "{name} could not get a window"),
+        (Kind::StartFailed, _) => write!(text, "{name} could not be started"),
+    };
+    text
+}
+
+/// The result strip: the last row of the app area, with a boundary above it.
+pub fn strip(canvas: &mut Canvas, theme: Theme, layout: &Layout, kind: Kind, name: &str, path: &str) {
+    let rect = layout.strip();
+    within(canvas, rect, |canvas| {
+        canvas.fill(rect, theme.rgb(Token::Raised));
+        canvas.fill(Rect::new(rect.x, rect.y, rect.w, 1), theme.rgb(Token::BorderStrong));
+        let text = strip_text(kind, name, path);
+        label_in(canvas, rect, rect.x.saturating_add(PADDING), theme.rgb(Token::Text), text.as_str());
     });
 }

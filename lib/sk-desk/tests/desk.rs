@@ -1,12 +1,20 @@
-//! `desktop`'s decisions as one piece: the keyboard's bytes in, what to do
-//! and what to report out (docs/12 sections 8.6 and 8.7).
+//! `desktop`'s decisions as one piece: the keyboard's bytes and `permd`'s
+//! messages in, what to do and what to report out (docs/12 sections 8.6, 8.7
+//! and 9.3).
 
 use sk_desk::copies::Copies;
-use sk_desk::desk::{Bar, Desk, Effect};
+use sk_desk::desk::{Bar, Desk, Effect, STRIP_MS};
 use sk_desk::keys::KeyEvent;
 use sk_desk::launcher::{Crash, Front};
-use stillkey_abi::keys::{ALT, CTRL, DOWN, ENTER, F9, F11, F12, STATE_DOWN, STATE_UP, TAB};
+use sk_desk::prompt::{Focus, Kind};
+use sk_desk::route::GUARD_MS;
+use sk_ui::Rect;
+use stillkey_abi::action::READ;
+use stillkey_abi::keys::{
+    ALT, CTRL, DOWN, ENTER, ESC, F9, F11, F12, RIGHT, SPACE, STATE_DOWN, STATE_REPEAT, STATE_UP, TAB,
+};
 use stillkey_abi::launcher::{FAULTER, IMPOSTER, NOTES, TICKER, WORKBENCH};
+use stillkey_abi::msg::{OUTCOME_GRANTED, OUTCOME_NO_FILE};
 
 // Registry ids as a boot filesystem might give them.
 const ID_NOTES: u32 = 4;
@@ -387,4 +395,530 @@ fn the_files_a_program_reaches_are_its_row_s_access() {
     assert!(
         lines.contains(&"SK:DESKTOP:BAR band=normal running=2 grants=1 crashes=0 asking=0 debug=0 app=-".to_string())
     );
+}
+
+// ---- Requests, the sheet, the guard and the strip (docs/12 section 9.3) ----
+
+const WELCOME: &[u8] = b"/docs/welcome.txt";
+const SECOND: &[u8] = b"/docs/second.txt";
+const SHEET: Rect = Rect::new(320, 190, 640, 452);
+const SHEET_DENY: &str = "SK:DESKTOP:SHEET request=1 pid=5 x=320 y=190 w=640 h=452 focus=deny";
+const BAR_TRUSTED: &str = "SK:DESKTOP:BAR band=trusted running=2 grants=0 crashes=0 asking=1 debug=0 app=notes";
+const BAR_QUIET: &str = "SK:DESKTOP:BAR band=normal running=2 grants=0 crashes=0 asking=0 debug=0 app=-";
+const PROMPT: &str = "SK:DESKTOP:PROMPT app=notes path=/docs/welcome.txt action=read";
+
+fn deny(request_id: u64) -> Option<Effect> {
+    Some(Effect::Answer { request_id, allow: false })
+}
+
+fn allow(request_id: u64) -> Option<Effect> {
+    Some(Effect::Answer { request_id, allow: true })
+}
+
+/// Notes in front with its request 1, which opens the sheet.
+fn asking() -> Desk {
+    let mut desk = with_notes();
+    desk.set_sheet(SHEET);
+    assert_eq!(desk.ask(1, 5, ID_NOTES, READ, WELCOME), None);
+    desk
+}
+
+/// The same when the sheet's frame is out and its guard has ended, at the
+/// time [`GUARD_MS`]. The lines so far are taken.
+fn answerable() -> (Desk, Copies) {
+    let mut desk = asking();
+    let mut copies = Copies::new("SK:DESKTOP");
+    desk.report(&Bar::default(), None, &mut copies);
+    desk.guard_from(0, &mut copies);
+    desk.tick(GUARD_MS, &mut copies);
+    lines(&mut copies);
+    (desk, copies)
+}
+
+/// What the next frame adds to the log.
+fn frame(desk: &mut Desk, copies: &mut Copies) -> Vec<String> {
+    desk.report(&Bar::default(), None, copies);
+    lines(copies)
+}
+
+#[test]
+fn a_request_of_the_app_in_front_opens_its_sheet_and_the_frame_reports_it() {
+    let mut desk = with_notes();
+    desk.set_sheet(SHEET);
+    let mut copies = Copies::new("SK:DESKTOP");
+    frame(&mut desk, &mut copies);
+    assert_eq!((desk.sheet(), desk.asking()), (None, 0));
+
+    let stamp = desk.stamp();
+    assert_eq!(desk.ask(1, 5, ID_NOTES, READ, WELCOME), None);
+    let open = desk.sheet().unwrap();
+    assert_eq!((open.request.id, open.request.pid, open.focus), (1, 5, Focus::Deny));
+    assert_eq!(open.request.path.as_str(), "/docs/welcome.txt");
+    assert_eq!(desk.asking(), 1);
+    assert_ne!(desk.stamp(), stamp, "there is something to draw");
+    // The guard does not begin before the sheet's frame is on the screen.
+    assert!(!desk.guard_pending());
+    desk.guard_from(0, &mut copies);
+    assert!(copies.is_empty());
+
+    assert_eq!(frame(&mut desk, &mut copies), [BAR_TRUSTED, PROMPT, SHEET_DENY]);
+    assert!(desk.guard_pending());
+    assert_eq!(desk.wake(), None);
+    desk.guard_from(1000, &mut copies);
+    assert_eq!(lines(&mut copies), ["SK:DESKTOP:GUARD request=1 state=on"]);
+    assert!(!desk.guard_pending());
+    assert_eq!(desk.wake(), Some(1000 + GUARD_MS));
+    // It begins once.
+    desk.guard_from(1200, &mut copies);
+    desk.tick(1499, &mut copies);
+    assert!(copies.is_empty());
+    desk.tick(1500, &mut copies);
+    assert_eq!(lines(&mut copies), ["SK:DESKTOP:GUARD request=1 state=off dropped=0"]);
+    assert_eq!(desk.wake(), None);
+    desk.tick(9000, &mut copies);
+    // A frame that shows the same sheet says nothing.
+    assert!(frame(&mut desk, &mut copies).is_empty());
+}
+
+#[test]
+fn the_sheet_s_keys_move_the_focus_and_enter_answers_with_the_focused_button() {
+    let (mut desk, mut copies) = answerable();
+    let stamp = desk.stamp();
+    assert_eq!(tap(&mut desk, RIGHT), None);
+    assert_ne!(desk.stamp(), stamp);
+    assert_eq!(frame(&mut desk, &mut copies), ["SK:DESKTOP:SHEET request=1 pid=5 x=320 y=190 w=640 h=452 focus=allow"]);
+    assert_eq!(desk.key(down(ENTER)), allow(1));
+    // Notes did not get the press, so it gets no release.
+    assert_eq!(desk.key(up(ENTER)), None);
+    assert_eq!((desk.sheet(), desk.asking()), (None, 0));
+    assert_eq!(desk.strip(), None, "the strip waits for permd");
+    assert_eq!(frame(&mut desk, &mut copies), [BAR_QUIET, "SK:DESKTOP:CLOSED request=1 how=allow"]);
+
+    desk.outcome(1, OUTCOME_GRANTED);
+    let strip = desk.strip().unwrap();
+    assert_eq!((strip.kind, strip.registry, strip.path.as_str()), (Kind::Allowed, ID_NOTES, "/docs/welcome.txt"));
+    assert_eq!(desk.wake(), Some(GUARD_MS + STRIP_MS));
+    desk.report(&Bar { grants: 1, ..Bar::default() }, None, &mut copies);
+    assert_eq!(
+        lines(&mut copies),
+        [
+            "SK:DESKTOP:BAR band=normal running=2 grants=1 crashes=0 asking=0 debug=0 app=-",
+            "SK:DESKTOP:STRIP kind=allowed app=notes path=/docs/welcome.txt",
+        ]
+    );
+    // The strip has its line once, and leaves after its time.
+    desk.report(&Bar { grants: 1, ..Bar::default() }, None, &mut copies);
+    assert!(copies.is_empty());
+    desk.tick(GUARD_MS + STRIP_MS - 1, &mut copies);
+    assert!(desk.strip().is_some());
+    let stamp = desk.stamp();
+    desk.tick(GUARD_MS + STRIP_MS, &mut copies);
+    assert_eq!((desk.strip(), desk.wake()), (None, None));
+    assert_ne!(desk.stamp(), stamp);
+    assert!(copies.is_empty());
+    // The keys are Notes' again.
+    assert_eq!(desk.key(down(A)), Some(Effect::Key(5, down(A))));
+}
+
+#[test]
+fn a_key_typed_before_the_guard_ended_does_nothing_and_is_counted() {
+    let mut desk = asking();
+    let mut copies = Copies::new("SK:DESKTOP");
+    // Before the sheet's frame is out.
+    assert_eq!(tap(&mut desk, RIGHT), None);
+    assert_eq!(tap(&mut desk, ENTER), None);
+    frame(&mut desk, &mut copies);
+    desk.guard_from(100, &mut copies);
+    // While the guard runs.
+    assert_eq!(tap(&mut desk, SPACE), None);
+    desk.tick(599, &mut copies);
+    assert_eq!(tap(&mut desk, ESC), None);
+    // A key that is read in the turn the guard ends in is dropped too.
+    assert_eq!(desk.key(down(ENTER)), None);
+    desk.tick(600, &mut copies);
+    assert_eq!(lines(&mut copies).last().unwrap(), "SK:DESKTOP:GUARD request=1 state=off dropped=5");
+    assert_eq!(desk.sheet().map(|open| open.focus), Some(Focus::Deny));
+    // The Enter that is still down does nothing as a repeat, and its release
+    // does nothing.
+    assert_eq!(desk.key(event(ENTER, 0, STATE_REPEAT)), None);
+    assert_eq!(desk.key(up(ENTER)), None);
+    assert!(desk.sheet().is_some());
+    // A new press answers.
+    assert_eq!(desk.key(down(ENTER)), deny(1));
+}
+
+#[test]
+fn enter_right_enter_in_one_write_drops_two_presses_wherever_the_frame_falls() {
+    // Enter, Right and Enter, each pressed and let go, as the keyboard sends
+    // them.
+    const BYTES: [u8; 8] = [0x1C, 0x9C, 0xE0, 0x4D, 0xE0, 0xCD, 0x1C, 0x9C];
+    // The first `read` bytes are taken before the sheet's frame is out, those
+    // up to `waited` are found waiting when it is, and the others come while
+    // the guard runs.
+    for read in 1..=BYTES.len() {
+        for waited in read..=BYTES.len() {
+            let what = format!("{read} read, {waited} waited");
+            let mut desk = with_notes();
+            desk.set_sheet(SHEET);
+            tap(&mut desk, F11);
+            assert_eq!(desk.ask(1, 5, ID_NOTES, READ, WELCOME), None);
+            assert_eq!((desk.front(), desk.sheet()), (Front::Launcher, None), "a request does not come to the front");
+            let mut copies = Copies::new("SK:DESKTOP");
+            frame(&mut desk, &mut copies);
+
+            for byte in &BYTES[..read] {
+                assert_eq!(desk.byte(*byte), None, "{what}");
+            }
+            assert_eq!(desk.front(), Front::App(5), "{what}: the first Enter shows Notes");
+            let mut log = frame(&mut desk, &mut copies);
+            for byte in &BYTES[read..waited] {
+                assert_eq!(desk.byte(*byte), None, "{what}");
+            }
+            desk.guard_from(1000, &mut copies);
+            for byte in &BYTES[waited..] {
+                assert_eq!(desk.byte(*byte), None, "{what}");
+            }
+            desk.tick(1000 + GUARD_MS, &mut copies);
+            log.extend(frame(&mut desk, &mut copies));
+
+            assert_eq!(log.last().unwrap(), "SK:DESKTOP:GUARD request=1 state=off dropped=2", "{what}");
+            assert!(log.contains(&PROMPT.to_string()) && log.contains(&SHEET_DENY.to_string()), "{what}");
+            assert!(!log.iter().any(|line| line.contains("focus=allow") || line.contains("CLOSED")), "{what}");
+            let open = desk.sheet().unwrap();
+            assert_eq!((open.request.id, open.focus, desk.asking()), (1, Focus::Deny, 1), "{what}");
+            // The same keys typed after the guard do answer.
+            assert_eq!(tap(&mut desk, RIGHT), None);
+            assert_eq!(desk.key(down(ENTER)), allow(1), "{what}");
+        }
+    }
+}
+
+#[test]
+fn f12_covers_the_sheet_and_leaving_the_workbench_shows_the_request_again_as_new() {
+    let (mut desk, mut copies) = answerable();
+    assert_eq!(tap(&mut desk, RIGHT), None);
+    assert_eq!(tap(&mut desk, F12), None);
+    assert_eq!((desk.front(), desk.sheet(), desk.asking()), (Front::Workbench, None, 1));
+    assert_eq!(
+        frame(&mut desk, &mut copies),
+        ["SK:DESKTOP:FRONT view=workbench pid=4 name=workbench", "SK:DESKTOP:CLOSED request=1 how=covered"]
+    );
+    // The Workbench has the keys, and none of them answers.
+    assert_eq!(desk.key(down(ENTER)), Some(Effect::Key(BENCH, down(ENTER))));
+    assert_eq!(desk.key(up(ENTER)), Some(Effect::Key(BENCH, up(ENTER))));
+    assert_eq!(desk.asking(), 1);
+
+    desk.leave(BENCH);
+    let open = desk.sheet().unwrap();
+    assert_eq!((desk.front(), open.request.id, open.focus), (Front::App(5), 1, Focus::Deny));
+    // The bar's line is the one it had before the Workbench covered it.
+    assert_eq!(frame(&mut desk, &mut copies), ["SK:DESKTOP:FRONT view=app pid=5 name=notes", PROMPT, SHEET_DENY]);
+    // And the guard is on again.
+    assert!(desk.guard_pending());
+    assert_eq!(tap(&mut desk, ENTER), None);
+    desk.guard_from(2000, &mut copies);
+    desk.tick(2000 + GUARD_MS, &mut copies);
+    assert_eq!(
+        lines(&mut copies),
+        ["SK:DESKTOP:GUARD request=1 state=on", "SK:DESKTOP:GUARD request=1 state=off dropped=1"]
+    );
+}
+
+#[test]
+fn f11_covers_the_sheet_too_and_the_row_says_that_the_app_asks() {
+    let (mut desk, mut copies) = answerable();
+    assert_eq!(tap(&mut desk, F11), None);
+    assert_eq!((desk.front(), desk.sheet(), desk.asking()), (Front::Launcher, None, 1));
+    assert_eq!(
+        frame(&mut desk, &mut copies),
+        [
+            "SK:DESKTOP:ROW i=0 id=4 name=notes access=none state=asks",
+            ROWS[1],
+            ROWS[2],
+            ROWS[3],
+            "SK:DESKTOP:LAUNCHER rows=4 sel=0 focus=list details=0 filter=0",
+            "SK:DESKTOP:FRONT view=launcher pid=0 name=-",
+            "SK:DESKTOP:BAR band=normal running=2 grants=0 crashes=0 asking=1 debug=0 app=-",
+            "SK:DESKTOP:CLOSED request=1 how=covered",
+        ]
+    );
+    // Enter on the row of an app that asks shows it, and with it its sheet.
+    assert_eq!(tap(&mut desk, ENTER), None);
+    assert_eq!(desk.front(), Front::App(5));
+    assert_eq!(desk.sheet().map(|open| (open.request.id, open.focus)), Some((1, Focus::Deny)));
+    assert_eq!(
+        frame(&mut desk, &mut copies),
+        ["SK:DESKTOP:FRONT view=app pid=5 name=notes", BAR_TRUSTED, PROMPT, SHEET_DENY]
+    );
+}
+
+#[test]
+fn a_request_of_an_app_that_is_not_in_front_waits_and_is_counted() {
+    let mut desk = with_two();
+    desk.set_sheet(SHEET);
+    assert_eq!(desk.ask(1, 5, ID_NOTES, READ, WELCOME), None);
+    assert_eq!((desk.sheet(), desk.asking()), (None, 1));
+    assert_eq!(desk.launcher().tile_of(5).map(|tile| tile.asking), Some(1));
+    // Ticker, which is in front, has the keys.
+    assert_eq!(desk.key(down(ENTER)), Some(Effect::Key(6, down(ENTER))));
+    assert_eq!(desk.key(up(ENTER)), Some(Effect::Key(6, up(ENTER))));
+    let lines = report(&mut desk, &Bar::default(), None);
+    assert!(
+        lines.contains(&"SK:DESKTOP:BAR band=normal running=3 grants=0 crashes=0 asking=1 debug=0 app=-".to_string())
+    );
+    assert!(!lines.iter().any(|line| line.contains("PROMPT") || line.contains("SHEET")));
+    // The person switches to Notes: now it is asked.
+    tap(&mut desk, F9);
+    assert_eq!(desk.front(), Front::App(5));
+    assert_eq!(desk.sheet().map(|open| open.request.id), Some(1));
+    assert_eq!(desk.launcher().tile_of(5).map(|tile| tile.asking), Some(1));
+}
+
+#[test]
+fn deny_shows_the_strip_at_once_and_esc_denies_whatever_has_the_focus() {
+    for key in [ENTER, SPACE, ESC] {
+        let (mut desk, mut copies) = answerable();
+        if key == ESC {
+            tap(&mut desk, RIGHT);
+        }
+        assert_eq!(desk.key(down(key)), deny(1));
+        let strip = desk.strip().unwrap();
+        assert_eq!((strip.kind, strip.registry, strip.path.as_str()), (Kind::Denied, ID_NOTES, "/docs/welcome.txt"));
+        assert_eq!(
+            frame(&mut desk, &mut copies),
+            [
+                BAR_QUIET,
+                "SK:DESKTOP:CLOSED request=1 how=deny",
+                "SK:DESKTOP:STRIP kind=denied app=notes path=/docs/welcome.txt",
+            ]
+        );
+        // Nothing is waited for: a result or a cancel that comes all the
+        // same changes nothing.
+        desk.outcome(1, OUTCOME_GRANTED);
+        desk.cancel(1);
+        assert_eq!(desk.strip().map(|strip| strip.kind), Some(Kind::Denied));
+        assert!(frame(&mut desk, &mut copies).is_empty());
+    }
+}
+
+#[test]
+fn after_allow_the_strip_says_what_permd_made_of_it() {
+    for (end, kind, word) in [
+        (Some(OUTCOME_GRANTED), Kind::Allowed, "allowed"),
+        (Some(OUTCOME_NO_FILE), Kind::NoFile, "no-file"),
+        (Some(77), Kind::Failed, "failed"),
+        // A `Cancel` in the place of the result.
+        (None, Kind::Failed, "failed"),
+    ] {
+        let (mut desk, mut copies) = answerable();
+        tap(&mut desk, TAB);
+        assert_eq!(desk.key(down(SPACE)), allow(1));
+        frame(&mut desk, &mut copies);
+        assert_eq!(desk.strip(), None);
+        match end {
+            Some(outcome) => desk.outcome(1, outcome),
+            None => desk.cancel(1),
+        }
+        assert_eq!(desk.strip().map(|strip| strip.kind), Some(kind));
+        assert_eq!(
+            frame(&mut desk, &mut copies),
+            [format!("SK:DESKTOP:STRIP kind={word} app=notes path=/docs/welcome.txt")]
+        );
+        // It came once.
+        desk.outcome(1, OUTCOME_GRANTED);
+        assert_eq!(desk.strip().map(|strip| strip.kind), Some(kind));
+    }
+}
+
+#[test]
+fn a_cancel_closes_the_sheet_and_the_keys_are_the_app_s_again() {
+    let (mut desk, mut copies) = answerable();
+    desk.cancel(1);
+    assert_eq!((desk.sheet(), desk.asking(), desk.strip()), (None, 0, None));
+    assert_eq!(desk.launcher().tile_of(5).map(|tile| tile.asking), Some(0));
+    assert_eq!(frame(&mut desk, &mut copies), [BAR_QUIET, "SK:DESKTOP:CLOSED request=1 how=cancel"]);
+    assert_eq!(desk.key(down(ENTER)), Some(Effect::Key(5, down(ENTER))));
+}
+
+#[test]
+fn new_prompt_channels_close_the_sheet_and_forget_every_request() {
+    let (mut desk, mut copies) = answerable();
+    assert_eq!(desk.ask(2, 5, ID_NOTES, READ, SECOND), None);
+    // A request of a program without a tile is counted, and never shown.
+    assert_eq!(desk.ask(3, 9, ID_TICKER, READ, WELCOME), None);
+    assert_eq!(desk.asking(), 3);
+    desk.reset();
+    assert_eq!((desk.sheet(), desk.asking(), desk.strip()), (None, 0, None));
+    assert_eq!(desk.launcher().tile_of(5).map(|tile| tile.asking), Some(0));
+    assert_eq!(frame(&mut desk, &mut copies), [BAR_QUIET, "SK:DESKTOP:CLOSED request=1 how=cancel"]);
+    // No key answers a request of the old channel.
+    assert_eq!(desk.key(down(ENTER)), Some(Effect::Key(5, down(ENTER))));
+    assert_eq!(desk.key(up(ENTER)), Some(Effect::Key(5, up(ENTER))));
+    // The numbers start again: request 1 of the new channel is a new sheet.
+    assert_eq!(desk.ask(1, 5, ID_NOTES, READ, SECOND), None);
+    assert_eq!(
+        frame(&mut desk, &mut copies),
+        [BAR_TRUSTED, "SK:DESKTOP:PROMPT app=notes path=/docs/second.txt action=read", SHEET_DENY]
+    );
+    assert!(desk.guard_pending());
+}
+
+#[test]
+fn a_request_that_was_allowed_on_a_channel_that_is_gone_has_failed() {
+    let (mut desk, mut copies) = answerable();
+    tap(&mut desk, RIGHT);
+    assert_eq!(desk.key(down(ENTER)), allow(1));
+    frame(&mut desk, &mut copies);
+    desk.reset();
+    assert_eq!(desk.strip().map(|strip| strip.kind), Some(Kind::Failed));
+    assert_eq!(frame(&mut desk, &mut copies), ["SK:DESKTOP:STRIP kind=failed app=notes path=/docs/welcome.txt"]);
+}
+
+#[test]
+fn the_next_request_of_the_app_is_a_new_sheet_with_a_guard_of_its_own() {
+    let (mut desk, mut copies) = answerable();
+    assert_eq!(desk.ask(2, 5, ID_NOTES, READ, SECOND), None);
+    assert_eq!(desk.sheet().map(|open| open.request.id), Some(1), "one sheet at a time");
+    assert_eq!(
+        frame(&mut desk, &mut copies),
+        ["SK:DESKTOP:BAR band=trusted running=2 grants=0 crashes=0 asking=2 debug=0 app=notes"]
+    );
+    desk.at(700);
+    assert_eq!(desk.key(down(ENTER)), deny(1));
+    assert_eq!(desk.key(up(ENTER)), None);
+    assert_eq!(desk.sheet().map(|open| (open.request.id, open.focus)), Some((2, Focus::Deny)));
+    // An Enter typed twice does not answer the second request.
+    assert_eq!(tap(&mut desk, ENTER), None);
+    assert_eq!(
+        frame(&mut desk, &mut copies),
+        [
+            BAR_TRUSTED,
+            "SK:DESKTOP:CLOSED request=1 how=deny",
+            "SK:DESKTOP:PROMPT app=notes path=/docs/second.txt action=read",
+            "SK:DESKTOP:SHEET request=2 pid=5 x=320 y=190 w=640 h=452 focus=deny",
+            "SK:DESKTOP:STRIP kind=denied app=notes path=/docs/welcome.txt",
+        ]
+    );
+    desk.guard_from(800, &mut copies);
+    assert_eq!(desk.wake(), Some(800 + GUARD_MS), "the guard ends before the strip does");
+    desk.tick(800 + GUARD_MS, &mut copies);
+    assert_eq!(
+        lines(&mut copies),
+        ["SK:DESKTOP:GUARD request=2 state=on", "SK:DESKTOP:GUARD request=2 state=off dropped=1"]
+    );
+    assert_eq!(desk.wake(), Some(700 + STRIP_MS));
+}
+
+#[test]
+fn a_request_that_cannot_be_kept_or_shown_whole_is_denied_at_once() {
+    let mut desk = with_notes();
+    assert_eq!(desk.ask(1, 5, ID_NOTES, READ, b"/docs/../secret.txt"), deny(1));
+    assert_eq!(desk.ask(2, 5, ID_NOTES, READ, b"docs/welcome.txt"), deny(2));
+    assert_eq!(desk.ask(3, 5, ID_NOTES, 9, WELCOME), deny(3));
+    assert_eq!((desk.sheet(), desk.asking(), desk.strip()), (None, 0, None));
+    // Sixteen are kept; they are of programs without a tile, so none is
+    // shown.
+    for id in 0..16 {
+        assert_eq!(desk.ask(10 + id, 100 + id, ID_TICKER, READ, WELCOME), None);
+    }
+    assert_eq!(desk.ask(99, 5, ID_NOTES, READ, WELCOME), deny(99));
+    assert_eq!((desk.sheet(), desk.asking()), (None, 16));
+}
+
+#[test]
+fn a_sheet_that_opened_and_closed_between_two_frames_has_no_line() {
+    let mut desk = with_notes();
+    desk.set_sheet(SHEET);
+    let mut copies = Copies::new("SK:DESKTOP");
+    frame(&mut desk, &mut copies);
+    assert_eq!(desk.ask(1, 5, ID_NOTES, READ, WELCOME), None);
+    assert!(desk.sheet().is_some());
+    desk.cancel(1);
+    assert!(frame(&mut desk, &mut copies).is_empty());
+    assert!(!desk.guard_pending());
+    // Its guard is gone with it.
+    assert_eq!(desk.key(down(A)), Some(Effect::Key(5, down(A))));
+}
+
+#[test]
+fn a_start_that_failed_and_a_window_that_could_not_be_made_have_a_strip() {
+    let mut desk = started();
+    let mut copies = Copies::new("SK:DESKTOP");
+    frame(&mut desk, &mut copies);
+    assert_eq!(tap(&mut desk, ENTER), Some(Effect::Start(ID_NOTES)));
+    desk.at(1000);
+    desk.start_failed(ID_NOTES);
+    let strip = desk.strip().unwrap();
+    assert_eq!((strip.kind, strip.registry, strip.path.as_str()), (Kind::StartFailed, ID_NOTES, ""));
+    assert_eq!(desk.wake(), Some(1000 + STRIP_MS));
+    assert_eq!(frame(&mut desk, &mut copies), ["SK:DESKTOP:STRIP kind=start-failed app=notes path=-"]);
+
+    let mut desk = with_notes();
+    desk.surface_failed(77);
+    assert_eq!(desk.strip(), None, "a program without a tile");
+    desk.surface_failed(5);
+    let lines = report(&mut desk, &Bar::default(), None);
+    assert_eq!(lines.last().map(String::as_str), Some("SK:DESKTOP:STRIP kind=failed app=notes path=-"));
+}
+
+#[test]
+fn the_strip_has_no_line_while_the_workbench_is_in_front() {
+    let (mut desk, mut copies) = answerable();
+    assert_eq!(desk.key(down(ESC)), deny(1));
+    tap(&mut desk, F12);
+    assert_eq!(
+        frame(&mut desk, &mut copies),
+        ["SK:DESKTOP:FRONT view=workbench pid=4 name=workbench", "SK:DESKTOP:CLOSED request=1 how=deny"]
+    );
+    // It is still there when the Workbench leaves, and has its line then.
+    desk.leave(BENCH);
+    assert_eq!(
+        frame(&mut desk, &mut copies),
+        [
+            "SK:DESKTOP:FRONT view=app pid=5 name=notes",
+            BAR_QUIET,
+            "SK:DESKTOP:STRIP kind=denied app=notes path=/docs/welcome.txt",
+        ]
+    );
+}
+
+#[test]
+fn nothing_reaches_an_app_while_its_sheet_is_open() {
+    let mut desk = with_notes();
+    desk.set_sheet(SHEET);
+    assert_eq!(desk.key(down(A)), Some(Effect::Key(5, down(A))));
+    assert_eq!(desk.ask(1, 5, ID_NOTES, READ, WELCOME), None);
+    // Not even the release of the key Notes has the press of.
+    assert_eq!(desk.key(up(A)), None);
+    let mut copies = Copies::new("SK:DESKTOP");
+    frame(&mut desk, &mut copies);
+    desk.guard_from(0, &mut copies);
+    desk.tick(GUARD_MS, &mut copies);
+    for key in [A, DOWN, u32::from(b'y'), F9] {
+        assert_eq!(tap(&mut desk, key), None);
+    }
+    // Alt+Tab is the desktop's, and is not a Tab of the sheet.
+    assert_eq!(desk.key(event(TAB, ALT, STATE_DOWN)), None);
+    assert_eq!(desk.key(up(TAB)), None);
+    assert_eq!((desk.front(), desk.sheet().map(|open| open.focus)), (Front::App(5), Some(Focus::Deny)));
+    // Contrast+ is switched with a sheet open as without.
+    assert_eq!(desk.key(event(F12, CTRL, STATE_DOWN)), Some(Effect::Theme));
+    assert!(desk.sheet().is_some());
+}
+
+#[test]
+fn an_app_that_ends_takes_its_sheet_off_the_screen() {
+    let (mut desk, mut copies) = answerable();
+    desk.gone(5, false);
+    assert_eq!((desk.front(), desk.sheet()), (Front::Launcher, None));
+    assert_eq!(desk.asking(), 1, "until permd takes the request back");
+    let lines = frame(&mut desk, &mut copies);
+    assert!(lines.contains(&"SK:DESKTOP:CLOSED request=1 how=covered".to_string()));
+    assert!(
+        lines.contains(&"SK:DESKTOP:BAR band=normal running=1 grants=0 crashes=0 asking=1 debug=0 app=-".to_string())
+    );
+    // The launcher's Enter starts Notes anew and answers nothing.
+    assert_eq!(tap(&mut desk, ENTER), Some(Effect::Start(ID_NOTES)));
+    desk.cancel(1);
+    assert_eq!(desk.asking(), 0);
 }

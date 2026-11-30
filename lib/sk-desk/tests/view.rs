@@ -1,14 +1,17 @@
 //! What `desktop` draws of its own: the top bar, the shelf and the launcher
-//! (docs/05 section 3.1).
+//! (docs/05 section 3.1), and the trusted band, the sheet and the strip of a
+//! request (section 3.3).
 
 use sk_desk::desk::Bar;
 use sk_desk::keys::KeyEvent;
 use sk_desk::launcher::{Act, Crash, Launcher};
 use sk_desk::layout::Layout;
-use sk_desk::view;
+use sk_desk::prompt::{Focus as Button, Kind};
+use sk_desk::view::{self, Asked};
 use sk_ui::font::{self, Size};
 use sk_ui::tokens::{Theme, Token};
 use sk_ui::{Canvas, PIXEL, Rect};
+use stillkey_abi::action::READ;
 use stillkey_abi::keys::{DOWN, ENTER, RIGHT, STATE_DOWN, TAB};
 use stillkey_abi::launcher::{FAULTER, IMPOSTER, NOTES, TICKER, WORKBENCH};
 
@@ -89,14 +92,13 @@ const BUSY: Bar = Bar { grants: 1, crashes: 2, debug: true, up_s: 3_725 };
 
 #[test]
 fn the_top_bar_is_base_above_and_below_its_text_and_draws_nowhere_else() {
-    let mut launcher = with_notes();
-    launcher.set_asking(5, 1);
+    let launcher = with_notes();
     for theme in THEMES {
         for (width, height) in SCREENS {
             let layout = Layout::of(width, height).unwrap();
             let mut bytes = picture(width, height);
             let mut canvas = Canvas::new(&mut bytes, width, height).unwrap();
-            view::top_bar(&mut canvas, theme, &layout, &launcher, &BUSY);
+            view::top_bar(&mut canvas, theme, &layout, &launcher, &BUSY, 1);
             let base = theme.rgb(Token::Base);
             for y in (0..8).chain(24..32) {
                 assert!((0..width).all(|x| canvas.at(x, y) == Some(base)), "{theme:?} {width}: row {y}");
@@ -114,11 +116,11 @@ fn the_top_bar_names_the_system_and_what_is_in_front() {
     let mut bytes = picture(1280, 800);
     let mut canvas = Canvas::new(&mut bytes, 1280, 800).unwrap();
 
-    view::top_bar(&mut canvas, Theme::Normal, &layout, &first(), &Bar::default());
+    view::top_bar(&mut canvas, Theme::Normal, &layout, &first(), &Bar::default(), 0);
     assert!(text_at(&canvas, 16, 8, "Stillkey", text));
     assert!(text_at(&canvas, 104, 8, "Home", text2));
 
-    view::top_bar(&mut canvas, Theme::Normal, &layout, &with_notes(), &Bar::default());
+    view::top_bar(&mut canvas, Theme::Normal, &layout, &with_notes(), &Bar::default(), 0);
     assert!(text_at(&canvas, 104, 8, "Notes", text2));
     // What was there before is gone.
     assert!(glyph_at(&canvas, 104 + 5 * 8, 8, ' ', text2));
@@ -132,7 +134,7 @@ fn the_top_bar_counts_from_the_right_edge() {
     let mut bytes = picture(1280, 800);
     let mut canvas = Canvas::new(&mut bytes, 1280, 800).unwrap();
 
-    view::top_bar(&mut canvas, theme, &layout, &first(), &Bar { up_s: 7, ..Bar::default() });
+    view::top_bar(&mut canvas, theme, &layout, &first(), &Bar { up_s: 7, ..Bar::default() }, 0);
     // Each thing ends three cells before the next begins; the last ends 16
     // pixels before the edge.
     assert!(text_at(&canvas, 1160, 8, "F12 Workbench", rgb(Token::Muted)));
@@ -145,9 +147,9 @@ fn the_top_bar_counts_from_the_right_edge() {
 
     // One of a thing has the word for one; a crash is red, and says so in
     // words as well.
-    let mut launcher = with_notes();
-    launcher.set_asking(5, 1);
-    view::top_bar(&mut canvas, theme, &layout, &launcher, &Bar { grants: 1, crashes: 1, debug: false, up_s: 3_725 });
+    let launcher = with_notes();
+    let bar = Bar { grants: 1, crashes: 1, debug: false, up_s: 3_725 };
+    view::top_bar(&mut canvas, theme, &layout, &launcher, &bar, 1);
     assert!(text_at(&canvas, 1056, 8, "up 1:02:05", rgb(Token::Text2)));
     assert!(text_at(&canvas, 968, 8, "1 asking", rgb(Token::Amber)));
     assert!(text_at(&canvas, 888, 8, "1 crash", rgb(Token::Red)));
@@ -161,10 +163,10 @@ fn the_debug_marker_is_there_only_with_debug() {
     let amber = Theme::Normal.rgb(Token::Amber);
     let mut bytes = picture(1280, 800);
     let mut canvas = Canvas::new(&mut bytes, 1280, 800).unwrap();
-    view::top_bar(&mut canvas, Theme::Normal, &layout, &first(), &Bar { debug: true, ..Bar::default() });
+    view::top_bar(&mut canvas, Theme::Normal, &layout, &first(), &Bar { debug: true, ..Bar::default() }, 0);
     assert_eq!(layout.marker(), Rect::new(224, 8, 128, 16));
     assert!(text_at(&canvas, 224, 8, "Debug: registers", amber));
-    view::top_bar(&mut canvas, Theme::Normal, &layout, &first(), &Bar::default());
+    view::top_bar(&mut canvas, Theme::Normal, &layout, &first(), &Bar::default(), 0);
     assert_eq!(count_in(&canvas, layout.top_bar, amber), 0);
 }
 
@@ -172,11 +174,10 @@ fn the_debug_marker_is_there_only_with_debug() {
 fn a_bar_without_room_leaves_the_hint_out_and_keeps_off_the_marker() {
     let layout = Layout::of(900, 800).unwrap();
     let theme = Theme::Normal;
-    let mut launcher = with_notes();
-    launcher.set_asking(5, 1);
+    let launcher = with_notes();
     let mut bytes = picture(900, 800);
     let mut canvas = Canvas::new(&mut bytes, 900, 800).unwrap();
-    view::top_bar(&mut canvas, theme, &layout, &launcher, &Bar { grants: 1, crashes: 2, debug: true, up_s: 7 });
+    view::top_bar(&mut canvas, theme, &layout, &launcher, &Bar { grants: 1, crashes: 2, debug: true, up_s: 7 }, 1);
     assert_eq!(count_in(&canvas, layout.top_bar, theme.rgb(Token::Muted)), 0);
     assert!(text_at(&canvas, 820, 8, "up 00:07", theme.rgb(Token::Text2)));
     assert!(text_at(&canvas, 404, 8, "2 running", theme.rgb(Token::Text)));
@@ -184,7 +185,7 @@ fn a_bar_without_room_leaves_the_hint_out_and_keeps_off_the_marker() {
     let layout = Layout::of(600, 800).unwrap();
     let mut bytes = picture(600, 800);
     let mut canvas = Canvas::new(&mut bytes, 600, 800).unwrap();
-    view::top_bar(&mut canvas, theme, &layout, &launcher, &Bar { grants: 1, crashes: 2, debug: true, up_s: 7 });
+    view::top_bar(&mut canvas, theme, &layout, &launcher, &Bar { grants: 1, crashes: 2, debug: true, up_s: 7 }, 1);
     let marker = layout.marker();
     assert!(text_at(&canvas, marker.x, marker.y, "Debug: registers", theme.rgb(Token::Amber)));
     let gap = Rect::new(marker.right(), 0, 24, 32);
@@ -509,7 +510,7 @@ fn a_screen_of_any_size_is_drawn_without_a_panic() {
             let mut bytes = picture(width, height);
             let mut canvas = Canvas::new(&mut bytes, width, height).unwrap();
             view::ground(&mut canvas, theme, layout.app);
-            view::top_bar(&mut canvas, theme, &layout, &launcher, &BUSY);
+            view::top_bar(&mut canvas, theme, &layout, &launcher, &BUSY, 3);
             view::shelf(&mut canvas, theme, &layout, &launcher);
             view::launcher(&mut canvas, theme, &layout, &launcher);
             assert_eq!(count_in(&canvas, layout.screen, PINK), 0, "{width}x{height}");
@@ -522,9 +523,271 @@ fn a_screen_of_any_size_is_drawn_without_a_panic() {
     let clip = Rect::new(600, 0, 100, 800);
     canvas.set_clip(clip);
     view::ground(&mut canvas, Theme::Normal, layout.screen);
-    view::top_bar(&mut canvas, Theme::Normal, &layout, &launcher, &BUSY);
+    view::top_bar(&mut canvas, Theme::Normal, &layout, &launcher, &BUSY, 3);
     view::shelf(&mut canvas, Theme::Normal, &layout, &launcher);
     view::launcher(&mut canvas, Theme::Normal, &layout, &launcher);
     assert_eq!(canvas.clip(), clip);
     assert!(untouched_outside(&canvas, clip));
+}
+
+// ---- The trusted band, the sheet and the strip (docs/05 section 3.3) ----
+
+const ASKED: Asked = Asked { name: "Notes", pid: 5, path: "/docs/welcome.txt", action: READ, focus: Button::Deny };
+
+/// Whether `text` stands at `x`, `y` in the size `size` and the colour
+/// `ink`, with no other pixel of that colour in its cells.
+fn sized_at(canvas: &Canvas, x: u32, y: u32, size: Size, text: &str, ink: u32) -> bool {
+    text.chars().enumerate().all(|(cell, ch)| {
+        let left = x + cell as u32 * size.width();
+        font::glyph(size, ch).iter().enumerate().all(|(row, bits)| {
+            (0..size.width()).all(|column| {
+                (canvas.at(left + column, y + row as u32) == Some(ink)) == (bits & (0x8000 >> column) != 0)
+            })
+        })
+    })
+}
+
+#[test]
+fn the_trusted_band_is_cyan_on_every_row_of_the_top_bar_and_draws_nowhere_else() {
+    for theme in THEMES {
+        for (width, height) in SCREENS {
+            let layout = Layout::of(width, height).unwrap();
+            let mut bytes = picture(width, height);
+            let mut canvas = Canvas::new(&mut bytes, width, height).unwrap();
+            view::trusted_bar(&mut canvas, theme, &layout, "Notes", 1);
+            let (cyan, void) = (theme.rgb(Token::Cyan), theme.rgb(Token::Void));
+            for y in (0..8).chain(24..32) {
+                assert!((0..width).all(|x| canvas.at(x, y) == Some(cyan)), "{theme:?} {width}: row {y}");
+            }
+            assert!(untouched_outside(&canvas, layout.top_bar), "{theme:?} {width}");
+            let bar = layout.top_bar;
+            assert_eq!(count_in(&canvas, bar, cyan) + count_in(&canvas, bar, void), (width * 32) as usize);
+        }
+    }
+}
+
+#[test]
+fn the_trusted_band_has_the_key_names_the_app_that_asks_and_counts_what_waits() {
+    let layout = Layout::of(1280, 800).unwrap();
+    let void = Theme::Normal.rgb(Token::Void);
+    let mut bytes = picture(1280, 800);
+    let mut canvas = Canvas::new(&mut bytes, 1280, 800).unwrap();
+    view::trusted_bar(&mut canvas, Theme::Normal, &layout, "Notes", 1);
+    // The key, a cell of space, and the text.
+    assert!(count_in(&canvas, Rect::new(16, 8, 8, 16), void) > 8, "the key");
+    assert_eq!(count_in(&canvas, Rect::new(24, 0, 8, 32), void), 0);
+    assert!(text_at(&canvas, 32, 8, "Stillkey asks \u{b7} Notes", void));
+    assert!(text_at(&canvas, 1160, 8, "F12 Workbench", void));
+    assert!(text_at(&canvas, 1072, 8, "1 asking", void));
+
+    view::trusted_bar(&mut canvas, Theme::Normal, &layout, "Imposter", 12);
+    assert!(text_at(&canvas, 32, 8, "Stillkey asks \u{b7} Imposter", void));
+    assert!(text_at(&canvas, 1064, 8, "12 asking", void));
+
+    // On a bar without room the name stays whole, and what does not fit
+    // beside it is left out.
+    let layout = Layout::of(400, 800).unwrap();
+    let mut bytes = picture(400, 800);
+    let mut canvas = Canvas::new(&mut bytes, 400, 800).unwrap();
+    view::trusted_bar(&mut canvas, Theme::Normal, &layout, "Notes", 1);
+    assert!(text_at(&canvas, 32, 8, "Stillkey asks \u{b7} Notes", void));
+    // Its 21 cells end at 200; the Workbench's key fits and the count does
+    // not.
+    assert!(text_at(&canvas, 280, 8, "F12 Workbench", void));
+    assert_eq!(count_in(&canvas, Rect::new(200, 0, 80, 32), void), 0);
+}
+
+#[test]
+fn the_sheet_says_who_asks_for_what_in_three_facts_and_what_allowing_means() {
+    let layout = Layout::of(1280, 800).unwrap();
+    let sheet = layout.sheet();
+    let theme = Theme::Normal;
+    let rgb = |token| theme.rgb(token);
+    let (text, text2, void) = (rgb(Token::Text), rgb(Token::Text2), rgb(Token::Void));
+    let mut bytes = picture(1280, 800);
+    let mut canvas = Canvas::new(&mut bytes, 1280, 800).unwrap();
+    view::sheet(&mut canvas, theme, &layout, &ASKED);
+    assert!(untouched_outside(&canvas, sheet.rect));
+    assert_eq!(count_in(&canvas, sheet.rect, PINK), 0);
+
+    // The band, from edge to edge of the sheet: the key, the words, and the
+    // Workbench's key at its end.
+    for (x, y) in [(320, 190), (959, 190), (320, 229), (959, 229)] {
+        assert_eq!(canvas.at(x, y), Some(rgb(Token::Cyan)));
+    }
+    assert!(count_in(&canvas, Rect::new(336, 198, 12, 24), void) > 12, "the key");
+    assert!(sized_at(&canvas, 360, 198, Size::Heading, "Stillkey asks", void));
+    assert!(text_at(&canvas, 840, 202, "F12 Workbench", void));
+    assert!(sized_at(&canvas, 336, 246, Size::Heading, "Notes wants to read one file", text));
+
+    // The facts are at 286, a line is 28 rows and its text 6 rows below;
+    // the values begin 10 cells in.
+    assert!(text_at(&canvas, 336, 292, "App", text2));
+    assert!(text_at(&canvas, 416, 292, "Notes", text));
+    assert!(text_at(&canvas, 552, 292, "PID 5 \u{b7} untrusted app", text2));
+    assert!(text_at(&canvas, 336, 320, "File", text2));
+    assert!(text_at(&canvas, 416, 320, "/docs/welcome.txt", text));
+    assert!(text_at(&canvas, 416, 348, "read-only test volume", text2));
+    assert!(text_at(&canvas, 336, 376, "Action", text2));
+    assert!(text_at(&canvas, 416, 376, "Read", text));
+    assert_eq!(count_in(&canvas, sheet.fact(4).unwrap(), text) + count_in(&canvas, sheet.fact(4).unwrap(), text2), 0);
+
+    // What allowing means: lines of 20 rows from 438, broken at words.
+    for (line, words) in [
+        "If you allow this, Notes can read this file until you revoke it in the",
+        "Workbench or Notes closes. It cannot change the file or see other files.",
+        "Revoking stops further reading; it cannot take back what Notes has already",
+        "read.",
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert!(text_at(&canvas, 336, 440 + 20 * line as u32, words, text), "line {line}");
+    }
+    assert!(glyph_at(&canvas, 336 + 5 * 8, 500, ' ', text), "the last line ends");
+    assert_eq!(count_in(&canvas, Rect::new(336, 518, 608, 20), text), 0, "there is no fifth line");
+
+    assert!(text_at(&canvas, 532, 562, "Deny", text));
+    assert!(text_at(&canvas, 692, 562, "Allow read", text));
+    let keys = "Left/Right or Tab choose   Enter or Space confirm   Esc deny";
+    assert!(text_at(&canvas, 336, 608, keys, rgb(Token::Muted)));
+}
+
+#[test]
+fn the_focus_mark_is_on_one_button_of_the_sheet() {
+    let layout = Layout::of(1280, 800).unwrap();
+    let sheet = layout.sheet();
+    for theme in THEMES {
+        let cyan = theme.rgb(Token::Cyan);
+        for focus in [Button::Deny, Button::Allow] {
+            let mut bytes = picture(1280, 800);
+            let mut canvas = Canvas::new(&mut bytes, 1280, 800).unwrap();
+            view::sheet(&mut canvas, theme, &layout, &Asked { focus, ..ASKED });
+            let (marked, plain) = match focus {
+                Button::Deny => (sheet.deny, sheet.allow),
+                Button::Allow => (sheet.allow, sheet.deny),
+            };
+            // Two pixels of cyan, three outside the button.
+            assert_eq!(canvas.at(marked.x - 3, marked.y - 3), Some(cyan), "{theme:?} {focus:?}");
+            assert_eq!(canvas.at(marked.right() + 2, marked.bottom() + 2), Some(cyan));
+            assert_eq!(count_in(&canvas, plain.outset(3), cyan), 0, "{theme:?} {focus:?}");
+            // The band is the only other cyan of the sheet.
+            let below = Rect::new(sheet.rect.x, sheet.band.bottom(), sheet.rect.w, sheet.rect.h - sheet.band.h);
+            assert_eq!(count_in(&canvas, below, cyan), count_in(&canvas, marked.outset(3), cyan));
+        }
+    }
+}
+
+#[test]
+fn the_longest_path_fits_its_line_and_a_longer_text_goes_on_in_the_next() {
+    let layout = Layout::of(1280, 800).unwrap();
+    let theme = Theme::Normal;
+    let (text, text2) = (theme.rgb(Token::Text), theme.rgb(Token::Text2));
+    let longest = format!("/{}", "docs/abcdefghijklmnopqrstuvwxyz0".repeat(2));
+    assert_eq!(longest.len(), 65);
+    let mut bytes = picture(1280, 800);
+    let mut canvas = Canvas::new(&mut bytes, 1280, 800).unwrap();
+    view::sheet(&mut canvas, theme, &layout, &Asked { path: &longest, ..ASKED });
+    assert!(text_at(&canvas, 416, 320, &longest, text));
+    assert!(text_at(&canvas, 416, 348, "read-only test volume", text2));
+
+    // 66 cells are a line; what is beyond them is the next line, whole.
+    let long = "/0123456789".repeat(9);
+    let mut bytes = picture(1280, 800);
+    let mut canvas = Canvas::new(&mut bytes, 1280, 800).unwrap();
+    view::sheet(&mut canvas, theme, &layout, &Asked { path: &long, ..ASKED });
+    assert!(text_at(&canvas, 416, 320, &long[..66], text));
+    assert!(text_at(&canvas, 416, 348, &long[66..], text));
+    assert!(glyph_at(&canvas, 336, 348, ' ', text2), "the second line has no label");
+    assert!(text_at(&canvas, 416, 376, "read-only test volume", text2));
+    assert!(text_at(&canvas, 336, 404, "Action", text2));
+    assert!(text_at(&canvas, 416, 404, "Read", text));
+}
+
+#[test]
+fn a_long_name_moves_what_stands_beside_it_and_keeps_its_text_in_five_lines() {
+    let layout = Layout::of(1280, 800).unwrap();
+    let sheet = layout.sheet();
+    let theme = Theme::Normal;
+    let (text, text2) = (theme.rgb(Token::Text), theme.rgb(Token::Text2));
+    let name = "A Name Of Thirty Characters Xy";
+    let mut bytes = picture(1280, 800);
+    let mut canvas = Canvas::new(&mut bytes, 1280, 800).unwrap();
+    view::sheet(&mut canvas, theme, &layout, &Asked { name, ..ASKED });
+    assert!(text_at(&canvas, 416, 292, name, text));
+    // Two cells after the name.
+    assert!(text_at(&canvas, 416 + 32 * 8, 292, "PID 5 \u{b7} untrusted app", text2));
+    assert!(untouched_outside(&canvas, sheet.rect));
+    // Nothing of the text is below its five lines.
+    let below = Rect::new(sheet.text.x, sheet.text.bottom(), sheet.text.w, sheet.deny.y - 4 - sheet.text.bottom());
+    assert_eq!(count_in(&canvas, below, text), 0);
+}
+
+#[test]
+fn the_sheet_and_the_strip_draw_only_in_their_rectangles_on_every_screen() {
+    for theme in THEMES {
+        for (width, height) in SCREENS {
+            let layout = Layout::of(width, height).unwrap();
+            let mut bytes = picture(width, height);
+            let mut canvas = Canvas::new(&mut bytes, width, height).unwrap();
+            view::sheet(&mut canvas, theme, &layout, &ASKED);
+            let rect = layout.sheet().rect;
+            assert!(untouched_outside(&canvas, rect), "{theme:?} {width}");
+            assert_eq!(count_in(&canvas, rect, PINK), 0, "{theme:?} {width}");
+
+            let mut bytes = picture(width, height);
+            let mut canvas = Canvas::new(&mut bytes, width, height).unwrap();
+            view::strip(&mut canvas, theme, &layout, Kind::Denied, "Notes", "/docs/welcome.txt");
+            assert!(untouched_outside(&canvas, layout.strip()), "{theme:?} {width}");
+            assert_eq!(count_in(&canvas, layout.strip(), PINK), 0, "{theme:?} {width}");
+        }
+        // Screens the desktop is not drawn on: nothing panics, and a clip is
+        // kept.
+        for (width, height) in [(1, 73), (40, 100), (640, 480), (300, 2000)] {
+            let layout = Layout::of(width, height).unwrap();
+            let mut bytes = picture(width, height);
+            let mut canvas = Canvas::new(&mut bytes, width, height).unwrap();
+            view::trusted_bar(&mut canvas, theme, &layout, "Notes", 3);
+            view::sheet(&mut canvas, theme, &layout, &ASKED);
+            view::strip(&mut canvas, theme, &layout, Kind::Allowed, "Notes", "/docs/welcome.txt");
+        }
+    }
+    let layout = Layout::of(1280, 800).unwrap();
+    let mut bytes = picture(1280, 800);
+    let mut canvas = Canvas::new(&mut bytes, 1280, 800).unwrap();
+    let clip = Rect::new(600, 0, 100, 800);
+    canvas.set_clip(clip);
+    view::trusted_bar(&mut canvas, Theme::Normal, &layout, "Notes", 1);
+    view::sheet(&mut canvas, Theme::Normal, &layout, &ASKED);
+    view::strip(&mut canvas, Theme::Normal, &layout, Kind::Allowed, "Notes", "/docs/welcome.txt");
+    assert_eq!(canvas.clip(), clip);
+    assert!(untouched_outside(&canvas, clip));
+}
+
+#[test]
+fn the_strip_tells_in_words_how_a_request_ended() {
+    let said = |kind, path| view::strip_text(kind, "Notes", path).as_str().to_string();
+    assert_eq!(said(Kind::Allowed, "/docs/welcome.txt"), "Notes can now read /docs/welcome.txt \u{b7} F12 to manage");
+    assert_eq!(said(Kind::Denied, "/docs/welcome.txt"), "Notes was not given /docs/welcome.txt");
+    assert_eq!(said(Kind::NoFile, "/docs/x.txt"), "/docs/x.txt does not exist; nothing was shared");
+    assert_eq!(said(Kind::Failed, "/docs/welcome.txt"), "Notes could not be given /docs/welcome.txt");
+    assert_eq!(said(Kind::Failed, ""), "Notes could not get a window");
+    assert_eq!(said(Kind::StartFailed, ""), "Notes could not be started");
+    // The longest of them, for the longest path and a long name, is whole.
+    let longest = format!("/{}", "a".repeat(64));
+    let text = view::strip_text(Kind::Allowed, "A Name Of Thirty Characters Xy", &longest);
+    assert!(!text.cut() && text.as_str().ends_with("F12 to manage"));
+
+    let layout = Layout::of(1280, 800).unwrap();
+    let theme = Theme::Normal;
+    let mut bytes = picture(1280, 800);
+    let mut canvas = Canvas::new(&mut bytes, 1280, 800).unwrap();
+    view::strip(&mut canvas, theme, &layout, Kind::Allowed, "Notes", "/docs/welcome.txt");
+    // The strip is at 732; a boundary in its first row, its text 6 rows
+    // below and 16 pixels in.
+    let strong = theme.rgb(Token::BorderStrong);
+    assert!((0..1280).all(|x| canvas.at(x, 732) == Some(strong)));
+    assert_eq!(canvas.at(4, 740), Some(theme.rgb(Token::Raised)));
+    let words = "Notes can now read /docs/welcome.txt \u{b7} F12 to manage";
+    assert!(text_at(&canvas, 16, 738, words, theme.rgb(Token::Text)));
 }

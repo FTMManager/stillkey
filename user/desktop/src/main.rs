@@ -312,6 +312,8 @@ impl Desktop {
                     let _ = send(window.channel, &theme, &[]);
                 }
             }
+            // The prompt channel is read with the next part of this step.
+            Effect::Answer { .. } => {}
         }
     }
 
@@ -488,7 +490,8 @@ impl Desktop {
                 add(layout.shelf);
             }
             if barred {
-                view::top_bar(&mut self.screen.canvas, theme, &layout, self.desk.launcher(), &bar);
+                let asking = self.desk.asking();
+                view::top_bar(&mut self.screen.canvas, theme, &layout, self.desk.launcher(), &bar, asking);
                 add(layout.top_bar);
             }
         }
