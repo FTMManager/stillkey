@@ -1,5 +1,7 @@
 //! `font`: turns `assets/spleen-8x16.bdf` into `lib/sk-kcore/src/font.rs`
-//! (docs/10 section 5.3). Only the glyphs of the bytes 0x20-0x7E are taken.
+//! (docs/10 section 5.3), where only the glyphs of the bytes 0x20-0x7E are
+//! taken, and the three sizes of Spleen into `lib/sk-ui/src/fonts.rs`
+//! (docs/12 section 5), which has four more characters.
 
 use std::fs;
 use std::path::PathBuf;
@@ -8,50 +10,79 @@ use crate::util::workspace_root;
 
 const FIRST: u32 = 0x20;
 const LAST: u32 = 0x7E;
-const COUNT: usize = (LAST - FIRST + 1) as usize;
 const ROWS: usize = 16;
 
 pub type Glyph = [u8; ROWS];
 
-/// The glyphs 0x20-0x7E of a BDF font whose cells are 8 by 16 pixels.
-pub fn parse_bdf(text: &str) -> Result<Vec<Glyph>, String> {
-    let mut glyphs: Vec<Option<Glyph>> = vec![None; COUNT];
+/// The characters the `ui` library draws beside the bytes 0x20-0x7E, in the
+/// order of their glyphs: the middle dot, the dash, the filled circle and
+/// the cross.
+pub const EXTRA: [u32; 4] = [0xB7, 0x2013, 0x25CF, 0xD7];
+
+/// The sizes of the `ui` library: the font file, the name of the table, and
+/// the columns and rows of a cell.
+const UI_SIZES: [(&str, &str, usize, usize); 3] = [
+    ("spleen-8x16.bdf", "BODY", 8, 16),
+    ("spleen-12x24.bdf", "HEADING", 12, 24),
+    ("spleen-16x32.bdf", "TITLE", 16, 32),
+];
+
+/// A character as a message names it.
+fn named(code: u32) -> String {
+    if code <= 0xFF { format!("byte {code:#04x}") } else { format!("U+{code:04X}") }
+}
+
+/// The glyphs of `codes`, in that order, from a BDF font whose cells are
+/// `width` by `rows` pixels. A row of a glyph is 16 bits with its left pixel
+/// in bit 15.
+pub fn parse_cells(text: &str, width: usize, rows: usize, codes: &[u32]) -> Result<Vec<Vec<u16>>, String> {
+    let digits = width.div_ceil(8) * 2;
+    let digits_named = if digits == 2 { "two" } else { "four" };
+    let mut glyphs: Vec<Option<Vec<u16>>> = vec![None; codes.len()];
     // The glyph being read: its code, and its rows once `BITMAP` was seen.
     let mut code: Option<u32> = None;
-    let mut rows: Option<Vec<u8>> = None;
+    let mut found: Option<Vec<u16>> = None;
     for (number, line) in text.lines().enumerate() {
         let line = line.trim();
-        let wanted = code.is_some_and(|c| (FIRST..=LAST).contains(&c));
+        let place = code.and_then(|c| codes.iter().position(|&wanted| wanted == c));
         let fail = |what: &str| format!("line {}: {what}: {line}", number + 1);
         if let Some(value) = line.strip_prefix("ENCODING ") {
             code = Some(value.trim().parse().map_err(|_| fail("not a character code"))?);
-            rows = None;
+            found = None;
         } else if let Some(bbx) = line.strip_prefix("BBX ") {
-            if wanted && !bbx.starts_with("8 16 ") {
-                return Err(fail("the cell is not 8 by 16 pixels"));
+            if place.is_some() && !bbx.starts_with(&format!("{width} {rows} ")) {
+                return Err(fail(&format!("the cell is not {width} by {rows} pixels")));
             }
         } else if line == "BITMAP" {
-            rows = Some(Vec::new());
+            found = Some(Vec::new());
         } else if line == "ENDCHAR" {
-            if let (true, Some(c), Some(found)) = (wanted, code, rows.take()) {
-                let glyph: Glyph = found.try_into().map_err(|_| fail("the glyph does not have 16 rows"))?;
-                glyphs[(c - FIRST) as usize] = Some(glyph);
+            if let (Some(place), Some(glyph)) = (place, found.take()) {
+                if glyph.len() != rows {
+                    return Err(fail(&format!("the glyph does not have {rows} rows")));
+                }
+                glyphs[place] = Some(glyph);
             }
             code = None;
-        } else if let Some(found) = &mut rows {
-            if wanted {
-                if line.len() != 2 {
-                    return Err(fail("a row is not two hexadecimal digits"));
+        } else if let Some(glyph) = &mut found {
+            if place.is_some() {
+                let bad = || fail(&format!("a row is not {digits_named} hexadecimal digits"));
+                if line.len() != digits {
+                    return Err(bad());
                 }
-                found.push(u8::from_str_radix(line, 16).map_err(|_| fail("a row is not two hexadecimal digits"))?);
+                let bits = u16::from_str_radix(line, 16).map_err(|_| bad())?;
+                glyph.push(bits << (16 - digits * 4));
             }
         }
     }
-    glyphs
-        .into_iter()
-        .enumerate()
-        .map(|(i, glyph)| glyph.ok_or_else(|| format!("no glyph for byte {:#04x}", FIRST as usize + i)))
-        .collect()
+    let named_glyphs = glyphs.into_iter().zip(codes);
+    named_glyphs.map(|(glyph, &code)| glyph.ok_or_else(|| format!("no glyph for {}", named(code)))).collect()
+}
+
+/// The glyphs 0x20-0x7E of a BDF font whose cells are 8 by 16 pixels.
+pub fn parse_bdf(text: &str) -> Result<Vec<Glyph>, String> {
+    let codes: Vec<u32> = (FIRST..=LAST).collect();
+    let glyphs = parse_cells(text, 8, ROWS, &codes)?;
+    Ok(glyphs.iter().map(|glyph| core::array::from_fn(|row| (glyph[row] >> 8) as u8)).collect())
 }
 
 /// The source text of `lib/sk-kcore/src/font.rs`.
@@ -84,26 +115,93 @@ pub fn render(glyphs: &[Glyph]) -> String {
     out
 }
 
-fn source() -> PathBuf {
-    workspace_root().join("assets").join("spleen-8x16.bdf")
+/// The characters of a table of the `ui` library, in the order of their
+/// glyphs.
+pub fn ui_codes() -> Vec<u32> {
+    (FIRST..=LAST).chain(EXTRA).collect()
+}
+
+/// One size of the `ui` library's face: the name of its table, the columns
+/// and rows of a cell, and the glyphs of [`ui_codes`].
+pub struct UiSize {
+    pub name: &'static str,
+    pub width: usize,
+    pub rows: usize,
+    pub glyphs: Vec<Vec<u16>>,
+}
+
+/// The source text of `lib/sk-ui/src/fonts.rs`.
+pub fn render_ui(sizes: &[UiSize]) -> String {
+    let codes = ui_codes();
+    let mut out = String::from(
+        "//! Spleen 2.2.0 at 8x16, 12x24 and 16x32: the glyphs of the bytes 0x20-0x7E\n\
+         //! and of four more characters. Generated by `cargo xtask font` from\n\
+         //! `assets/spleen-8x16.bdf`, `spleen-12x24.bdf` and `spleen-16x32.bdf`: do\n\
+         //! not edit.\n\
+         //!\n\
+         //! Spleen is Copyright (c) 2018-2026, Frederic Cambus, under the BSD\n\
+         //! 2-Clause license: `assets/spleen-LICENSE`.\n\
+         \n\
+         /// The characters with a glyph beside the bytes 0x20-0x7E. In each table\n\
+         /// their glyphs follow the 95 of those bytes, in this order.\n",
+    );
+    let extra: Vec<String> = EXTRA.iter().map(|code| format!("'\\u{{{code:x}}}'")).collect();
+    out.push_str(&format!("pub const EXTRA: [char; {}] = [{}];\n", EXTRA.len(), extra.join(", ")));
+    for size in sizes {
+        out.push_str(&format!(
+            "\n/// {} by {}: a row of bits for each row of a cell, the top row first; bit 15\n\
+             /// of a row is its left pixel.\n",
+            size.width, size.rows
+        ));
+        out.push_str(&format!("pub const {}: [[u16; {}]; {}] = [\n", size.name, size.rows, size.glyphs.len()));
+        for (glyph, &code) in size.glyphs.iter().zip(&codes) {
+            let label = if code <= 0xFF { format!("{code:#04x}") } else { format!("U+{code:04X}") };
+            out.push_str(&format!("    // {label}\n    [\n"));
+            for line in glyph.chunks(8) {
+                let values: Vec<String> = line.iter().map(|row| format!("{row:#06x}")).collect();
+                out.push_str(&format!("        {},\n", values.join(", ")));
+            }
+            out.push_str("    ],\n");
+        }
+        out.push_str("];\n");
+    }
+    out
+}
+
+fn asset(name: &str) -> Result<String, String> {
+    let path = workspace_root().join("assets").join(name);
+    fs::read_to_string(&path).map_err(|e| format!("{}: {e} (tools/fetch-font.sh downloads it)", path.display()))
 }
 
 fn generated() -> PathBuf {
     workspace_root().join("lib").join("sk-kcore").join("src").join("font.rs")
 }
 
+fn generated_ui() -> PathBuf {
+    workspace_root().join("lib").join("sk-ui").join("src").join("fonts.rs")
+}
+
 /// What `font.rs` must hold, from the font file as it is now.
 fn expected() -> Result<String, String> {
-    let path = source();
-    let text = fs::read_to_string(&path)
-        .map_err(|e| format!("{}: {e} (tools/fetch-font.sh downloads it)", path.display()))?;
-    Ok(render(&parse_bdf(&text)?))
+    Ok(render(&parse_bdf(&asset("spleen-8x16.bdf")?)?))
+}
+
+/// What `fonts.rs` must hold, from the three font files as they are now.
+fn expected_ui() -> Result<String, String> {
+    let codes = ui_codes();
+    let mut sizes = Vec::new();
+    for (file, name, width, rows) in UI_SIZES {
+        let glyphs = parse_cells(&asset(file)?, width, rows, &codes).map_err(|e| format!("assets/{file}: {e}"))?;
+        sizes.push(UiSize { name, width, rows, glyphs });
+    }
+    Ok(render_ui(&sizes))
 }
 
 pub fn generate() -> Result<(), String> {
-    let path = generated();
-    fs::write(&path, expected()?).map_err(|e| format!("{}: {e}", path.display()))?;
-    println!("{}", path.display());
+    for (path, text) in [(generated(), expected()?), (generated_ui(), expected_ui()?)] {
+        fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+        println!("{}", path.display());
+    }
     Ok(())
 }
 
@@ -186,5 +284,74 @@ mod tests {
     fn the_committed_font_is_the_generated_one() {
         let committed = fs::read_to_string(generated()).unwrap();
         assert!(committed == expected().unwrap(), "lib/sk-kcore/src/font.rs differs: run `cargo xtask font`");
+    }
+
+    /// A font of cells 12 by 24 with the characters of the `ui` library and
+    /// two more; every row of a glyph is the low twelve bits of its code,
+    /// then four bits of padding.
+    fn wide_font() -> String {
+        let mut text = String::from("STARTFONT 2.1\nFONTBOUNDINGBOX 12 24 0 -5\nCHARS 101\n");
+        for code in ui_codes().into_iter().chain([0x1F, 0x2014]) {
+            let row = format!("{:04X}", (code & 0xFFF) << 4);
+            text.push_str(&glyph_text(code, "12 24 0 -5", &[row.as_str(); 24]));
+        }
+        text + "ENDFONT\n"
+    }
+
+    #[test]
+    fn the_ui_glyphs_are_the_95_bytes_and_then_the_four_more() {
+        assert_eq!(ui_codes().len(), 99);
+        assert_eq!(ui_codes()[94..], [0x7E, 0xB7, 0x2013, 0x25CF, 0xD7]);
+        let glyphs = parse_cells(&wide_font(), 12, 24, &ui_codes()).unwrap();
+        assert_eq!(glyphs.len(), 99);
+        for (glyph, code) in glyphs.iter().zip(ui_codes()) {
+            assert_eq!(glyph[..], [((code & 0xFFF) << 4) as u16; 24], "{code:#x}");
+        }
+    }
+
+    #[test]
+    fn the_left_pixel_of_a_row_is_its_highest_bit_at_every_width() {
+        let only = |text: String, width, rows| parse_cells(&text, width, rows, &[0x41]).unwrap().remove(0);
+        // Eight columns are one byte, which becomes the high byte.
+        let narrow = glyph_text(0x41, "8 16 0 -4", &["81"; 16]);
+        assert_eq!(only(narrow, 8, 16), [0x8100; 16]);
+        // Twelve and sixteen columns are two bytes, the left pixel first.
+        let wide = glyph_text(0x41, "12 24 0 -5", &["8010"; 24]);
+        assert_eq!(only(wide, 12, 24), [0x8010; 24]);
+        let widest = glyph_text(0x41, "16 32 0 -6", &["8001"; 32]);
+        assert_eq!(only(widest, 16, 32), [0x8001; 32]);
+    }
+
+    #[test]
+    fn a_wide_font_is_held_to_its_cell_its_rows_and_its_digits() {
+        let good = glyph_text(0x2013, "12 24 0 -5", &["0130"; 24]);
+        let with = |glyph: String| parse_cells(&wide_font().replace(&good, &glyph), 12, 24, &ui_codes()).unwrap_err();
+        assert_eq!(with(String::new()), "no glyph for U+2013");
+        assert!(with(glyph_text(0x2013, "8 16 0 -4", &["0130"; 24])).contains("12 by 24"));
+        assert!(with(glyph_text(0x2013, "12 24 0 -5", &["0130"; 23])).contains("24 rows"));
+        for bad in ["01", "01300", "01G0"] {
+            let mut rows = ["0130"; 24];
+            rows[5] = bad;
+            assert!(with(glyph_text(0x2013, "12 24 0 -5", &rows)).contains("four hexadecimal digits"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_rendered_ui_tables_name_their_size_and_each_character() {
+        let glyphs = parse_cells(&wide_font(), 12, 24, &ui_codes()).unwrap();
+        let text = render_ui(&[UiSize { name: "HEADING", width: 12, rows: 24, glyphs }]);
+        assert!(text.contains("pub const EXTRA: [char; 4] = ['\\u{b7}', '\\u{2013}', '\\u{25cf}', '\\u{d7}'];\n"));
+        assert!(text.contains("\n/// 12 by 24: a row of bits"));
+        assert!(text.contains("pub const HEADING: [[u16; 24]; 99] = [\n    // 0x20\n    [\n"));
+        let line = format!("        {},\n", ["0x0410"; 8].join(", "));
+        assert!(text.contains(&format!("    // 0x41\n    [\n{}    ],\n", line.repeat(3))));
+        assert!(text.contains("    // U+25CF\n    [\n        0x5cf0, "));
+    }
+
+    /// The committed tables are the ones the font files give (docs/12 section 5).
+    #[test]
+    fn the_committed_ui_fonts_are_the_generated_ones() {
+        let committed = fs::read_to_string(generated_ui()).unwrap();
+        assert!(committed == expected_ui().unwrap(), "lib/sk-ui/src/fonts.rs differs: run `cargo xtask font`");
     }
 }
