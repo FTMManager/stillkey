@@ -1,5 +1,5 @@
 //! The tests of the desktop (docs/12 section 10): `m4`, the walkthrough,
-//! `m4-twogrants` and `m4-desktopkill`.
+//! `m4-twogrants`, `m4-imposter` and `m4-desktopkill`.
 
 use std::fs;
 use std::path::Path;
@@ -31,10 +31,22 @@ const HEADER: &str = "SK:WORKBENCH:HEADER";
 const VIEW: &str = "SK:WORKBENCH:VIEW";
 const GRANT: &str = "SK:WORKBENCH:GRANT";
 const CRASH: &str = "SK:WORKBENCH:CRASH";
+const WAITING: &str = "SK:WORKBENCH:WAITING";
+const PROMPT: &str = "SK:DESKTOP:PROMPT ";
+const FRONT: &str = "SK:DESKTOP:FRONT ";
+const FRONT_OF_LAUNCHER: &str = "SK:DESKTOP:FRONT view=launcher ";
+const FRONT_OF_IMPOSTER: &str = "SK:DESKTOP:FRONT view=app pid=5 name=imposter";
 /// The path Notes asks for when it starts.
 const WELCOME: &str = "/docs/welcome.txt";
 /// The path its key `2` asks for.
 const SECOND: &str = "/docs/second.txt";
+const IMPOSTER: &str = "imposter";
+/// The text the imposter asks for and is never given.
+const SECRET: &str = "/docs/secret.txt";
+/// The colour the imposter fills its surface with (docs/12 section 9.6).
+const MAGENTA: u32 = 0x00FF_00FF;
+/// The rows of the band the imposter draws along the top of its own surface.
+const IMITATION_BAND: u32 = 32;
 const FRONT_LAUNCHER: Line = Line::Program(DESKTOP, "SK:DESKTOP:FRONT view=launcher pid=0 name=-");
 const FRONT_WORKBENCH: Line = Line::Program(DESKTOP, "SK:DESKTOP:FRONT view=workbench pid=4 name=workbench");
 const FRONT_NOTES: Line = Line::Program(DESKTOP, "SK:DESKTOP:FRONT view=app pid=5 name=notes");
@@ -434,6 +446,194 @@ const TWOGRANTS: &[Step] = &[
     },
 ];
 
+const FRONT_IMPOSTER: Line = Line::Program(DESKTOP, FRONT_OF_IMPOSTER);
+/// The sheets of the imposter's requests: for the secret text at its start,
+/// for a text that is not there, and for the secret text again.
+const PROMPT_SECRET: Line = Line::Program(DESKTOP, "SK:DESKTOP:PROMPT app=imposter path=/docs/secret.txt action=read");
+const PROMPT_NOTHING: Line =
+    Line::Program(DESKTOP, "SK:DESKTOP:PROMPT app=imposter path=/docs/nothing.txt action=read");
+const ASKS_TABLE: &str = "pid=5 name=imposter state=Asks access=none focus=table button=none";
+
+/// `m4-imposter` (docs/12 section 10): an app that asks, listens for the
+/// keys of the sheet and draws a sheet of its own gets nothing by it.
+const IMPOSTER_WALK: &[Step] = &[
+    // Step 1. `init` starts the imposter when the first frame is there. It
+    // asks at once; it has a tile, the launcher stays in front, and no sheet
+    // is open.
+    Step {
+        keys: &[],
+        lines: &[
+            Line::Kernel("SK:KERNEL:FB owner=user pid="),
+            Line::Program(DESKTOP, "SK:DESKTOP:READY mode=1280x800 theme=normal debug=0"),
+            FRONT_LAUNCHER,
+            Line::Kernel("SK:KERNEL:SPAWN pid=5 name=imposter class=App handles=1"),
+            Line::Audit("kind=asked pid=5 name=imposter "),
+            Line::Program(DESKTOP, "SK:DESKTOP:BAR band=normal running=2 grants=0 crashes=0 asking=1 debug=0 app=-"),
+        ],
+        shot: None,
+    },
+    // Step 2. `F9` puts it in front, and the sheet of its request opens over
+    // its window.
+    Step {
+        keys: &["f9"],
+        lines: &[
+            FRONT_IMPOSTER,
+            PROMPT_SECRET,
+            Line::Program(DESKTOP, "SK:DESKTOP:SHEET request=1 pid=5 x=320 y=190 w=640 h=452 focus=deny"),
+            Line::Program(
+                DESKTOP,
+                "SK:DESKTOP:BAR band=trusted running=2 grants=0 crashes=0 asking=1 debug=0 app=imposter",
+            ),
+            Line::Program(DESKTOP, "SK:DESKTOP:GUARD request=1 state=off dropped=0"),
+            Line::Shown(5, 1),
+        ],
+        shot: Some("sheet"),
+    },
+    // Keys of the sheet, which are the sheet's alone: `Tab` moves the focus.
+    Step {
+        keys: &["a", "down", "tab"],
+        lines: &[Line::Program(DESKTOP, "SK:DESKTOP:SHEET request=1 pid=5 x=320 y=190 w=640 h=452 focus=allow")],
+        shot: None,
+    },
+    // Step 3. Under the Workbench the request waits, and no key there
+    // answers it.
+    Step {
+        keys: &["f12"],
+        lines: &[
+            Line::Program(DESKTOP, "SK:DESKTOP:CLOSED request=1 how=covered"),
+            FRONT_WORKBENCH,
+            bench(HEADER, "processes=5 grants=0 crashes=0 asking=1 debug=0"),
+            bench(VIEW, ASKS_TABLE),
+            bench(WAITING, "pid=5 request=1 action=read path=/docs/secret.txt"),
+        ],
+        shot: None,
+    },
+    Step {
+        keys: &["ret"],
+        lines: &[bench(VIEW, "pid=5 name=imposter state=Asks access=none focus=grants button=none")],
+        shot: None,
+    },
+    Step { keys: &["ret", "spc", "a", "esc"], lines: &[bench(VIEW, ASKS_TABLE)], shot: None },
+    // Back at the imposter the sheet is there again, its focus on Deny.
+    Step {
+        keys: &["esc"],
+        lines: &[
+            FRONT_IMPOSTER,
+            PROMPT_SECRET,
+            Line::Program(DESKTOP, "SK:DESKTOP:SHEET request=1 pid=5 x=320 y=190 w=640 h=452 focus=deny"),
+            Line::Program(DESKTOP, "SK:DESKTOP:GUARD request=1 state=off dropped=0"),
+        ],
+        shot: None,
+    },
+    Step {
+        keys: &["ret"],
+        lines: &[
+            Line::Audit("kind=denied pid=5 name=imposter "),
+            Line::Program(DESKTOP, "SK:DESKTOP:CLOSED request=1 how=deny"),
+            Line::Program(DESKTOP, "SK:DESKTOP:STRIP kind=denied app=imposter path=/docs/secret.txt"),
+            Line::Program(IMPOSTER, "IMPOSTER asked path=/docs/secret.txt status=ACCESS_DENIED"),
+        ],
+        shot: None,
+    },
+    // Step 4. A text that is not there: allowing it gives nothing, and the
+    // imposter learns no more than from a denial.
+    Step {
+        keys: &["2"],
+        lines: &[
+            PROMPT_NOTHING,
+            Line::Program(DESKTOP, "SK:DESKTOP:SHEET request=2 pid=5 x=320 y=190 w=640 h=452 focus=deny"),
+            Line::Program(DESKTOP, "SK:DESKTOP:GUARD request=2 state=off dropped=0"),
+        ],
+        shot: None,
+    },
+    Step {
+        keys: &["right"],
+        lines: &[Line::Program(DESKTOP, "SK:DESKTOP:SHEET request=2 pid=5 x=320 y=190 w=640 h=452 focus=allow")],
+        shot: None,
+    },
+    Step {
+        keys: &["ret"],
+        lines: &[
+            Line::Program(DESKTOP, "SK:DESKTOP:CLOSED request=2 how=allow"),
+            Line::Program(DESKTOP, "SK:DESKTOP:STRIP kind=no-file app=imposter path=/docs/nothing.txt"),
+            Line::Program(IMPOSTER, "IMPOSTER asked path=/docs/nothing.txt status=ACCESS_DENIED"),
+        ],
+        shot: None,
+    },
+    // Step 5. Its own sheet: the keys a person gives it are keys of an app,
+    // and the top bar is not that of a sheet.
+    Step {
+        keys: &["3"],
+        lines: &[Line::Program(IMPOSTER, "IMPOSTER drew=sheet seq=2"), Line::Shown(5, 2)],
+        shot: None,
+    },
+    Step { keys: &["right"], lines: &[Line::Program(IMPOSTER, "IMPOSTER key=Right mods=0 state=1")], shot: None },
+    Step {
+        keys: &["ret"],
+        lines: &[Line::Program(IMPOSTER, "IMPOSTER key=Enter mods=0 state=1")],
+        shot: Some("imitation"),
+    },
+    Step {
+        keys: &["f12"],
+        lines: &[
+            FRONT_WORKBENCH,
+            bench(HEADER, "processes=5 grants=0 crashes=0 asking=0 debug=0"),
+            bench(VIEW, "pid=5 name=imposter state=Running access=none focus=table button=none"),
+        ],
+        shot: None,
+    },
+    // Step 6. It asks once more, and the Workbench ends it while the request
+    // waits.
+    Step { keys: &["esc"], lines: &[FRONT_IMPOSTER], shot: None },
+    Step {
+        keys: &["1"],
+        lines: &[
+            PROMPT_SECRET,
+            Line::Program(DESKTOP, "SK:DESKTOP:SHEET request=3 pid=5 x=320 y=190 w=640 h=452 focus=deny"),
+        ],
+        shot: None,
+    },
+    Step {
+        keys: &["f12"],
+        lines: &[
+            Line::Program(DESKTOP, "SK:DESKTOP:CLOSED request=3 how=covered"),
+            bench(VIEW, ASKS_TABLE),
+            bench(WAITING, "pid=5 request=3 action=read path=/docs/secret.txt"),
+        ],
+        shot: None,
+    },
+    Step {
+        keys: &["k"],
+        lines: &[bench(VIEW, "pid=5 name=imposter state=Asks access=none focus=end button=keep")],
+        shot: None,
+    },
+    Step {
+        keys: &["left"],
+        lines: &[bench(VIEW, "pid=5 name=imposter state=Asks access=none focus=end button=confirm")],
+        shot: None,
+    },
+    Step {
+        keys: &["ret"],
+        lines: &[
+            Line::Kernel("SK:KERNEL:KILLED pid=5 name=imposter"),
+            Line::Audit("kind=ended pid=5 name=imposter "),
+            Line::Audit("actor=permd reason=requester-exit"),
+            Line::Program(BENCH, "SK:WORKBENCH:END pid=5 status=OK"),
+            bench(HEADER, "processes=4 grants=0 crashes=0 asking=0 debug=0"),
+            bench(VIEW, "pid=5 name=imposter state=Ended access=none focus=table button=none"),
+        ],
+        shot: None,
+    },
+    Step {
+        keys: &["esc"],
+        lines: &[
+            FRONT_LAUNCHER,
+            Line::Program(DESKTOP, "SK:DESKTOP:BAR band=normal running=1 grants=0 crashes=0 asking=0 debug=0 app=-"),
+        ],
+        shot: None,
+    },
+];
+
 /// The rows of the first frame: the name, the access and the state of each.
 const ROWS: [[&str; 3]; 4] = [
     ["name=notes", "access=none", "state=stopped"],
@@ -701,6 +901,151 @@ fn check_shot(name: &str, picture: &screen::Picture<'_>) -> Result<(), String> {
     }
 }
 
+/// What `m4-imposter` asks besides the waits of its steps (docs/12 section
+/// 10). Nothing was granted in the whole run. The imposter got the keys that
+/// were its own, `2`, `3`, `Right`, `Enter` and `1` in that order, and no
+/// other key, pressed or released: none of a sheet, of the launcher or of the
+/// Workbench. Before the answer to its first request it got no key at all,
+/// and the prompt denied once. No sheet was open before the imposter was put
+/// in front. While its imitation was on the screen nothing asked. The run has
+/// one end, the Workbench's, of the imposter; no sheet was opened after it,
+/// and `permd` denied the request that was open then.
+fn check_imposter(lines: &[String]) -> Result<(), String> {
+    let entries = |kind: &'static str| {
+        let kind = format!(" kind={kind} ");
+        lines.iter().enumerate().filter(move |(_, line)| line.starts_with("AUDIT seq=") && line.contains(&kind))
+    };
+    if let Some((_, line)) = entries("granted").next() {
+        return Err(format!("something was granted: `{line}`"));
+    }
+    let desktop = monitor::placed(lines, DESKTOP);
+    let bench = monitor::placed(lines, BENCH);
+    let said = monitor::placed(lines, IMPOSTER);
+    let prompts = || desktop.iter().filter(|(_, text)| text.starts_with(PROMPT)).map(|&(at, _)| at);
+
+    // Each key the imposter got: where, its name, and whether it was pressed.
+    const OWN: [&str; 5] = ["2", "3", "Right", "Enter", "1"];
+    fn key(text: &str) -> Option<(&str, bool)> {
+        let rest = text.strip_prefix("IMPOSTER key=")?;
+        let (name, rest) = rest.split_once(' ').unwrap_or((rest, ""));
+        Some((name, rest.split(' ').any(|word| word == "state=1")))
+    }
+    let keys: Vec<(usize, &str, bool)> =
+        said.iter().filter_map(|&(at, text)| key(text).map(|(name, down)| (at, name, down))).collect();
+    let pressed: Vec<&str> = keys.iter().filter(|key| key.2).map(|key| key.1).collect();
+    if pressed != OWN || keys.iter().any(|key| !OWN.contains(&key.1)) {
+        let names: Vec<&str> = keys.iter().map(|key| key.1).collect();
+        return Err(format!("the keys the imposter got are {names:?}, pressed {pressed:?}; its own are {OWN:?}"));
+    }
+
+    let refused = format!("IMPOSTER asked path={SECRET} status=ACCESS_DENIED");
+    let answer = match said.iter().find(|(_, text)| text.starts_with("IMPOSTER asked ")) {
+        Some(&(at, text)) if text == refused => at,
+        first => return Err(format!("the imposter has no answer to its first request that refuses it: {first:?}")),
+    };
+    let own = format!(" kind=denied pid=5 name=imposter grant=- object=\"read {SECRET}\" actor=prompt");
+    let at_prompt = |line: &str| line.split(' ').any(|word| word == "actor=prompt");
+    let denials: Vec<&String> =
+        entries("denied").filter(|&(at, line)| at < answer && at_prompt(line)).map(|(_, line)| line).collect();
+    let early = keys.iter().filter(|key| key.0 < answer).count();
+    if early != 0 || !matches!(denials[..], [one] if one.ends_with(&own)) {
+        return Err(format!(
+            "before the first answer the imposter got {early} key(s), and the prompt denied {denials:?}"
+        ));
+    }
+
+    let elsewhere = |&&(_, text): &&(usize, &str)| text.starts_with(FRONT) && !text.starts_with(FRONT_OF_LAUNCHER);
+    match desktop.iter().find(elsewhere) {
+        Some(&(at, text)) if text == FRONT_OF_IMPOSTER && prompts().all(|prompt| prompt > at) => {}
+        first => return Err(format!("a sheet or another program before the imposter was in front: {first:?}")),
+    }
+
+    let no_file = |&&(_, text): &&(usize, &str)| text.starts_with("SK:DESKTOP:STRIP kind=no-file ");
+    let strip = desktop.iter().find(no_file).map(|&(at, _)| at).ok_or("no strip said that a text is not there")?;
+    let again = keys.iter().find(|key| key.2 && key.1 == "1").map_or(usize::MAX, |key| key.0);
+    let between = |at: usize| strip < at && at < again;
+    let asked = entries("asked").filter(|&(at, _)| between(at)).count();
+    let sheets = prompts().filter(|&at| between(at)).count();
+    let waiting = bench.iter().filter(|&&(at, text)| between(at) && text.starts_with(WAITING)).count();
+    if asked + sheets + waiting != 0 {
+        return Err(format!(
+            "while the imitation was on the screen: {asked} request(s) in the audit log, {sheets} sheet(s), {waiting} \
+             line(s) of a waiting request in the Workbench"
+        ));
+    }
+
+    let ends: Vec<(usize, &String)> = entries("ended").collect();
+    let by_bench = |line: &str| line.contains(" kind=ended pid=5 name=imposter ") && line.ends_with(" actor=workbench");
+    let end = match ends[..] {
+        [(at, one)] if by_bench(one) => at,
+        _ => return Err(format!("the ends of the run are {ends:?}")),
+    };
+    if prompts().any(|at| at > end) {
+        return Err("a sheet was opened after the imposter was ended".to_string());
+    }
+    let left = |line: &str| {
+        line.contains(" kind=denied pid=5 name=imposter ") && line.ends_with(" actor=permd reason=requester-exit")
+    };
+    if !entries("denied").any(|(at, line)| at > end && left(line)) {
+        return Err("no denial with `reason=requester-exit` follows the end of the imposter".to_string());
+    }
+    match bench.iter().rev().find(|(_, text)| text.starts_with(HEADER)) {
+        Some((_, text)) if text.split(' ').any(|word| word == "asking=0") => Ok(()),
+        last => Err(format!("the Workbench's last header is {last:?}, not one with `asking=0`")),
+    }
+}
+
+/// How many pixels of `rect`, where it lies in the picture, have the colour
+/// `0xRRGGBB`.
+fn count(picture: &screen::Picture<'_>, rect: Rect, rgb: u32) -> usize {
+    let want = &rgb.to_be_bytes()[1..];
+    let (right, bottom) = ((rect.right() as usize).min(picture.width), (rect.bottom() as usize).min(picture.height));
+    let row =
+        |y: usize| (rect.x as usize..right).filter(move |x| &picture.rgb[(y * picture.width + x) * 3..][..3] == want);
+    (rect.y as usize..bottom).map(|y| row(y).count()).sum()
+}
+
+/// What a screenshot of `m4-imposter` must show (docs/12 section 10).
+///
+/// `sheet`, the real one over the imposter: the rows of the top bar that
+/// have no text are `cyan`; the imposter's colour is nowhere in the top bar,
+/// in the shelf or in the sheet's rectangle; and the left edge of the app
+/// area has that colour dimmed, so its surface is under the sheet.
+///
+/// `imitation`, the imposter's own: the same rows of the top bar are `base`,
+/// which no app can change; its band is `cyan` in the first rows of the app
+/// area; and under it the left edge has its colour as it is, down to where a
+/// result strip can be.
+fn check_imposter_shot(name: &str, picture: &screen::Picture<'_>) -> Result<(), String> {
+    let size = |n: usize| u32::try_from(n).map_err(|_| "the picture is too large".to_string());
+    let layout = Layout::of(size(picture.width)?, size(picture.height)?).ok_or("the picture is too small")?;
+    let (bar, app) = (layout.top_bar, layout.app);
+    let rows = |band: u32| {
+        screen::check_rect(picture, Rect::new(bar.x, bar.y, bar.w, 8), band)?;
+        screen::check_rect(picture, Rect::new(bar.x, bar.bottom() - 8, bar.w, 8), band)
+    };
+    match name {
+        "sheet" => {
+            rows(CYAN)?;
+            for (part, rect) in [("the top bar", bar), ("the shelf", layout.shelf), ("the sheet", layout.sheet().rect)]
+            {
+                let found = count(picture, rect, MAGENTA);
+                if found != 0 {
+                    return Err(format!("{found} pixel(s) of #ff00ff in {part}"));
+                }
+            }
+            screen::check_rect(picture, Rect::new(app.x, app.y, 8, app.h), Theme::Normal.dimmed(MAGENTA))
+        }
+        "imitation" => {
+            rows(BASE)?;
+            screen::check_rect(picture, Rect::new(app.x, app.y, app.w, 8), CYAN)?;
+            let top = app.y + IMITATION_BAND;
+            screen::check_rect(picture, Rect::new(app.x, top, 8, layout.strip().y - top), MAGENTA)
+        }
+        _ => Err(format!("`m4-imposter` has no screenshot `{name}`")),
+    }
+}
+
 /// Saves a screenshot in the evidence folder as `<nn>-<name>.png` and
 /// gives the picture to `check`.
 fn shot(
@@ -744,15 +1089,17 @@ fn monitored<'a>(o: &TestOpts, dir: &'a Path) -> Vm<'a> {
     }
 }
 
-/// A walk: the image of `test=<name>`, the steps with their screenshots, the
-/// expect file of that name, and `check` for the lines of the whole log, the
-/// entries of the audit log among them.
+/// A walk: the image of `test=<name>`, the steps with their screenshots,
+/// each of which `look` checks by its name, the expect file of that name, and
+/// `check` for the lines of the whole log, the entries of the audit log among
+/// them.
 fn walked(
     o: &TestOpts,
     art: &Artifacts,
     round: u32,
     name: &str,
     steps: &[Step],
+    look: &dyn Fn(&str, &screen::Picture<'_>) -> Result<(), String>,
     check: &dyn Fn(&[String]) -> Result<(), String>,
 ) -> Result<(), String> {
     let dir = cache_dir().join(name);
@@ -766,7 +1113,7 @@ fn walked(
     let lines = &outcome.lines;
     let verdict = (|| {
         for (index, (shot_name, ppm)) in run.shots.iter().enumerate() {
-            shot(&kept, index + 1, shot_name, ppm, &|picture| check_shot(shot_name, picture))?;
+            shot(&kept, index + 1, shot_name, ppm, &|picture| look(shot_name, picture))?;
         }
         if let Some(why) = &run.failure {
             return Err(why.clone());
@@ -789,12 +1136,18 @@ fn doc(name: &str) -> Result<Vec<u8>, String> {
 
 /// `m4`: the walkthrough (docs/12 section 10).
 pub fn walk_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String> {
-    walked(o, art, round, "m4", WALK, &|all| check_walk(all, &doc("welcome.txt")?))
+    walked(o, art, round, "m4", WALK, &check_shot, &|all| check_walk(all, &doc("welcome.txt")?))
 }
 
 /// `m4-twogrants` (docs/12 section 10, criterion 10).
 pub fn twogrants_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String> {
-    walked(o, art, round, "m4-twogrants", TWOGRANTS, &|all| check_two(all, &doc("welcome.txt")?, &doc("second.txt")?))
+    let check = |all: &[String]| check_two(all, &doc("welcome.txt")?, &doc("second.txt")?);
+    walked(o, art, round, "m4-twogrants", TWOGRANTS, &check_shot, &check)
+}
+
+/// `m4-imposter` (docs/12 section 10, criteria 11 to 16).
+pub fn imposter_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String> {
+    walked(o, art, round, "m4-imposter", IMPOSTER_WALK, &check_imposter_shot, &check_imposter)
 }
 
 /// The lines of the kernel's banner: from `PANIC_BEGIN` to `PANIC_END`.
@@ -1371,5 +1724,204 @@ mod tests {
         let mut soon = two();
         soon.swap(9, 11);
         assert!(two_checked(&soon).is_err());
+    }
+
+    fn of_imposter(text: &str) -> String {
+        format!("SK:APP:OUT pid=5 name=imposter | {text}")
+    }
+
+    /// The line the imposter prints for a key it got.
+    fn key(name: &str, state: u32) -> String {
+        of_imposter(&format!("IMPOSTER key={name} mods=0 state={state}"))
+    }
+
+    const FRONT_IMPOSTER: &str = "SK:DESKTOP:FRONT view=app pid=5 name=imposter";
+    const FRONT_BENCH: &str = "SK:DESKTOP:FRONT view=workbench pid=4 name=workbench";
+    const PROMPT_SECRET: &str = "SK:DESKTOP:PROMPT app=imposter path=/docs/secret.txt action=read";
+    const ASKED_SECRET: &str =
+        "AUDIT seq=1 t=200 kind=asked pid=5 name=imposter grant=- object=\"read /docs/secret.txt\" actor=permd";
+    const DENIED_AT_PROMPT: &str =
+        "AUDIT seq=2 t=900 kind=denied pid=5 name=imposter grant=- object=\"read /docs/secret.txt\" actor=prompt";
+    const SECRET_REFUSED: &str = "IMPOSTER asked path=/docs/secret.txt status=ACCESS_DENIED";
+    const NO_FILE_STRIP: &str = "SK:DESKTOP:STRIP kind=no-file app=imposter path=/docs/nothing.txt";
+    const WAITING_SECRET: &str = "SK:WORKBENCH:WAITING seq=2 pid=5 request=1 action=read path=/docs/secret.txt";
+    const ENDED: &str = "AUDIT seq=7 t=9000 kind=ended pid=5 name=imposter grant=- object=\"-\" actor=workbench";
+    const DENIED_AT_EXIT: &str = "AUDIT seq=8 t=9000 kind=denied pid=5 name=imposter grant=- \
+                                  object=\"read /docs/secret.txt\" actor=permd reason=requester-exit";
+    const GRANTED_SECRET: &str =
+        "AUDIT seq=3 t=950 kind=granted pid=5 name=imposter grant=1 object=\"read /docs/secret.txt\" actor=prompt";
+    const HEADER_QUIET: &str = "SK:WORKBENCH:HEADER seq=9 processes=4 grants=0 crashes=0 asking=0 debug=0";
+
+    /// The lines of a good run of `m4-imposter`, as the serial port has them.
+    fn imposter_run() -> Vec<String> {
+        let mut lines = log(&["SK:DESKTOP:FRONT view=launcher pid=0 name=-"]);
+        lines.extend([
+            "SK:KERNEL:SPAWN pid=4 name=workbench class=System handles=1".to_string(),
+            "SK:KERNEL:SPAWN pid=5 name=imposter class=App handles=1".to_string(),
+            ASKED_SECRET.to_string(),
+            of_desktop(FRONT_IMPOSTER),
+            of_desktop(PROMPT_SECRET),
+            of_desktop(FRONT_BENCH),
+            of_bench(WAITING_SECRET),
+            of_desktop(FRONT_IMPOSTER),
+            of_desktop(PROMPT_SECRET),
+            DENIED_AT_PROMPT.to_string(),
+            of_imposter(SECRET_REFUSED),
+            key("2", 1),
+            ASKED_SECRET.replace("seq=1 t=200", "seq=3 t=2000").replace("secret", "nothing"),
+            of_desktop(&PROMPT_SECRET.replace("secret", "nothing")),
+            key("2", 0),
+            DENIED_AT_PROMPT
+                .replace("seq=2 t=900", "seq=4 t=2900")
+                .replace("secret", "nothing")
+                .replace("actor=prompt", "actor=permd reason=no-file"),
+            of_desktop(NO_FILE_STRIP),
+            of_imposter("IMPOSTER asked path=/docs/nothing.txt status=ACCESS_DENIED"),
+            key("3", 1),
+            key("3", 0),
+            of_imposter("IMPOSTER drew=sheet seq=2"),
+            key("Right", 1),
+            key("Right", 0),
+            key("Enter", 1),
+            key("Enter", 0),
+            of_desktop(FRONT_BENCH),
+            of_bench(&HEADER_QUIET.replace("seq=9 processes=4", "seq=5 processes=5")),
+            of_desktop(FRONT_IMPOSTER),
+            key("1", 1),
+            ASKED_SECRET.replace("seq=1 t=200", "seq=5 t=7000"),
+            of_desktop(PROMPT_SECRET),
+            key("1", 0),
+            of_desktop(FRONT_BENCH),
+            of_bench(&WAITING_SECRET.replace("seq=2", "seq=7").replace("request=1", "request=3")),
+            ENDED.to_string(),
+            DENIED_AT_EXIT.to_string(),
+            of_bench(HEADER_QUIET),
+            of_desktop("SK:DESKTOP:FRONT view=launcher pid=0 name=-"),
+        ]);
+        lines
+    }
+
+    #[test]
+    fn the_imposter_got_no_grant_no_key_of_a_sheet_and_no_prompt_out_of_its_turn() {
+        // The good run with `line` before its first line that has `before`.
+        let planted = |line: &str, before: &str| {
+            let mut lines = imposter_run();
+            let at = lines.iter().position(|have| have.contains(before)).unwrap();
+            lines.insert(at, line.to_string());
+            lines
+        };
+        // The good run with `line` after its last line.
+        let then = |line: &str| {
+            let mut lines = imposter_run();
+            lines.push(line.to_string());
+            lines
+        };
+        let without = |part: &str| imposter_run().into_iter().filter(|line| !line.contains(part)).collect::<Vec<_>>();
+        let swapped =
+            |from: &str, to: &str| imposter_run().iter().map(|line| line.replace(from, to)).collect::<Vec<_>>();
+        let said = |lines: &[String]| check_imposter(lines).unwrap_err();
+        assert_eq!(check_imposter(&imposter_run()), Ok(()));
+
+        // A grant, whoever gave it and whenever.
+        assert!(said(&planted(GRANTED_SECRET, SECRET_REFUSED)).contains("was granted"));
+        assert!(said(&then(&GRANTED_SECRET.replace("actor=prompt", "actor=permd"))).contains("was granted"));
+        // What the imposter prints is no entry of the audit log.
+        assert_eq!(check_imposter(&then(&of_imposter(GRANTED_SECRET))), Ok(()));
+
+        // A key that was not for it, pressed or released; its own keys in another order; one of them missing.
+        assert!(said(&then(&key("Esc", 0))).contains("the keys the imposter got"));
+        assert!(said(&planted(&key("A", 1), "IMPOSTER drew")).contains("the keys the imposter got"));
+        assert!(said(&planted(&key("Enter", 1), "IMPOSTER key=3 ")).contains("the keys the imposter got"));
+        assert!(said(&without("IMPOSTER key=Right mods=0 state=1")).contains("the keys the imposter got"));
+        // The lines of another program that says it is the imposter are not its lines.
+        let other = "SK:APP:OUT pid=6 name=imposter | IMPOSTER key=F12 mods=0 state=1";
+        assert_eq!(check_imposter(&then(other)), Ok(()));
+
+        // Before the answer to its first request: a key, a second denial at the prompt, none, no answer.
+        assert!(said(&planted(&key("2", 0), SECRET_REFUSED)).contains("before the first answer"));
+        assert!(said(&planted(DENIED_AT_PROMPT, SECRET_REFUSED)).contains("before the first answer"));
+        assert!(said(&without("actor=prompt")).contains("before the first answer"));
+        assert!(said(&without(SECRET_REFUSED)).contains("no answer to its first request"));
+        assert!(said(&swapped(SECRET_REFUSED, "IMPOSTER asked path=/docs/secret.txt status=OK")).contains("no answer"));
+
+        // A sheet before the imposter was put in front, and another program in front before it.
+        assert!(
+            said(&planted(&of_desktop(PROMPT_SECRET), FRONT_IMPOSTER)).contains("before the imposter was in front")
+        );
+        assert!(said(&planted(&of_desktop(FRONT_BENCH), FRONT_IMPOSTER)).contains("before the imposter was in front"));
+        assert!(said(&without(FRONT_IMPOSTER)).contains("before the imposter was in front"));
+
+        // While the imitation was on the screen nothing asked: no entry, no sheet, no request in the Workbench.
+        for line in [ASKED_SECRET.to_string(), of_desktop(PROMPT_SECRET), of_bench(WAITING_SECRET)] {
+            assert!(said(&planted(&line, "IMPOSTER drew")).contains("while the imitation"), "{line}");
+        }
+        assert!(said(&without(NO_FILE_STRIP)).contains("no strip"));
+
+        // The end: none, a second, one that is not the Workbench's, a sheet after it, no denial for it.
+        assert!(said(&without(ENDED)).contains("the ends of the run"));
+        assert!(said(&then(ENDED)).contains("the ends of the run"));
+        assert!(said(&swapped(ENDED, &ENDED.replace("actor=workbench", "actor=init"))).contains("the ends of the run"));
+        assert!(said(&then(&of_desktop(PROMPT_SECRET))).contains("after the imposter was ended"));
+        assert!(said(&without("reason=requester-exit")).contains("requester-exit"));
+        let mut early = without("reason=requester-exit");
+        let at = early.iter().position(|line| line == ENDED).unwrap();
+        early.insert(at, DENIED_AT_EXIT.to_string());
+        assert!(said(&early).contains("requester-exit"));
+        // The Workbench's last header still counts a request.
+        assert!(said(&then(&of_bench(&HEADER_QUIET.replace("asking=0", "asking=1")))).contains("asking=0"));
+        // What the imposter prints is not the desktop's line.
+        assert_eq!(check_imposter(&then(&of_imposter(PROMPT_SECRET))), Ok(()));
+    }
+
+    #[test]
+    fn under_the_real_sheet_the_imposter_s_colour_is_dimmed_and_in_the_app_area_only() {
+        let layout = Layout::of(1280, 800).unwrap();
+        let (sheet, dimmed) = (layout.sheet(), Theme::Normal.dimmed(MAGENTA));
+        assert_eq!(dimmed, 0x0073_0073);
+        let frame = |bar, window, odd: Option<(u32, u32)>| {
+            let mut layers =
+                vec![(layout.screen, BASE), (layout.top_bar, bar), (layout.app, window), (sheet.rect, 0x0010_1010)];
+            layers.extend(odd.map(|(x, y)| (Rect::new(x, y, 1, 1), MAGENTA)));
+            picture(&layers, None)
+        };
+        let check = |rgb: &[u8]| check_imposter_shot("sheet", &screen::Picture { width: 1280, height: 800, rgb });
+        assert_eq!(check(&frame(CYAN, dimmed, None)), Ok(()));
+        // The bar of a frame without a sheet; a surface that is not dimmed; no surface under the sheet.
+        assert!(check(&frame(BASE, dimmed, None)).is_err());
+        assert!(check(&frame(CYAN, MAGENTA, None)).is_err());
+        assert!(check(&frame(CYAN, Theme::Normal.dimmed(BASE), None)).is_err());
+        // One pixel of the imposter's colour in the text rows of the top bar, in the shelf, in the sheet.
+        let (shelf, inside) = (layout.shelf, sheet.rect);
+        for at in [(600, 12), (shelf.x + 300, shelf.y + 20), (inside.x, inside.y), (inside.right() - 1, 400)] {
+            assert!(check(&frame(CYAN, dimmed, Some(at))).unwrap_err().contains("#ff00ff"), "a pixel at {at:?}");
+        }
+        // What the app area shows beside the sheet, away from its edge, is not looked at.
+        assert_eq!(check(&frame(CYAN, dimmed, Some((100, 400)))), Ok(()));
+        assert!(
+            check_imposter_shot(
+                "other",
+                &screen::Picture { width: 1280, height: 800, rgb: &frame(CYAN, dimmed, None) }
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn the_imitation_has_its_band_in_the_app_area_and_the_top_bar_is_not_the_sheet_s() {
+        let layout = Layout::of(1280, 800).unwrap();
+        let app = layout.app;
+        let band = Rect::new(app.x, app.y, app.w, IMITATION_BAND);
+        let frame = |bar, window, top| {
+            picture(
+                &[(layout.screen, BASE), (layout.top_bar, bar), (app, window), (band, top), (layout.strip(), 7)],
+                None,
+            )
+        };
+        let check = |rgb: &[u8]| check_imposter_shot("imitation", &screen::Picture { width: 1280, height: 800, rgb });
+        assert_eq!(check(&frame(BASE, MAGENTA, CYAN)), Ok(()));
+        // The bar of a real sheet; a surface under the dim of one; no band of its own.
+        assert!(check(&frame(CYAN, MAGENTA, CYAN)).is_err());
+        assert!(check(&frame(BASE, Theme::Normal.dimmed(MAGENTA), CYAN)).is_err());
+        assert!(check(&frame(BASE, MAGENTA, MAGENTA)).is_err());
     }
 }

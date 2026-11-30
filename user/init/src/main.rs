@@ -11,7 +11,7 @@ use libstill::abi::launcher::{self, REGISTRY};
 use libstill::abi::msg::{
     EVENT_FLOOD_IN_PLACE, EVENT_KILL_BROKER, EVENT_REVOKE_WELCOME, LAUNCH_DESKTOP, LAUNCH_SELF_TEST, LAUNCH_WINDOW,
     MAX_MESSAGE, Msg, SCENARIO_M3, SCENARIO_M3_BROKERKILL, SCENARIO_M3_BROKERLOOP, SCENARIO_M3_DUP, SCENARIO_M3_PROBER,
-    SCENARIO_M4, SCENARIO_M4_DESKTOPKILL, SCENARIO_M4_TWOGRANTS, SCENARIO_NONE,
+    SCENARIO_M4, SCENARIO_M4_DESKTOPKILL, SCENARIO_M4_IMPOSTER, SCENARIO_M4_TWOGRANTS, SCENARIO_NONE,
 };
 use libstill::abi::rights::{EXECUTE, GRANT, INSPECT, LOOKUP, MAP, READ, TRANSFER, WRITE};
 use libstill::abi::signals::{EXITED, PEER_CLOSED, READABLE};
@@ -113,6 +113,7 @@ const GRANT_RUN: &[Program] = &[PERMD, SHELL, app("bin/ticker"), tested("bin/not
 const ROWS: &[Row] = &[
     Row { name: "m4", scenario: SCENARIO_M4, programs: DESKTOP_RUN, later: &[] },
     Row { name: "m4-twogrants", scenario: SCENARIO_M4_TWOGRANTS, programs: DESKTOP_RUN, later: &[] },
+    Row { name: "m4-imposter", scenario: SCENARIO_M4_IMPOSTER, programs: DESKTOP_RUN, later: &[] },
     // `init` ends the desktop once its first frame is on the screen.
     Row { name: "m4-desktopkill", scenario: SCENARIO_M4_DESKTOPKILL, programs: DESKTOP_RUN, later: &[] },
     SHELL_RUN,
@@ -645,6 +646,11 @@ impl Init {
         // must stop, and take the screen back (docs/12 section 9.1).
         if self.scenario == SCENARIO_M4_DESKTOPKILL && desktop.process != 0 {
             let _ = process_kill(desktop.process, actor::INIT);
+        }
+        // The test run has an app that nobody asked for: it gets a window
+        // and a tile, and the launcher stays in front (docs/12 section 9.1).
+        if self.scenario == SCENARIO_M4_IMPOSTER {
+            self.launch(&app(REGISTRY[launcher::IMPOSTER as usize].image));
         }
     }
 

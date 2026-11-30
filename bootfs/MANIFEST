@@ -38,6 +38,7 @@ bin/prober-copyout | program:prober-copyout | prober-copyout | Probe copyout | a
 bin/prober-chan-flood | program:prober-chan-flood | prober-chflood | Probe chan-flood | app | 0 | -
 bin/prober-ask-flood | program:prober-ask-flood | prober-askflood | Probe ask-flood | app | 0 | -
 bin/memshare | program:memshare | memshare | Probe memshare | app | 0 | -
+bin/imposter | program:imposter | imposter | Imposter | app | 0 | -
 bin/bad-elf | program:ticker | bad-elf | Refused image | app | 0 | corrupt:wx
 licenses/spleen.txt | file:assets/spleen-LICENSE | spleen-license | Spleen licence | app | 0 | -
 docs/welcome.txt | file:bootfs/docs/welcome.txt | welcome | Welcome | app | 0 | -

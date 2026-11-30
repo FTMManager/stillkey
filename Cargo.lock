@@ -90,6 +90,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "imposter"
+version = "0.1.0"
+dependencies = [
+ "libstill",
+ "sk-ui",
+]
+
+[[package]]
 name = "init"
 version = "0.1.0"
 dependencies = [

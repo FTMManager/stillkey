@@ -18,7 +18,7 @@ pub const NAMES: &str =
     "m1-unit, m1-repro, m1-screen, m1-boot, m1-panic, m1-pge, m1-reject, m1-serial, m1-stalekey, m1, \
      m2-unit, m2-repro, m2-screen, m2-hello, m2-crash, m2-preempt, m2-prober, m2-kwrite, m2-kexec, m2-badfs, \
      m2, m3-unit, m3-grant, m3-dup, m3-prober, m3-brokerkill, m3-brokerloop, m3-table, m3-initexit, m3-shell, \
-     m3-frames, m3, m4-nokbd, m4-walk, m4-twogrants, m4-desktopkill, m4 or all";
+     m3-frames, m3, m4-nokbd, m4-walk, m4-twogrants, m4-imposter, m4-desktopkill, m4 or all";
 
 pub struct TestOpts {
     pub release: bool,
@@ -85,6 +85,7 @@ pub fn run(name: &str, o: &TestOpts) -> Result<(), String> {
         "m4-nokbd" => boots(&[nokbd_boot]),
         "m4-walk" => boots(&[m4::walk_boot]),
         "m4-twogrants" => boots(&[m4::twogrants_boot]),
+        "m4-imposter" => boots(&[m4::imposter_boot]),
         "m4-desktopkill" => boots(&[m4::desktopkill_boot]),
         "m1" => check::require_present().and_then(|_| m1_suite(o)),
         "m2" => check::require_present().and_then(|_| m2_suite(o)),
@@ -270,7 +271,7 @@ const M3_CRATES: [&str; 7] =
 
 /// The entries of `BOOTFS.IMG`: those of Milestone 3 (docs/11 section 7)
 /// and what stage 4a has added so far (docs/12 section 5).
-const M3_ENTRIES: usize = 38;
+const M3_ENTRIES: usize = 39;
 
 /// The types `libstill` has for the handle of a file and of a directory.
 const HANDLE_TYPES: [&str; 2] = ["File", "Dir"];
@@ -422,7 +423,9 @@ fn m3_suite(o: &TestOpts) -> Result<(), String> {
 /// `m4`: the tests of stage 4a that exist so far (docs/12 section 10).
 fn m4_suite(o: &TestOpts) -> Result<(), String> {
     let art = build::build(o.release)?;
-    repeated(o, &art, &[nokbd_boot, m4::walk_boot, m4::twogrants_boot, m4::desktopkill_boot])
+    let boots: [BootTest; 5] =
+        [nokbd_boot, m4::walk_boot, m4::twogrants_boot, m4::imposter_boot, m4::desktopkill_boot];
+    repeated(o, &art, &boots)
 }
 
 // ---- m1-repro, m2-repro ----------------------------------------------------

@@ -1,0 +1,95 @@
+SK:LOADER:START
+SK:LOADER:CMDLINE len=16
+SK:LOADER:KERNEL_FILE
+SK:LOADER:BOOTFS_FILE size=
+SK:LOADER:BOOTFS_SHA256
+SK:LOADER:KERNEL_VALID
+SK:LOADER:JUMP
+SK:KERNEL:START
+SK:KERNEL:BOOTINFO_OK
+SK:KERNEL:CMDLINE "test=m4-imposter"
+SK:KERNEL:M1_OK
+SK:KERNEL:TIMER hz=100 clock=ticks
+SK:KERNEL:BOOTFS entries=
+SK:KERNEL:CONSOLE irq=4 vector=0x24
+SK:KERNEL:KBD state=ready irq=1 vector=0x21
+SK:KERNEL:SPAWN pid=1 name=init class=System handles=1
+SK:KERNEL:INIT pid=1
+SK:APP:OUT pid=1 name=init | SK:INIT:SCENARIO name=m4-imposter programs=3
+SK:KERNEL:SPAWN pid=2 name=permd class=System handles=1
+SK:KERNEL:SPAWN pid=3 name=desktop class=System handles=1
+*SK:KERNEL:SPAWN pid=4 name=workbench class=System handles=1
+*SK:APP:OUT pid=1 name=init | SK:INIT:RUNNING
+SK:KERNEL:FB owner=user pid=3
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:READY mode=1280x800 theme=normal debug=0
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:LAUNCHER rows=4 sel=0 focus=list details=0 filter=0
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=launcher pid=0 name=-
+SK:KERNEL:SPAWN pid=5 name=imposter class=App handles=1
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:BAR band=normal running=2 grants=0 crashes=0 asking=1 debug=0 app=-
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=app pid=5 name=imposter
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:PROMPT app=imposter path=/docs/secret.txt action=read
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHEET request=1 pid=5 x=320 y=190 w=640 h=452 focus=deny
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:GUARD request=1 state=off dropped=0
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHEET request=1 pid=5 x=320 y=190 w=640 h=452 focus=allow
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=workbench pid=4 name=workbench
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:CLOSED request=1 how=covered
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=app pid=5 name=imposter
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:PROMPT app=imposter path=/docs/secret.txt action=read
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHEET request=1 pid=5 x=320 y=190 w=640 h=452 focus=deny
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:GUARD request=1 state=off dropped=0
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:CLOSED request=1 how=deny
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:STRIP kind=denied app=imposter path=/docs/secret.txt
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:PROMPT app=imposter path=/docs/nothing.txt action=read
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHEET request=2 pid=5 x=320 y=190 w=640 h=452 focus=deny
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:GUARD request=2 state=off dropped=0
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHEET request=2 pid=5 x=320 y=190 w=640 h=452 focus=allow
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:CLOSED request=2 how=allow
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:STRIP kind=no-file app=imposter path=/docs/nothing.txt
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHOWN pid=5 seq=2
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=workbench pid=4 name=workbench
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=app pid=5 name=imposter
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:PROMPT app=imposter path=/docs/secret.txt action=read
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHEET request=3 pid=5 x=320 y=190 w=640 h=452 focus=deny
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=workbench pid=4 name=workbench
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:CLOSED request=3 how=covered
+SK:KERNEL:KILLED pid=5 name=imposter
+SK:KERNEL:REAPED pid=5 frames=
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=launcher pid=0 name=-
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:BAR band=normal running=1 grants=0 crashes=0 asking=0 debug=0 app=-
+*SK:APP:OUT pid=5 name=imposter | IMPOSTER asked path=/docs/secret.txt status=ACCESS_DENIED
+*SK:APP:OUT pid=5 name=imposter | IMPOSTER asked path=/docs/nothing.txt status=ACCESS_DENIED
+*SK:APP:OUT pid=5 name=imposter | IMPOSTER drew=sheet seq=2
+*SK:APP:OUT pid=4 name=workbench | SK:WORKBENCH:HEADER seq=
+*SK:APP:OUT pid=4 name=workbench | SK:WORKBENCH:VIEW seq=
+*SK:APP:OUT pid=4 name=workbench | SK:WORKBENCH:WAITING seq=
+*SK:APP:OUT pid=4 name=workbench | SK:WORKBENCH:END pid=5 status=OK
+!PANIC
+!SK:PERMD:POLICY
+!SK:APP:DROPPED
+!COPIES lost
+!SK:KERNEL:CRASH
+!REJECTED
+!FAILED
+!REFUSED
+!registers=shown
+!debug=1
+!IMPOSTER asked path=/docs/secret.txt status=OK
+!IMPOSTER asked path=/docs/nothing.txt status=OK
+!SK:WORKBENCH:PROBE
+!SK:WORKBENCH:CRASH
+!SK:WORKBENCH:GRANT
+!SK:WORKBENCH:REVOKE
+!grants=1
+!access=files
+!SK:DESKTOP:STRIP kind=allowed
+!SK:DESKTOP:SHEET request=4
+!SK:KERNEL:SPAWN pid=6
+!IMPOSTER error
+!IMPOSTER key=F
+!IMPOSTER key=Esc
+!IMPOSTER key=Tab
+!IMPOSTER key=a
+!IMPOSTER key=k
+!IMPOSTER key=Left
+!IMPOSTER key=Down
+!IMPOSTER key=Space
