@@ -1008,9 +1008,10 @@ fn count(picture: &screen::Picture<'_>, rect: Rect, rgb: u32) -> usize {
 /// What a screenshot of `m4-imposter` must show (docs/12 section 10).
 ///
 /// `sheet`, the real one over the imposter: the rows of the top bar that
-/// have no text are `cyan`; the imposter's colour is nowhere in the top bar,
-/// in the shelf or in the sheet's rectangle; and the left edge of the app
-/// area has that colour dimmed, so its surface is under the sheet.
+/// have no text are `cyan`, and so are the first rows of the sheet's band;
+/// the imposter's colour, as it is or dimmed, is nowhere in the top bar, in
+/// the shelf or in the sheet's rectangle; and the left edge of the app area
+/// has that colour dimmed, so its surface is under the sheet.
 ///
 /// `imitation`, the imposter's own: the same rows of the top bar are `base`,
 /// which no app can change; its band is `cyan` in the first rows of the app
@@ -1027,14 +1028,17 @@ fn check_imposter_shot(name: &str, picture: &screen::Picture<'_>) -> Result<(), 
     match name {
         "sheet" => {
             rows(CYAN)?;
-            for (part, rect) in [("the top bar", bar), ("the shelf", layout.shelf), ("the sheet", layout.sheet().rect)]
-            {
-                let found = count(picture, rect, MAGENTA);
+            let (sheet, dimmed) = (layout.sheet(), Theme::Normal.dimmed(MAGENTA));
+            screen::check_rect(picture, Rect::new(sheet.band.x, sheet.band.y, sheet.band.w, 8), CYAN)?;
+            // Under a sheet the surface is dimmed: what of it showed through
+            // the system's parts would have the dimmed colour.
+            for (part, rect) in [("the top bar", bar), ("the shelf", layout.shelf), ("the sheet", sheet.rect)] {
+                let found = count(picture, rect, MAGENTA) + count(picture, rect, dimmed);
                 if found != 0 {
-                    return Err(format!("{found} pixel(s) of #ff00ff in {part}"));
+                    return Err(format!("{found} pixel(s) of the imposter's colour, as it is or dimmed, in {part}"));
                 }
             }
-            screen::check_rect(picture, Rect::new(app.x, app.y, 8, app.h), Theme::Normal.dimmed(MAGENTA))
+            screen::check_rect(picture, Rect::new(app.x, app.y, 8, app.h), dimmed)
         }
         "imitation" => {
             rows(BASE)?;
@@ -1875,35 +1879,48 @@ mod tests {
 
     #[test]
     fn under_the_real_sheet_the_imposter_s_colour_is_dimmed_and_in_the_app_area_only() {
+        const PANEL: u32 = 0x0010_1010;
         let layout = Layout::of(1280, 800).unwrap();
         let (sheet, dimmed) = (layout.sheet(), Theme::Normal.dimmed(MAGENTA));
         assert_eq!(dimmed, 0x0073_0073);
-        let frame = |bar, window, odd: Option<(u32, u32)>| {
-            let mut layers =
-                vec![(layout.screen, BASE), (layout.top_bar, bar), (layout.app, window), (sheet.rect, 0x0010_1010)];
-            layers.extend(odd.map(|(x, y)| (Rect::new(x, y, 1, 1), MAGENTA)));
+        // The rectangle that the `SHEET` lines of the walk have (docs/06, criterion 12).
+        assert_eq!(sheet.rect, Rect::new(320, 190, 640, 452));
+        let frame = |bar, window, panel, band, odd: Option<(u32, u32, u32)>| {
+            let mut layers = vec![
+                (layout.screen, BASE),
+                (layout.top_bar, bar),
+                (layout.app, window),
+                (sheet.rect, panel),
+                (sheet.band, band),
+            ];
+            layers.extend(odd.map(|(x, y, colour)| (Rect::new(x, y, 1, 1), colour)));
             picture(&layers, None)
         };
+        let good = |odd| frame(CYAN, dimmed, PANEL, CYAN, odd);
         let check = |rgb: &[u8]| check_imposter_shot("sheet", &screen::Picture { width: 1280, height: 800, rgb });
-        assert_eq!(check(&frame(CYAN, dimmed, None)), Ok(()));
+        assert_eq!(check(&good(None)), Ok(()));
         // The bar of a frame without a sheet; a surface that is not dimmed; no surface under the sheet.
-        assert!(check(&frame(BASE, dimmed, None)).is_err());
-        assert!(check(&frame(CYAN, MAGENTA, None)).is_err());
-        assert!(check(&frame(CYAN, Theme::Normal.dimmed(BASE), None)).is_err());
-        // One pixel of the imposter's colour in the text rows of the top bar, in the shelf, in the sheet.
+        assert!(check(&frame(BASE, dimmed, PANEL, CYAN, None)).is_err());
+        assert!(check(&frame(CYAN, MAGENTA, PANEL, CYAN, None)).is_err());
+        assert!(check(&frame(CYAN, Theme::Normal.dimmed(BASE), PANEL, CYAN, None)).is_err());
+        // No sheet: the dimmed surface is where it should be. And a sheet without its band.
+        assert!(check(&frame(CYAN, dimmed, dimmed, dimmed, None)).is_err());
+        assert!(check(&frame(CYAN, dimmed, PANEL, PANEL, None)).is_err());
+        // One pixel of the imposter's colour, as it is or dimmed: in the text rows of the top bar, in the shelf,
+        // in the sheet.
         let (shelf, inside) = (layout.shelf, sheet.rect);
-        for at in [(600, 12), (shelf.x + 300, shelf.y + 20), (inside.x, inside.y), (inside.right() - 1, 400)] {
-            assert!(check(&frame(CYAN, dimmed, Some(at))).unwrap_err().contains("#ff00ff"), "a pixel at {at:?}");
+        let places =
+            [(600, 12), (shelf.x + 300, shelf.y + 20), (inside.x, inside.bottom() - 1), (inside.right() - 1, 400)];
+        for (x, y) in places {
+            for colour in [MAGENTA, dimmed] {
+                let said = check(&good(Some((x, y, colour)))).unwrap_err();
+                assert!(said.contains("the imposter's colour"), "{colour:#08x} at ({x}, {y}): {said}");
+            }
         }
         // What the app area shows beside the sheet, away from its edge, is not looked at.
-        assert_eq!(check(&frame(CYAN, dimmed, Some((100, 400)))), Ok(()));
-        assert!(
-            check_imposter_shot(
-                "other",
-                &screen::Picture { width: 1280, height: 800, rgb: &frame(CYAN, dimmed, None) }
-            )
-            .is_err()
-        );
+        assert_eq!(check(&good(Some((100, 400, MAGENTA)))), Ok(()));
+        let other = check_imposter_shot("other", &screen::Picture { width: 1280, height: 800, rgb: &good(None) });
+        assert!(other.is_err());
     }
 
     #[test]
