@@ -121,9 +121,36 @@ impl Copies {
         self.push(text, pid);
     }
 
+    /// A line of the frame that has the number `seq`:
+    /// `<prefix>:<kind> seq=<seq> <rest>`. It is written when its kind and
+    /// its rest differ from those of the line of its `slot` that was written
+    /// last, whatever the two numbers are.
+    pub fn framed(&mut self, slot: usize, kind: &str, seq: u32, rest: fmt::Arguments<'_>) {
+        let mut same = Text::new();
+        let _ = write!(same, "{}:{kind} {rest}", self.prefix);
+        if self.last.get(slot).is_some_and(|last| *last == same) {
+            return;
+        }
+        let mut text = Text::new();
+        let _ = write!(text, "{}:{kind} seq={seq} {rest}", self.prefix);
+        if self.push(text, 0)
+            && let Some(last) = self.last.get_mut(slot)
+        {
+            *last = same;
+        }
+    }
+
     /// Forgets the last line of every kind, so that each is written anew.
     pub fn forget(&mut self) {
         self.last = [Buf::new(); SLOTS];
+    }
+
+    /// Forgets the last line of one kind: what it described left the screen,
+    /// and has its line again when it returns.
+    pub fn forget_slot(&mut self, slot: usize) {
+        if let Some(last) = self.last.get_mut(slot) {
+            *last = Buf::new();
+        }
     }
 
     /// The next line to write at `now_ms`, when the budget of the window

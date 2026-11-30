@@ -165,3 +165,40 @@ fn a_line_longer_than_256_bytes_is_cut() {
     assert_eq!(text.len(), LINE_MAX);
     assert!(text.cut());
 }
+
+#[test]
+fn a_framed_line_is_compared_without_the_number_of_its_frame() {
+    let mut copies = Copies::new("SK:WORKBENCH");
+    copies.framed(0, "HEADER", 1, format_args!("grants={}", 1));
+    copies.framed(1, "VIEW", 1, format_args!("pid=5"));
+    // The frames 2 and 3 show the same header; the view changed in frame 3.
+    copies.framed(0, "HEADER", 2, format_args!("grants={}", 1));
+    copies.framed(1, "VIEW", 2, format_args!("pid=5"));
+    copies.framed(0, "HEADER", 3, format_args!("grants={}", 1));
+    copies.framed(1, "VIEW", 3, format_args!("pid=6"));
+    assert_eq!(
+        drain(&mut copies, 0),
+        ["SK:WORKBENCH:HEADER seq=1 grants=1", "SK:WORKBENCH:VIEW seq=1 pid=5", "SK:WORKBENCH:VIEW seq=3 pid=6"]
+    );
+    // Another kind in the same slot is another line, and so is the same
+    // line after `forget`.
+    copies.framed(0, "GRANT", 4, format_args!("grants={}", 1));
+    copies.forget();
+    copies.framed(0, "GRANT", 5, format_args!("grants={}", 1));
+    assert_eq!(drain(&mut copies, 0), ["SK:WORKBENCH:GRANT seq=4 grants=1", "SK:WORKBENCH:GRANT seq=5 grants=1"]);
+}
+
+#[test]
+fn a_slot_that_is_forgotten_has_its_line_again() {
+    let mut copies = Copies::new("SK:WORKBENCH");
+    copies.framed(2, "CRASH", 1, format_args!("pid=5"));
+    copies.framed(3, "GRANT", 1, format_args!("grant=1"));
+    copies.forget_slot(2);
+    copies.forget_slot(99);
+    copies.framed(2, "CRASH", 2, format_args!("pid=5"));
+    copies.framed(3, "GRANT", 2, format_args!("grant=1"));
+    assert_eq!(
+        drain(&mut copies, 0),
+        ["SK:WORKBENCH:CRASH seq=1 pid=5", "SK:WORKBENCH:GRANT seq=1 grant=1", "SK:WORKBENCH:CRASH seq=2 pid=5"]
+    );
+}
