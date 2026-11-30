@@ -157,7 +157,8 @@ pub fn check_same(picture: &Picture<'_>, want: &[u8]) -> Result<(), String> {
         return Err(format!("the picture has {} bytes, expected {}", picture.rgb.len(), want.len()));
     }
     let hex = |c: &[u8]| format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2]);
-    let mut differing = picture.rgb.chunks_exact(3).zip(want.chunks_exact(3)).enumerate().filter(|(_, (got, want))| got != want);
+    let pairs = picture.rgb.chunks_exact(3).zip(want.chunks_exact(3));
+    let mut differing = pairs.enumerate().filter(|(_, (got, want))| got != want);
     match differing.next() {
         None => Ok(()),
         Some((index, (got, want))) => Err(format!(

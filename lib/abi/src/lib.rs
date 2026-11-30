@@ -117,6 +117,8 @@ impl Status {
 }
 
 pub mod diag;
+pub mod keys;
+pub mod launcher;
 pub mod msg;
 pub mod path;
 

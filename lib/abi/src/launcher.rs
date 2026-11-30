@@ -1,0 +1,89 @@
+//! The launcher registry (docs/12 section 5): the programs the desktop
+//! knows by name. A row is not a right: `init` starts what `desktop` asks
+//! for only when its row is listed and of class App, and what a row declares
+//! is text for the launcher's details.
+
+/// One program of the registry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Row {
+    /// The path of its image in the boot filesystem.
+    pub image: &'static str,
+    /// The name of its process, which has no spaces and stands in lines of
+    /// text.
+    pub process: &'static str,
+    /// The name a person reads.
+    pub name: &'static str,
+    /// One line that says what it does.
+    pub about: &'static str,
+    /// Class System; otherwise App.
+    pub system: bool,
+    /// The requests it declares, as text. Declaring grants nothing.
+    pub requests: &'static str,
+    /// Whether the launcher has a row for it.
+    pub listed: bool,
+}
+
+/// The rows, by their place in `REGISTRY`.
+pub const NOTES: u32 = 0;
+pub const TICKER: u32 = 1;
+pub const FAULTER: u32 = 2;
+pub const WORKBENCH: u32 = 3;
+pub const IMPOSTER: u32 = 4;
+
+pub const REGISTRY: [Row; 5] = [
+    Row {
+        image: "bin/notes",
+        process: "notes",
+        name: "Notes",
+        about: "Shows one text file",
+        system: false,
+        requests: "Asks to read /docs/welcome.txt",
+        listed: true,
+    },
+    Row {
+        image: "bin/ticker",
+        process: "ticker",
+        name: "Ticker",
+        about: "Counts once a second",
+        system: false,
+        requests: "Asks for nothing",
+        listed: true,
+    },
+    Row {
+        image: "bin/faulter",
+        process: "faulter",
+        name: "Faulter",
+        about: "Crashes on purpose",
+        system: false,
+        requests: "Asks for nothing",
+        listed: true,
+    },
+    Row {
+        image: "bin/workbench",
+        process: "workbench",
+        name: "Workbench",
+        about: "See what apps do and reach",
+        system: true,
+        requests: "Part of the system",
+        listed: true,
+    },
+    Row {
+        image: "bin/imposter",
+        process: "imposter",
+        name: "Imposter",
+        about: "Imitates the request sheet",
+        system: false,
+        requests: "Asks to read /docs/secret.txt",
+        listed: false,
+    },
+];
+
+/// The row at `index`, when there is one.
+pub fn row(index: u32) -> Option<&'static Row> {
+    REGISTRY.get(index as usize)
+}
+
+/// The place of the row whose image is at `path`.
+pub fn row_of_image(path: &[u8]) -> Option<u32> {
+    REGISTRY.iter().position(|row| row.image.as_bytes() == path).map(|index| index as u32)
+}

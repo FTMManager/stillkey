@@ -1,5 +1,6 @@
-//! The messages of docs/11 section 8.11: a round trip for each type, the
-//! exact bytes of two, and every truncation of a valid message refused.
+//! The messages of docs/11 section 8.11 and docs/12 section 8.5: a round trip
+//! for each type, the exact bytes of some, and every truncation of a valid
+//! message refused.
 
 use stillkey_abi::msg::*;
 
@@ -24,6 +25,9 @@ fn samples() -> Vec<(Vec<u8>, u32)> {
         (Msg::NewChannels, T_NEW_CHANNELS),
         (Msg::TestEvent { code: 2 }, T_TEST_EVENT),
         (Msg::TestCue { pid: 5, code: 1 }, T_TEST_CUE),
+        (Msg::Start { registry_id: 4 }, T_START),
+        (Msg::StartFailed { registry_id: 4, status: 6 }, T_START_FAILED),
+        (Msg::Entry { registry_id: 17, row: 3 }, T_ENTRY),
         (Msg::Ready, T_READY),
         (Msg::Request { action: 1, path: b"/docs/welcome.txt" }, T_REQUEST),
         (Msg::Request { action: 1, path: b"" }, T_REQUEST),
@@ -41,6 +45,18 @@ fn samples() -> Vec<(Vec<u8>, u32)> {
         (Msg::WaitingList { count: 1, remaining: 0, entries: &waiting[12..] }, T_WAITING_LIST),
         (Msg::RevokeGrant { grant_id: 12 }, T_REVOKE_GRANT),
         (Msg::RevokeResult { status: 5 }, T_REVOKE_RESULT),
+        (Msg::CreateSurface, T_CREATE_SURFACE),
+        (Msg::Surface { width: 1280, height: 728, stride: 5120, format: SURFACE_RGBX, contrast: 1 }, T_SURFACE),
+        (Msg::Surface { width: 0, height: 0, stride: 0, format: 0, contrast: 0 }, T_SURFACE),
+        (Msg::Present { x: 1, y: 2, width: 3, height: 4, seq: u32::MAX }, T_PRESENT),
+        (Msg::Key { key: 0x113, mods: 3, state: 1, flags: 0 }, T_KEY),
+        (Msg::Theme { contrast: 1 }, T_THEME),
+        (Msg::Leave, T_LEAVE),
+        (Msg::Front { pid: 7 }, T_FRONT),
+        (Msg::Front { pid: 0 }, T_FRONT),
+        (Msg::Covered, T_COVERED),
+        (Msg::EndProcess { pid: u64::MAX }, T_END_PROCESS),
+        (Msg::EndResult { pid: 7, status: 3 }, T_END_RESULT),
     ];
     all.iter()
         .map(|(msg, kind)| {
@@ -57,7 +73,11 @@ fn every_type_makes_the_round_trip_and_starts_with_its_number() {
     let samples = samples();
     let mut kinds: Vec<u32> = samples.iter().map(|(_, kind)| *kind).collect();
     kinds.dedup();
-    assert_eq!(kinds, [1, 2, 3, 4, 5, 9, 10, 11, 20, 21, 22, 23, 30, 31, 32, 33, 34, 35]);
+    let known = [
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 20, 21, 22, 23, 30, 31, 32, 33, 34, 35, 40, 41, 42, 43, 44, 45, 46, 47,
+        50, 51,
+    ];
+    assert_eq!(kinds, known);
     for (bytes, kind) in &samples {
         assert_eq!(u32::from_le_bytes(bytes[..4].try_into().unwrap()), *kind);
         assert!(bytes.len() <= MAX_MESSAGE);
@@ -93,6 +113,26 @@ fn the_bytes_of_a_request_and_of_an_ask_are_those_of_the_table() {
 }
 
 #[test]
+fn the_bytes_of_a_key_a_present_and_a_front_are_those_of_the_table() {
+    let mut out = [0u8; MAX_MESSAGE];
+    let len = Msg::Key { key: 0x113, mods: 3, state: 1, flags: 0 }.encode(&mut out).unwrap();
+    assert_eq!(&out[..len], &[43, 0, 0, 0, 0x13, 1, 0, 0, 3, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]);
+
+    let len = Msg::Present { x: 1, y: 2, width: 3, height: 4, seq: 0x0506 }.encode(&mut out).unwrap();
+    let want = [42, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0, 6, 5, 0, 0];
+    assert_eq!(&out[..len], &want);
+
+    let len = Msg::Front { pid: 0x0A0B }.encode(&mut out).unwrap();
+    assert_eq!(&out[..len], &[46, 0, 0, 0, 0x0B, 0x0A, 0, 0, 0, 0, 0, 0]);
+
+    let len = Msg::EndResult { pid: 9, status: 3 }.encode(&mut out).unwrap();
+    assert_eq!(&out[..len], &[51, 0, 0, 0, 9, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0]);
+
+    let len = Msg::Entry { registry_id: 17, row: 3 }.encode(&mut out).unwrap();
+    assert_eq!(&out[..len], &[8, 0, 0, 0, 17, 0, 0, 0, 3, 0, 0, 0]);
+}
+
+#[test]
 fn what_does_not_fit_is_not_encoded() {
     let mut out = [0u8; MAX_MESSAGE];
     let too_long = [b'p'; MAX_PATH + 1];
@@ -112,7 +152,7 @@ fn what_does_not_fit_is_not_encoded() {
 
 #[test]
 fn a_message_of_an_unknown_type_or_with_a_false_length_is_refused() {
-    for kind in [0u32, 6, 8, 12, 19, 24, 29, 36, u32::MAX] {
+    for kind in [0u32, 12, 19, 24, 29, 36, 39, 48, 49, 52, u32::MAX] {
         assert_eq!(Msg::decode(&kind.to_le_bytes()), None, "type {kind}");
     }
     // path_len says more, less, and far more than the bytes that follow.
@@ -173,7 +213,8 @@ fn a_list_builder_refuses_what_does_not_fit_and_stays_as_it_was() {
 
 #[test]
 fn the_codes_inside_messages() {
-    assert_eq!((SCENARIO_NONE, SCENARIO_M3, SCENARIO_M3_DUP, SCENARIO_M3_BROKERKILL, SCENARIO_M3_PROBER), (0, 1, 2, 3, 4));
+    let milestone_3 = (SCENARIO_NONE, SCENARIO_M3, SCENARIO_M3_DUP, SCENARIO_M3_BROKERKILL, SCENARIO_M3_PROBER);
+    assert_eq!(milestone_3, (0, 1, 2, 3, 4));
     assert_eq!(LAUNCH_SELF_TEST, 1);
     // docs/12 section 8.5.
     assert_eq!(

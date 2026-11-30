@@ -1,6 +1,7 @@
 //! Messages between programs: fixed little-endian layouts, at most 512 bytes
-//! each (docs/11 section 8.11). The first four bytes are the type; the fields
-//! follow in order with no padding. A path is a length and that many bytes.
+//! each (docs/11 section 8.11, docs/12 section 8.5). The first four bytes are
+//! the type; the fields follow in order with no padding. A path is a length
+//! and that many bytes.
 //!
 //! Nothing here panics on any input: a message that is not exactly one of the
 //! layouts is refused whole.
@@ -15,6 +16,10 @@ pub const T_NEW_CLIENT: u32 = 2;
 pub const T_NEW_CHANNELS: u32 = 3;
 pub const T_TEST_EVENT: u32 = 4;
 pub const T_TEST_CUE: u32 = 5;
+/// The desktop's messages to and from `init` (docs/12 section 8.5).
+pub const T_START: u32 = 6;
+pub const T_START_FAILED: u32 = 7;
+pub const T_ENTRY: u32 = 8;
 /// `desktop` to `init`: the first frame is on the screen (docs/12 section
 /// 8.5).
 pub const T_READY: u32 = 9;
@@ -30,6 +35,22 @@ pub const T_LIST_WAITING: u32 = 32;
 pub const T_WAITING_LIST: u32 = 33;
 pub const T_REVOKE_GRANT: u32 = 34;
 pub const T_REVOKE_RESULT: u32 = 35;
+/// The messages of a window channel (docs/12 section 8.5).
+pub const T_CREATE_SURFACE: u32 = 40;
+pub const T_SURFACE: u32 = 41;
+pub const T_PRESENT: u32 = 42;
+pub const T_KEY: u32 = 43;
+pub const T_THEME: u32 = 44;
+pub const T_LEAVE: u32 = 45;
+pub const T_FRONT: u32 = 46;
+pub const T_COVERED: u32 = 47;
+/// The messages of the process-control channel.
+pub const T_END_PROCESS: u32 = 50;
+pub const T_END_RESULT: u32 = 51;
+
+/// `Surface.format`: four bytes a pixel, red first; the stride is the
+/// width times 4.
+pub const SURFACE_RGBX: u32 = 1;
 
 /// `Launch.scenario`: what the test run asks of the program.
 pub const SCENARIO_NONE: u32 = 0;
@@ -83,6 +104,11 @@ pub enum Msg<'a> {
     NewChannels,
     TestEvent { code: u32 },
     TestCue { pid: u64, code: u32 },
+    /// `desktop` asks `init` to start the program of a registry id.
+    Start { registry_id: u32 },
+    StartFailed { registry_id: u32, status: u32 },
+    /// The program of `registry_id` is row `row` of the launcher registry.
+    Entry { registry_id: u32, row: u32 },
     Ready,
     Request { action: u32, path: &'a [u8] },
     Reply { status: u32 },
@@ -97,6 +123,21 @@ pub enum Msg<'a> {
     WaitingList { count: u32, remaining: u32, entries: &'a [u8] },
     RevokeGrant { grant_id: u64 },
     RevokeResult { status: u32 },
+    CreateSurface,
+    /// Comes with one handle, the surface. All fields 0 and no handle:
+    /// there is no surface.
+    Surface { width: u32, height: u32, stride: u32, format: u32, contrast: u32 },
+    /// The rectangle that changed, and the program's own number for it.
+    Present { x: u32, y: u32, width: u32, height: u32, seq: u32 },
+    Key { key: u32, mods: u32, state: u32, flags: u32 },
+    Theme { contrast: u32 },
+    Leave,
+    /// The program that was in front when the Workbench was put there; 0
+    /// for none.
+    Front { pid: u64 },
+    Covered,
+    EndProcess { pid: u64 },
+    EndResult { pid: u64, status: u32 },
 }
 
 impl<'a> Msg<'a> {
@@ -126,6 +167,20 @@ impl<'a> Msg<'a> {
                 w.u32(T_TEST_CUE)?;
                 w.u64(pid)?;
                 w.u32(code)?;
+            }
+            Msg::Start { registry_id } => {
+                w.u32(T_START)?;
+                w.u32(registry_id)?;
+            }
+            Msg::StartFailed { registry_id, status } => {
+                w.u32(T_START_FAILED)?;
+                w.u32(registry_id)?;
+                w.u32(status)?;
+            }
+            Msg::Entry { registry_id, row } => {
+                w.u32(T_ENTRY)?;
+                w.u32(registry_id)?;
+                w.u32(row)?;
             }
             Msg::Ready => w.u32(T_READY)?,
             Msg::Request { action, path } => {
@@ -171,6 +226,38 @@ impl<'a> Msg<'a> {
                 w.u32(T_REVOKE_RESULT)?;
                 w.u32(status)?;
             }
+            Msg::CreateSurface => w.u32(T_CREATE_SURFACE)?,
+            Msg::Surface { width, height, stride, format, contrast } => {
+                w.u32(T_SURFACE)?;
+                w.all(&[width, height, stride, format, contrast])?;
+            }
+            Msg::Present { x, y, width, height, seq } => {
+                w.u32(T_PRESENT)?;
+                w.all(&[x, y, width, height, seq])?;
+            }
+            Msg::Key { key, mods, state, flags } => {
+                w.u32(T_KEY)?;
+                w.all(&[key, mods, state, flags])?;
+            }
+            Msg::Theme { contrast } => {
+                w.u32(T_THEME)?;
+                w.u32(contrast)?;
+            }
+            Msg::Leave => w.u32(T_LEAVE)?,
+            Msg::Front { pid } => {
+                w.u32(T_FRONT)?;
+                w.u64(pid)?;
+            }
+            Msg::Covered => w.u32(T_COVERED)?,
+            Msg::EndProcess { pid } => {
+                w.u32(T_END_PROCESS)?;
+                w.u64(pid)?;
+            }
+            Msg::EndResult { pid, status } => {
+                w.u32(T_END_RESULT)?;
+                w.u64(pid)?;
+                w.u32(status)?;
+            }
         }
         Some(w.at)
     }
@@ -189,6 +276,9 @@ impl<'a> Msg<'a> {
             T_NEW_CHANNELS => Msg::NewChannels,
             T_TEST_EVENT => Msg::TestEvent { code: r.u32()? },
             T_TEST_CUE => Msg::TestCue { pid: r.u64()?, code: r.u32()? },
+            T_START => Msg::Start { registry_id: r.u32()? },
+            T_START_FAILED => Msg::StartFailed { registry_id: r.u32()?, status: r.u32()? },
+            T_ENTRY => Msg::Entry { registry_id: r.u32()?, row: r.u32()? },
             T_READY => Msg::Ready,
             T_REQUEST => Msg::Request { action: r.u32()?, path: r.path()? },
             T_REPLY => Msg::Reply { status: r.u32()? },
@@ -214,6 +304,22 @@ impl<'a> Msg<'a> {
             }
             T_REVOKE_GRANT => Msg::RevokeGrant { grant_id: r.u64()? },
             T_REVOKE_RESULT => Msg::RevokeResult { status: r.u32()? },
+            T_CREATE_SURFACE => Msg::CreateSurface,
+            T_SURFACE => Msg::Surface {
+                width: r.u32()?,
+                height: r.u32()?,
+                stride: r.u32()?,
+                format: r.u32()?,
+                contrast: r.u32()?,
+            },
+            T_PRESENT => Msg::Present { x: r.u32()?, y: r.u32()?, width: r.u32()?, height: r.u32()?, seq: r.u32()? },
+            T_KEY => Msg::Key { key: r.u32()?, mods: r.u32()?, state: r.u32()?, flags: r.u32()? },
+            T_THEME => Msg::Theme { contrast: r.u32()? },
+            T_LEAVE => Msg::Leave,
+            T_FRONT => Msg::Front { pid: r.u64()? },
+            T_COVERED => Msg::Covered,
+            T_END_PROCESS => Msg::EndProcess { pid: r.u64()? },
+            T_END_RESULT => Msg::EndResult { pid: r.u64()?, status: r.u32()? },
             _ => return None,
         };
         r.end()?;
@@ -375,6 +481,11 @@ impl Writer<'_> {
 
     fn u64(&mut self, value: u64) -> Option<()> {
         self.put(&value.to_le_bytes())
+    }
+
+    /// Several `u32` fields, in order.
+    fn all(&mut self, values: &[u32]) -> Option<()> {
+        values.iter().try_for_each(|&value| self.u32(value))
     }
 
     fn path(&mut self, path: &[u8]) -> Option<()> {
