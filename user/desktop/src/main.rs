@@ -540,6 +540,11 @@ impl Desktop {
             handle_close(window.channel);
             let crashed = self.crashed(window.pid);
             self.desk.gone(window.pid, crashed);
+            // The kernel keeps so many crash records and no more: their
+            // count stops changing, and the record of this crash is there.
+            if crashed {
+                self.crashes();
+            }
         }
         self.sync_bench();
         self.stale = true;

@@ -221,6 +221,11 @@ impl Desk {
     }
 
     fn show_strip(&mut self, kind: Kind, registry: u32, path: Path) {
+        // Under the Workbench no strip begins to say what an app can read:
+        // `settle` says why.
+        if kind == Kind::Allowed && self.launcher.front() == Front::Workbench {
+            return;
+        }
         self.strips = self.strips.wrapping_add(1);
         let strip = Strip { kind, registry, path };
         self.strip = Some(Shown { strip, until: self.clock.saturating_add(STRIP_MS), serial: self.strips });

@@ -949,6 +949,20 @@ fn the_strip_of_a_grant_ends_when_the_workbench_comes_to_the_front() {
     assert_eq!(strip_lines(frame(&mut desk, &mut copies)), [STRIP_GONE]);
     // A strip that says something else stays its time under the Workbench:
     // `the_strip_has_no_line_while_the_workbench_is_in_front`.
+
+    // The answer of `permd` that comes while the Workbench is in front makes
+    // no such strip either. That a file is not there is still said.
+    for (outcome, kind) in [(OUTCOME_GRANTED, None), (OUTCOME_NO_FILE, Some(Kind::NoFile))] {
+        let (mut desk, mut copies) = answerable();
+        tap(&mut desk, RIGHT);
+        assert_eq!(desk.key(down(ENTER)), allow(1));
+        desk.key(up(ENTER));
+        tap(&mut desk, F12);
+        desk.outcome(1, outcome);
+        assert_eq!(desk.strip().map(|strip| strip.kind), kind);
+        desk.leave(BENCH);
+        assert_eq!(strip_lines(frame(&mut desk, &mut copies)).len(), usize::from(kind.is_some()));
+    }
 }
 
 #[test]
