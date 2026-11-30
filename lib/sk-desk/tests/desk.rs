@@ -406,6 +406,12 @@ const SHEET_DENY: &str = "SK:DESKTOP:SHEET request=1 pid=5 x=320 y=190 w=640 h=4
 const BAR_TRUSTED: &str = "SK:DESKTOP:BAR band=trusted running=2 grants=0 crashes=0 asking=1 debug=0 app=notes";
 const BAR_QUIET: &str = "SK:DESKTOP:BAR band=normal running=2 grants=0 crashes=0 asking=0 debug=0 app=-";
 const PROMPT: &str = "SK:DESKTOP:PROMPT app=notes path=/docs/welcome.txt action=read";
+const STRIP_GONE: &str = "SK:DESKTOP:STRIP kind=none app=- path=-";
+
+/// The `STRIP` lines among these.
+fn strip_lines(lines: Vec<String>) -> Vec<String> {
+    lines.into_iter().filter(|line| line.starts_with("SK:DESKTOP:STRIP ")).collect()
+}
 
 fn deny(request_id: u64) -> Option<Effect> {
     Some(Effect::Answer { request_id, allow: false })
@@ -515,6 +521,11 @@ fn the_sheet_s_keys_move_the_focus_and_enter_answers_with_the_focused_button() {
     desk.tick(GUARD_MS + STRIP_MS, &mut copies);
     assert_eq!((desk.strip(), desk.wake()), (None, None));
     assert_ne!(desk.stamp(), stamp);
+    assert!(copies.is_empty());
+    // The frame without it says so, once.
+    desk.report(&Bar { grants: 1, ..Bar::default() }, None, &mut copies);
+    assert_eq!(lines(&mut copies), [STRIP_GONE]);
+    desk.report(&Bar { grants: 1, ..Bar::default() }, None, &mut copies);
     assert!(copies.is_empty());
     // The keys are Notes' again.
     assert_eq!(desk.key(down(A)), Some(Effect::Key(5, down(A))));
@@ -880,6 +891,42 @@ fn the_strip_has_no_line_while_the_workbench_is_in_front() {
             "SK:DESKTOP:STRIP kind=denied app=notes path=/docs/welcome.txt",
         ]
     );
+}
+
+#[test]
+fn a_strip_that_had_its_line_has_one_more_when_it_is_shown_no_longer() {
+    const DENIED: &str = "SK:DESKTOP:STRIP kind=denied app=notes path=/docs/welcome.txt";
+    // It ends under the Workbench: the line comes with the frame that shows
+    // the app again, and comes once.
+    let (mut desk, mut copies) = answerable();
+    assert_eq!(desk.key(down(ESC)), deny(1));
+    assert_eq!(strip_lines(frame(&mut desk, &mut copies)), [DENIED]);
+    tap(&mut desk, F12);
+    desk.tick(1_000_000, &mut copies);
+    assert_eq!(desk.strip(), None);
+    assert!(strip_lines(frame(&mut desk, &mut copies)).is_empty());
+    desk.leave(BENCH);
+    assert_eq!(strip_lines(frame(&mut desk, &mut copies)), [STRIP_GONE]);
+    assert!(frame(&mut desk, &mut copies).is_empty());
+
+    // One that came and went under the Workbench had no line, and has none.
+    let (mut desk, mut copies) = answerable();
+    assert_eq!(desk.key(down(ESC)), deny(1));
+    tap(&mut desk, F12);
+    frame(&mut desk, &mut copies);
+    desk.tick(1_000_000, &mut copies);
+    desk.leave(BENCH);
+    assert!(strip_lines(frame(&mut desk, &mut copies)).is_empty());
+
+    // A strip that takes the place of another has its own line, and no
+    // line says that the first is gone.
+    let mut desk = with_notes();
+    let mut copies = Copies::new("SK:DESKTOP");
+    desk.surface_failed(5);
+    let first = strip_lines(frame(&mut desk, &mut copies));
+    assert_eq!(first, ["SK:DESKTOP:STRIP kind=failed app=notes path=-"]);
+    desk.surface_failed(5);
+    assert_eq!(strip_lines(frame(&mut desk, &mut copies)), first);
 }
 
 #[test]

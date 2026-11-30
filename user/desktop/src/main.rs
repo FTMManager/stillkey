@@ -1,18 +1,20 @@
 //! `desktop` (docs/12 section 9.3): the program that has the screen and the
-//! keyboard. One loop: the keyboard first, then what `init` says, then the
-//! windows. After each turn it draws what changed into a buffer of its own,
-//! copies that to the screen, and writes the text copies of what is there.
-//! What it decides is in `sk_desk`; this file reads, sends and draws.
+//! keyboard. One loop: the keyboard first, then what `init` and `permd` say,
+//! then the windows. After each turn it draws what changed into a buffer of
+//! its own, copies that to the screen, and writes the text copies of what is
+//! there. What it decides is in `sk_desk`; this file reads, sends and draws.
 //!
-//! The prompt, the strip and the numbers of the top bar that come from the
-//! kernel come with the steps after this one.
+//! Whether a program that is gone has crashed comes with the Workbench's
+//! step.
 
 #![no_std]
 #![no_main]
 
 use core::{ptr, slice};
 
-use libstill::abi::diag::{KIND_SCREEN, SCREEN_BGRX, SCREEN_RGBX, ScreenRecord};
+use libstill::abi::diag::{
+    GRANT_ACTIVE, GrantRecord, KIND_GRANTS, KIND_SCREEN, KIND_TOTALS, SCREEN_BGRX, SCREEN_RGBX, ScreenRecord, Totals,
+};
 use libstill::abi::msg::{MAX_MESSAGE, Msg, SURFACE_RGBX};
 use libstill::abi::rights::{MAP, READ, WRITE};
 use libstill::abi::signals::{PEER_CLOSED, READABLE};
@@ -25,7 +27,7 @@ use sk_desk::copies::Copies;
 use sk_desk::desk::{Bar, Desk, Effect};
 use sk_desk::launcher::Front;
 use sk_desk::layout::Layout;
-use sk_desk::view;
+use sk_desk::view::{self, Asked};
 use sk_ui::tokens::Theme;
 use sk_ui::{Canvas, Order, PIXEL, Rect, Target};
 
@@ -41,13 +43,16 @@ const KEYS: usize = 64;
 /// and the prompt channel they are the 16 things of one wait (docs/12
 /// section 4).
 const WINDOWS: usize = 13;
-/// The messages taken from one window channel in one turn, so that no
-/// program keeps the others waiting.
+/// The messages taken from one channel in one turn, so that no program
+/// keeps the others waiting.
 const TURN: usize = 32;
+/// The records of grants read with one call.
+const GRANTS: usize = 8;
 const MS_NS: u64 = 1_000_000;
 const SECOND_NS: u64 = 1_000_000_000;
-/// In the list of a wait: the channel to `init`.
+/// In the list of a wait: the channel to `init`, and the prompt channel.
 const INIT: usize = usize::MAX;
+const PROMPT: usize = usize::MAX - 1;
 
 /// Where a start went wrong, and how.
 type Failed = (&'static str, Status);
@@ -68,14 +73,16 @@ struct Gifts {
     screen: u32,
     input: u32,
     diag: u32,
+    prompt: u32,
 }
 
 fn launch() -> Result<Gifts, Failed> {
     let mut bytes = [0u8; MAX_MESSAGE];
     let mut handles = [0u32; 4];
     match recv(BOOTSTRAP, &mut bytes, &mut handles) {
-        // The prompt channel stays open and unread until there is a sheet.
-        Ok((Some(Msg::Launch { .. }), 4)) => Ok(Gifts { screen: handles[0], input: handles[1], diag: handles[2] }),
+        Ok((Some(Msg::Launch { .. }), 4)) => {
+            Ok(Gifts { screen: handles[0], input: handles[1], diag: handles[2], prompt: handles[3] })
+        }
         Ok(_) => Err(("launch", Status::InvalidArgs)),
         Err(failed) => Err(("launch", failed.status)),
     }
@@ -171,18 +178,24 @@ impl Screen {
         Ok(Screen { layout, target, canvas, front: front_bytes, row })
     }
 
-    /// Copies the part `part` of a surface into the frame. The surface lies
-    /// with its top left corner at that of `area`, and nothing is drawn
-    /// outside `area`.
-    fn blit(&mut self, surface: &Surface, area: Rect, part: Rect) {
-        let Some(part) = part.within(surface.width.min(area.w), surface.height.min(area.h)) else {
+    /// Copies a surface into the frame where the clip lets it. The surface
+    /// lies with its top left corner at that of `area`, and nothing is
+    /// drawn outside `area`.
+    fn blit(&mut self, surface: &Surface, area: Rect) {
+        let outer = self.canvas.clip();
+        let Some(clip) = area.intersect(outer) else {
+            return;
+        };
+        // The part of the surface that the clip shows.
+        let part = Rect::new(clip.x - area.x, clip.y - area.y, clip.w, clip.h);
+        let Some(part) = part.within(surface.width, surface.height) else {
             return;
         };
         let len = part.w as usize * PIXEL;
         if len > self.row.len() {
             return;
         }
-        self.canvas.set_clip(area);
+        self.canvas.set_clip(clip);
         for y in part.y..part.bottom() {
             let from = (y as usize * surface.width as usize + part.x as usize) * PIXEL;
             // SAFETY: the mapping holds `width * height` pixels, `part` lies
@@ -194,7 +207,7 @@ impl Screen {
             let dest = Rect::new(area.x.saturating_add(part.x), area.y.saturating_add(y), part.w, 1);
             self.canvas.blit(dest, &self.row[..len], part.w, 1, None);
         }
-        self.canvas.reset_clip();
+        self.canvas.set_clip(outer);
     }
 
     /// Copies a part of the frame to the screen.
@@ -210,12 +223,26 @@ struct Drawn {
     front: Front,
     /// The launcher's stamp: its rows and the tiles of the shelf.
     stamp: u32,
+    /// The desk's stamp: the sheet, its focus, the strip and what waits.
+    asked: u32,
     contrast: bool,
     bar: Bar,
 }
 
+/// What the kernel counted when it was asked last.
+#[derive(Clone, Copy, Default)]
+struct Counted {
+    grants: u32,
+    crashes: u32,
+    /// The second it was asked in.
+    second: u64,
+}
+
 struct Desktop {
     input: u32,
+    diag: u32,
+    /// The deciding end of the prompt channel, while `permd` has the other.
+    prompt: Option<u32>,
     screen: Screen,
     desk: &'static mut Desk,
     copies: &'static mut Copies,
@@ -225,6 +252,10 @@ struct Desktop {
     drawn: Option<Drawn>,
     /// The Workbench was told that it is in front.
     bench_front: bool,
+    counted: Counted,
+    /// Something happened since that can have changed what the kernel
+    /// counts.
+    stale: bool,
 }
 
 impl Desktop {
@@ -237,6 +268,7 @@ impl Desktop {
     /// A message of `init`. `true` for the two that say what became of a
     /// start: the first of them ends the wait for the first frame.
     fn told(&mut self, msg: Option<Msg>, handles: &[u32]) -> bool {
+        self.stale = true;
         match (msg, handles) {
             (Some(Msg::Entry { registry_id, row }), []) => {
                 self.desk.entry(registry_id, row);
@@ -259,8 +291,14 @@ impl Desktop {
                 self.desk.start_failed(registry_id);
                 true
             }
-            // Nothing else is taken yet. The channel of a `permd` that was
-            // started again comes with the prompt.
+            // A new `permd` runs. What the one before it asked is forgotten
+            // before its channel is used (docs/12 section 9.3).
+            (Some(Msg::NewChannels), &[decide]) => {
+                self.lose_prompt();
+                self.prompt = Some(decide);
+                false
+            }
+            // Nothing else is taken.
             _ => {
                 handles.iter().for_each(|&handle| _ = handle_close(handle));
                 false
@@ -276,8 +314,57 @@ impl Desktop {
         Ok(self.told(msg, &handles[..came]))
     }
 
+    // ---- What `permd` says ------------------------------------------------
+
+    /// The prompt channel is of no more use: an open sheet closes, and no
+    /// request that came on it is answered.
+    fn lose_prompt(&mut self) {
+        if let Some(prompt) = self.prompt.take() {
+            handle_close(prompt);
+        }
+        self.desk.reset();
+        self.stale = true;
+    }
+
+    /// Takes what waits on the prompt channel: the requests of `permd`, and
+    /// what became of those that were allowed.
+    fn asked(&mut self) {
+        for _ in 0..TURN {
+            let Some(prompt) = self.prompt else {
+                return;
+            };
+            match wait(prompt, READABLE | PEER_CLOSED, DEADLINE_NOW) {
+                Ok(set) if set & READABLE != 0 => {}
+                // `permd` is gone. `init` sends the channel of the next.
+                Ok(_) => return self.lose_prompt(),
+                // Nothing waits.
+                Err(_) => return,
+            }
+            let mut bytes = [0u8; MAX_MESSAGE];
+            let mut handles = [0u32; 1];
+            let Ok((msg, came)) = recv(prompt, &mut bytes, &mut handles) else {
+                return self.lose_prompt();
+            };
+            // No message of `permd` brings a handle.
+            handles[..came].iter().for_each(|&handle| _ = handle_close(handle));
+            self.stale = true;
+            match msg {
+                Some(Msg::Ask { request_id, pid, registry_id, action, path }) => {
+                    if let Some(effect) = self.desk.ask(request_id, pid, registry_id, action, path) {
+                        self.apply(effect);
+                    }
+                }
+                Some(Msg::Cancel { request_id }) => self.desk.cancel(request_id),
+                Some(Msg::Outcome { request_id, outcome }) => self.desk.outcome(request_id, outcome),
+                _ => {}
+            }
+        }
+    }
+
     // ---- The keyboard -----------------------------------------------------
 
+    /// Takes the bytes the keyboard has: each key event to its end before
+    /// the next.
     fn keys(&mut self) -> Result<(), Failed> {
         let mut keys = [0u8; KEYS];
         let len = input_read(self.input, &mut keys).map_err(|status| ("input", status))?;
@@ -288,6 +375,15 @@ impl Desktop {
             // The Workbench hears that it is in front, or no longer, before
             // any key that comes after.
             self.sync_bench();
+        }
+        Ok(())
+    }
+
+    /// Takes every byte the keyboard has waiting. A read with nothing there
+    /// would wait, so each is asked for first.
+    fn drain(&mut self) -> Result<(), Failed> {
+        while wait(self.input, READABLE, DEADLINE_NOW).is_ok_and(|set| set & READABLE != 0) {
+            self.keys()?;
         }
         Ok(())
     }
@@ -312,8 +408,15 @@ impl Desktop {
                     let _ = send(window.channel, &theme, &[]);
                 }
             }
-            // The prompt channel is read with the next part of this step.
-            Effect::Answer { .. } => {}
+            Effect::Answer { request_id, allow } => {
+                let answer = Msg::Answer { request_id, allow: u32::from(allow) };
+                // An answer that does not go ends the channel: `permd`
+                // refuses what waits when it finds this end closed.
+                if !self.prompt.is_some_and(|prompt| send(prompt, &answer, &[]) == Status::Ok) {
+                    self.lose_prompt();
+                }
+                self.stale = true;
+            }
         }
     }
 
@@ -370,6 +473,8 @@ impl Desktop {
                 Some(Msg::Leave) => {
                     self.desk.leave(pid);
                     self.sync_bench();
+                    // What the Workbench did may have changed the counts.
+                    self.stale = true;
                 }
                 _ => {}
             }
@@ -405,10 +510,12 @@ impl Desktop {
                     window.asked = false;
                 }
             }
-            // No memory for it: the program is told that it has no surface.
+            // No memory for it: the program is told that it has no surface,
+            // and the strip says so.
             Err(_) => {
                 let none = Msg::Surface { width: 0, height: 0, stride: 0, format: 0, contrast: 0 };
                 let _ = send(window.channel, &none, &[]);
+                self.desk.surface_failed(window.pid);
             }
         }
     }
@@ -437,20 +544,121 @@ impl Desktop {
             self.desk.gone(window.pid, false);
         }
         self.sync_bench();
+        self.stale = true;
     }
 
     // ---- The frame --------------------------------------------------------
 
+    /// Asks the kernel what the top bar and the rows count: the crashes, the
+    /// grants that are active, and how many of those each program with a
+    /// window has. A count the kernel does not give stays what it was.
+    fn count(&mut self, second: u64) {
+        self.stale = false;
+        self.counted.second = second;
+        let mut raw = [0u8; Totals::SIZE];
+        let (ret, _) = diag_read(self.diag, KIND_TOTALS, 0, raw.as_mut_ptr(), raw.len());
+        if ret == Totals::SIZE as u64
+            && let Some(totals) = Totals::decode(&raw)
+        {
+            self.counted.crashes = totals.crashes;
+        }
+
+        let mut held = [(0u64, 0u32); WINDOWS];
+        for (place, window) in held.iter_mut().zip(&self.windows) {
+            place.0 = window.as_ref().map_or(0, |window| window.pid);
+        }
+        let mut active = 0u32;
+        let mut raw = [0u8; GRANTS * GrantRecord::SIZE];
+        let mut cursor = 0;
+        loop {
+            let (ret, next) = diag_read(self.diag, KIND_GRANTS, cursor, raw.as_mut_ptr(), raw.len());
+            if ret > raw.len() as u64 {
+                return;
+            }
+            let records = raw[..ret as usize].chunks_exact(GrantRecord::SIZE).filter_map(GrantRecord::decode);
+            for record in records.filter(|record| record.state == GRANT_ACTIVE) {
+                active = active.saturating_add(1);
+                let of = |place: &&mut (u64, u32)| place.0 != 0 && place.0 == record.grantee_pid;
+                if let Some(place) = held.iter_mut().find(of) {
+                    place.1 = place.1.saturating_add(1);
+                }
+            }
+            if next == 0 {
+                break;
+            }
+            cursor = next;
+        }
+        self.counted.grants = active;
+        for (pid, count) in held {
+            if pid != 0 {
+                self.desk.set_files(pid, count);
+            }
+        }
+    }
+
+    /// Draws the layers of the frame where `clip` lets them, from the bottom
+    /// (docs/12 section 9.3): the ground, the surface of the program in
+    /// front or the launcher, the strip, the shelf and the top bar; and for
+    /// an open sheet the dim over all but the top bar, the trusted band, and
+    /// the sheet. The Workbench in front has the whole screen. `slot` is
+    /// the window of the program in front.
+    fn compose(&mut self, clip: Rect, theme: Theme, bar: &Bar, slot: Option<usize>) {
+        let layout = self.screen.layout;
+        let desk = &*self.desk;
+        let front = desk.front();
+        let surface = slot.and_then(|slot| self.windows[slot].as_ref()).and_then(|window| window.surface.as_ref());
+        let screen = &mut self.screen;
+        screen.canvas.set_clip(clip);
+
+        let area = if front == Front::Workbench { layout.screen } else { layout.app };
+        if !surface.is_some_and(|surface| surface.width >= area.w && surface.height >= area.h) {
+            view::ground(&mut screen.canvas, theme, area);
+        }
+        if front == Front::Launcher {
+            view::launcher(&mut screen.canvas, theme, &layout, desk.launcher());
+        } else if let Some(surface) = surface {
+            screen.blit(surface, area);
+        }
+        if front != Front::Workbench {
+            if let Some(strip) = desk.strip() {
+                let name = desk.display_of(strip.registry);
+                view::strip(&mut screen.canvas, theme, &layout, strip.kind, name, strip.path.as_str());
+            }
+            view::shelf(&mut screen.canvas, theme, &layout, desk.launcher());
+            match desk.sheet() {
+                None => view::top_bar(&mut screen.canvas, theme, &layout, desk.launcher(), bar, desk.asking()),
+                Some(open) => {
+                    let (request, top) = (open.request, layout.top_bar);
+                    let name = desk.display_of(request.registry);
+                    let below = Rect::new(top.x, top.bottom(), top.w, layout.screen.h.saturating_sub(top.bottom()));
+                    screen.canvas.dim(below, theme);
+                    view::trusted_bar(&mut screen.canvas, theme, &layout, name, desk.asking());
+                    let path = request.path.as_str();
+                    let asked = Asked { name, pid: request.pid, path, action: request.action, focus: open.focus };
+                    view::sheet(&mut screen.canvas, theme, &layout, &asked);
+                }
+            }
+        }
+        screen.canvas.reset_clip();
+    }
+
     /// Draws what changed since the last frame, copies it to the screen, and
     /// queues the text copies of what is there now (docs/12 section 8.7).
     fn frame(&mut self) -> Result<(), Failed> {
-        let bar = Bar { grants: 0, crashes: 0, debug: false, up_s: clock() / SECOND_NS };
+        let up_s = clock() / SECOND_NS;
+        if self.stale || up_s != self.counted.second {
+            self.count(up_s);
+        }
+        let bar = Bar { grants: self.counted.grants, crashes: self.counted.crashes, debug: false, up_s };
         let front = self.desk.front();
-        let next = Drawn { front, stamp: self.desk.launcher().stamp(), contrast: self.desk.contrast(), bar };
+        let (stamp, asked) = (self.desk.launcher().stamp(), self.desk.stamp());
+        let next = Drawn { front, stamp, asked, contrast: self.desk.contrast(), bar };
         let last = self.drawn.replace(next);
         let theme = if next.contrast { Theme::Contrast } else { Theme::Normal };
-        // Another thing in front, or another theme: everything is drawn.
-        let whole = last.is_none_or(|last| last.front != front || last.contrast != next.contrast);
+        // Another thing in front, another theme, or another sheet, focus or
+        // strip: everything is drawn.
+        let same = |last: Drawn| last.front == front && last.contrast == next.contrast && last.asked == asked;
+        let whole = !last.is_some_and(same);
         let stamped = whole || last.is_none_or(|last| last.stamp != next.stamp);
         let barred = stamped || last.is_none_or(|last| last.bar != bar);
 
@@ -462,41 +670,35 @@ impl Desktop {
             Front::App(pid) => (layout.app, self.slot_of(pid)),
             Front::Workbench => (layout.screen, self.desk.launcher().workbench().and_then(|pid| self.slot_of(pid))),
         };
+        let window = slot.and_then(|slot| self.windows[slot].as_ref());
+        let damage = window.and_then(|window| window.surface.as_ref().and(window.damage));
         let mut dirty = [Rect::default(); 3];
         let mut count = 0;
         let mut add = |rect: Rect| {
             dirty[count] = rect;
             count += 1;
         };
-
-        let window = slot.and_then(|slot| self.windows[slot].as_mut());
-        if whole || (stamped && front == Front::Launcher) {
-            view::ground(&mut self.screen.canvas, theme, area);
-            if front == Front::Launcher {
-                view::launcher(&mut self.screen.canvas, theme, &layout, self.desk.launcher());
-            } else if let Some(surface) = window.as_ref().and_then(|window| window.surface.as_ref()) {
-                self.screen.blit(surface, area, Rect::new(0, 0, surface.width, surface.height));
+        if whole {
+            add(layout.screen);
+        } else {
+            if stamped && front == Front::Launcher {
+                add(area);
+            } else if let Some(damage) = damage {
+                add(Rect::new(area.x.saturating_add(damage.x), area.y.saturating_add(damage.y), damage.w, damage.h));
             }
-            add(area);
-        } else if let Some(window) = &window
-            && let (Some(surface), Some(damage)) = (&window.surface, window.damage)
-        {
-            self.screen.blit(surface, area, damage);
-            add(Rect::new(area.x.saturating_add(damage.x), area.y.saturating_add(damage.y), damage.w, damage.h));
-        }
-        if front != Front::Workbench {
-            if stamped {
-                view::shelf(&mut self.screen.canvas, theme, &layout, self.desk.launcher());
+            if stamped && front != Front::Workbench {
                 add(layout.shelf);
             }
-            if barred {
-                let asking = self.desk.asking();
-                view::top_bar(&mut self.screen.canvas, theme, &layout, self.desk.launcher(), &bar, asking);
+            if barred && front != Front::Workbench {
                 add(layout.top_bar);
             }
         }
+        for &rect in &dirty[..count] {
+            self.compose(rect, theme, &bar, slot);
+        }
+
         // The newest `Present` of the program in front is on the frame now.
-        let shown = window.and_then(|window| {
+        let shown = slot.and_then(|slot| self.windows[slot].as_mut()).and_then(|window| {
             let seq = window.seq.filter(|&seq| window.surface.is_some() && window.shown != Some(seq))?;
             window.shown = Some(seq);
             Some((window.pid, seq))
@@ -515,6 +717,20 @@ impl Desktop {
         Ok(())
     }
 
+    /// Draws the frame. When it shows a sheet for the first time, every
+    /// byte the keyboard has waiting is taken and dropped, and the sheet's
+    /// guard runs from then (docs/12 section 9.3). A reserved key among
+    /// those bytes does what it always does, so the frame is drawn again.
+    fn show(&mut self) -> Result<(), Failed> {
+        self.frame()?;
+        while self.desk.guard_pending() {
+            self.drain()?;
+            self.desk.guard_from(clock() / MS_NS, self.copies);
+            self.frame()?;
+        }
+        Ok(())
+    }
+
     /// Writes the text copies that the budget of this second allows.
     fn write(&mut self) {
         while let Some(line) = self.copies.next(clock() / MS_NS) {
@@ -525,14 +741,19 @@ impl Desktop {
     // ---- The loop ---------------------------------------------------------
 
     /// Waits until there is something to do, and does it: the keyboard
-    /// first, then `init`, then the windows.
+    /// first, then `init` and `permd`, then the windows.
     fn turn(&mut self) -> Result<(), Failed> {
-        let mut items = [WaitItem::default(); WINDOWS + 2];
-        let mut slots = [INIT; WINDOWS + 2];
+        let mut items = [WaitItem::default(); WINDOWS + 3];
+        let mut slots = [INIT; WINDOWS + 3];
         items[0] = WaitItem { handle: self.input, signals: READABLE, observed: 0 };
         let mut count = 1;
         if self.listening {
             items[count] = WaitItem { handle: BOOTSTRAP, signals: READABLE | PEER_CLOSED, observed: 0 };
+            count += 1;
+        }
+        if let Some(prompt) = self.prompt {
+            items[count] = WaitItem { handle: prompt, signals: READABLE | PEER_CLOSED, observed: 0 };
+            slots[count] = PROMPT;
             count += 1;
         }
         for (slot, window) in self.windows.iter().enumerate() {
@@ -542,15 +763,19 @@ impl Desktop {
                 count += 1;
             }
         }
-        // The top bar counts the seconds, and lines that wait for the next
-        // second are written when it begins.
+        // The top bar counts the seconds. Lines that wait for the next
+        // second are written when it begins, a guard ends at its time, and
+        // so does a strip.
         let second = (clock() / SECOND_NS + 1) * SECOND_NS;
-        let deadline = self.copies.wake().map_or(second, |ms| second.min(ms.saturating_mul(MS_NS)));
+        let wakes = [self.copies.wake(), self.desk.wake()];
+        let deadline = wakes.into_iter().flatten().fold(second, |soonest, ms| soonest.min(ms.saturating_mul(MS_NS)));
         match wait_many(&mut items[..count], deadline) {
             Ok(_) | Err(Status::TimedOut) => {}
             Err(status) => return Err(("wait", status)),
         }
 
+        let now = clock() / MS_NS;
+        self.desk.at(now);
         if items[0].observed & READABLE != 0 {
             self.keys()?;
         }
@@ -558,10 +783,13 @@ impl Desktop {
             match (item.observed, slot) {
                 (0, _) => {}
                 (seen, INIT) => self.listening = seen & READABLE != 0 && self.hear().is_ok(),
+                (_, PROMPT) => self.asked(),
                 (_, slot) => self.window(slot),
             }
         }
         self.sync_bench();
+        // A key of the turn a guard ends in is dropped with the others.
+        self.desk.tick(now, self.copies);
         Ok(())
     }
 }
@@ -571,8 +799,11 @@ fn run() -> Result<core::convert::Infallible, Failed> {
     let record = mode(gifts.diag)?;
     let screen = Screen::open(gifts.screen, &record)?;
     let State { desk, copies } = STATE.take().ok_or(("state", Status::InvalidArgs))?;
+    desk.set_sheet(screen.layout.sheet().rect);
     let mut desktop = Desktop {
         input: gifts.input,
+        diag: gifts.diag,
+        prompt: Some(gifts.prompt),
         screen,
         desk,
         copies,
@@ -580,6 +811,8 @@ fn run() -> Result<core::convert::Infallible, Failed> {
         listening: true,
         drawn: None,
         bench_front: false,
+        counted: Counted::default(),
+        stale: true,
     };
 
     // The first frame shows the launcher with its rows and the shelf with
@@ -587,13 +820,13 @@ fn run() -> Result<core::convert::Infallible, Failed> {
     // Workbench has a window or that it did not start (docs/12 section 8.5).
     while !desktop.hear().map_err(|status| ("init", status))? {}
     desktop.copies.event(format_args!("SK:DESKTOP:READY mode={}x{} theme=normal debug=0", record.width, record.height));
-    desktop.frame()?;
+    desktop.show()?;
     desktop.write();
     let _ = send(BOOTSTRAP, &Msg::Ready, &[]);
 
     loop {
         desktop.turn()?;
-        desktop.frame()?;
+        desktop.show()?;
         desktop.write();
     }
 }

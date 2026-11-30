@@ -31,7 +31,25 @@ SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=launcher pid=0 name=-
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:LAUNCHER rows=4 sel=0 focus=list details=0 filter=0
 SK:KERNEL:SPAWN pid=5 name=notes class=App handles=1
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=app pid=5 name=notes
-SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHOWN pid=5 seq=
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:PROMPT app=notes path=/docs/welcome.txt action=read
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHEET request=1 pid=5 x=320 y=190 w=640 h=452 focus=deny
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:GUARD request=1 state=on
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:GUARD request=1 state=off dropped=0
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=workbench pid=4 name=workbench
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:CLOSED request=1 how=covered
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=launcher pid=0 name=-
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:BAR band=normal running=2 grants=0 crashes=0 asking=1 debug=0 app=-
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=app pid=5 name=notes
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:BAR band=trusted running=2 grants=0 crashes=0 asking=1 debug=0 app=notes
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:PROMPT app=notes path=/docs/welcome.txt action=read
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHEET request=1 pid=5 x=320 y=190 w=640 h=452 focus=deny
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:GUARD request=1 state=on
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:GUARD request=1 state=off dropped=2
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHEET request=1 pid=5 x=320 y=190 w=640 h=452 focus=allow
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:BAR band=normal running=2 grants=
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:CLOSED request=1 how=allow
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:STRIP kind=allowed app=notes path=/docs/welcome.txt
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:STRIP kind=none app=- path=-
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=launcher pid=0 name=-
 SK:KERNEL:SPAWN pid=6 name=ticker class=App handles=1
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=app pid=6 name=ticker
@@ -39,8 +57,13 @@ SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHOWN pid=6 seq=
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=app pid=5 name=notes
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=workbench pid=4 name=workbench
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=app pid=5 name=notes
+*SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHOWN pid=5 seq=
+*SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:BAR band=normal running=2 grants=1 crashes=0 asking=0 debug=0 app=-
 *SK:APP:OUT pid=5 name=notes | NOTES window w=1280 h=728
 *SK:APP:OUT pid=5 name=notes | NOTES shown seq=1
+*SK:APP:OUT pid=5 name=notes | NOTES asked path=/docs/welcome.txt status=OK
+*SK:APP:OUT pid=5 name=notes | NOTES read path=/docs/welcome.txt bytes=199 sha256=
+*SK:APP:OUT pid=5 name=notes | NOTES shown seq=2
 *SK:APP:OUT pid=6 name=ticker | tick 1
 !PANIC
 !SK:PERMD:POLICY
@@ -50,4 +73,5 @@ SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=app pid=5 name=notes
 !REJECTED
 !FAILED
 !REFUSED
+!SK:DESKTOP:SHEET request=2
 !SK:KERNEL:SPAWN pid=7

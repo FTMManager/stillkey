@@ -89,6 +89,13 @@ fn shown(text: &str, pid: u64) -> Option<u32> {
     seq.parse().ok()
 }
 
+/// The mark of a step: the end of the log when its keys are written. A step
+/// without keys looks from the mark of the step before it, so that a line it
+/// waits for may have come while that step's screenshot was taken.
+pub fn mark_of(before: usize, keys: &[&str], end: usize) -> usize {
+    if keys.is_empty() { before } else { end }
+}
+
 /// The lines of `wanted` that are not in `lines` at or after `mark`.
 pub fn missing(lines: &[String], mark: usize, wanted: &[Line]) -> Vec<Line> {
     let started = started(lines);
@@ -109,10 +116,16 @@ pub fn missing(lines: &[String], mark: usize, wanted: &[Line]) -> Vec<Line> {
         .collect()
 }
 
+/// Every text the program `name` printed, in order, each with the place of
+/// its line in `lines`.
+pub fn placed<'a>(lines: &'a [String], name: &str) -> Vec<(usize, &'a str)> {
+    let started = started(lines);
+    lines.iter().enumerate().filter_map(|(at, line)| Some((at, text_of(line, name, &started)?))).collect()
+}
+
 /// Every text the program `name` printed, in order.
 pub fn texts_of<'a>(lines: &'a [String], name: &str) -> Vec<&'a str> {
-    let started = started(lines);
-    lines.iter().filter_map(|line| text_of(line, name, &started)).collect()
+    placed(lines, name).into_iter().map(|(_, text)| text).collect()
 }
 
 /// The whole lines of a serial log that a step can wait for: the `SK:` lines
@@ -149,10 +162,10 @@ pub fn run(vm: &Vm, steps: &[Step], shots: &Path) -> Result<Run, String> {
     };
 
     let mut run = Run { status: -1, failure: None, shots: Vec::new() };
+    let mut mark = 0;
     'script: for (index, step) in steps.iter().enumerate() {
         let number = index + 1;
-        // The mark: the end of the log when the keys are written.
-        let mark = lines().len();
+        mark = mark_of(mark, step.keys, lines().len());
         if !step.keys.is_empty() && say(&mut monitor, &sendkeys(step.keys)).is_err() {
             run.failure = Some(format!("step {number}: the VM was gone before its keys were sent"));
             break;
@@ -216,6 +229,14 @@ mod tests {
             sendkeys(&["down", "ret", "ctrl-shift-x"]),
             "sendkey down 20\nsendkey ret 20\nsendkey ctrl-shift-x 20\n"
         );
+    }
+
+    #[test]
+    fn a_step_without_keys_looks_from_the_mark_of_the_step_before() {
+        assert_eq!(mark_of(3, &["ret"], 9), 9);
+        assert_eq!(mark_of(3, &[], 9), 3);
+        // The first step of a script looks at the whole log.
+        assert_eq!(mark_of(0, &[], 9), 0);
     }
 
     #[test]
@@ -328,5 +349,7 @@ mod tests {
             texts_of(&lines, "desktop"),
             ["SK:DESKTOP:READY mode=1280x800 theme=normal debug=0", "SK:DESKTOP:LAUNCHER rows=4 sel=1"]
         );
+        assert_eq!(placed(&lines, "notes"), [(4, "NOTES window w=1280 h=728")]);
+        assert_eq!(placed(&lines, "desktop").iter().map(|&(at, _)| at).collect::<Vec<_>>(), [3, 5]);
     }
 }

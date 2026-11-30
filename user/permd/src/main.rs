@@ -10,12 +10,17 @@
 //! `shell` on the prompt channel and waits for its answer, and on the
 //! grant-admin channel it tells `shell` what it issued and what waits,
 //! and revokes a grant when told to.
+//!
+//! Beside the desktop (docs/12 section 9.2) the far ends of those two
+//! channels are `desktop`'s and the Workbench's. The messages are the same;
+//! the audit log then names the prompt for an answer and the Workbench for
+//! a revocation.
 
 #![no_std]
 #![no_main]
 
 use libstill::abi::diag::{AUDIT_ASKED, AUDIT_DENIED, AuditNote};
-use libstill::abi::msg::{MAX_MESSAGE, MAX_PATH, Msg, OUTCOME_GRANTED, OUTCOME_NO_FILE};
+use libstill::abi::msg::{LAUNCH_DESKTOP, MAX_MESSAGE, MAX_PATH, Msg, OUTCOME_GRANTED, OUTCOME_NO_FILE};
 use libstill::abi::rights::{DUPLICATE, GRANT, READ};
 use libstill::abi::signals::{PEER_CLOSED, READABLE};
 use libstill::abi::{
@@ -85,6 +90,9 @@ struct Broker {
     diag: u32,
     /// What decides under a test. Without it a person does, at the shell.
     policy: Option<Policy>,
+    /// The person answers at `desktop`'s prompt and revokes in the
+    /// Workbench, and the audit log says so.
+    desktop: bool,
     /// `false` once `init`'s end of the bootstrap channel is gone.
     init: bool,
     /// The asking end of the prompt channel; `None` once `shell` is gone.
@@ -211,8 +219,9 @@ impl Broker {
         let Some(place) = self.clients.by_request(request_id) else {
             return;
         };
+        let who = if self.desktop { actor::PROMPT } else { actor::SHELL };
         // What became of an allowance, for the person who gave it.
-        let told = match self.decide(place, allow, actor::SHELL) {
+        let told = match self.decide(place, allow, who) {
             Decided::Refused => return,
             Decided::Granted => Msg::Outcome { request_id, outcome: OUTCOME_GRANTED },
             Decided::NoFile => Msg::Outcome { request_id, outcome: OUTCOME_NO_FILE },
@@ -327,7 +336,8 @@ impl Broker {
             // The grant is over, so `permd` no longer lists it.
             let status = match self.issued.get(grant_id).copied() {
                 Some(entry) => {
-                    let status = grant_revoke(entry.control, actor::SHELL);
+                    let who = if self.desktop { actor::WORKBENCH } else { actor::SHELL };
+                    let status = grant_revoke(entry.control, who);
                     self.give_up(grant_id);
                     status
                 }
@@ -515,8 +525,8 @@ fn main() -> i32 {
     // end of the prompt channel and this side of the grant-admin channel.
     let mut bytes = [0u8; MAX_MESSAGE];
     let mut handles = [0u32; 4];
-    let scenario = match recv(BOOTSTRAP, &mut bytes, &mut handles) {
-        Ok((Some(Msg::Launch { scenario, .. }), 4)) => scenario,
+    let (scenario, flags) = match recv(BOOTSTRAP, &mut bytes, &mut handles) {
+        Ok((Some(Msg::Launch { scenario, flags, .. }), 4)) => (scenario, flags),
         _ => {
             out!("SK:PERMD:ERROR text=\"no launch message\"");
             return 1;
@@ -529,6 +539,7 @@ fn main() -> i32 {
         root: Dir::of(handles[0]),
         diag: handles[1],
         policy: Policy::of_scenario(scenario),
+        desktop: flags & LAUNCH_DESKTOP != 0,
         init: true,
         prompt: Some(handles[2]),
         admin: Some(handles[3]),

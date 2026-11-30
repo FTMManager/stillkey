@@ -103,7 +103,7 @@ pub struct Desk {
     /// How that sheet left the screen since.
     left: Option<How>,
     /// The number of the strip that had its line.
-    reported_strip: u32,
+    reported_strip: Option<u32>,
 }
 
 impl Desk {
@@ -123,7 +123,7 @@ impl Desk {
             reported_contrast: contrast,
             reported_sheet: None,
             left: None,
-            reported_strip: 0,
+            reported_strip: None,
         }
     }
 
@@ -545,17 +545,23 @@ impl Desk {
             }
             self.reported_sheet = Some((open.serial, request.id, open.focus));
         }
-        if front != Front::Workbench
-            && let Some(Shown { strip, serial, .. }) = self.strip
-            && serial != self.reported_strip
-        {
-            self.reported_strip = serial;
-            let path = if strip.path.is_empty() { "-" } else { strip.path.as_str() };
-            copies.event(format_args!(
-                "SK:DESKTOP:STRIP kind={} app={} path={path}",
-                strip.kind.word(),
-                self.process_of(strip.registry)
-            ));
+        if front != Front::Workbench {
+            match self.strip {
+                Some(Shown { strip, serial, .. }) if self.reported_strip != Some(serial) => {
+                    self.reported_strip = Some(serial);
+                    let path = if strip.path.is_empty() { "-" } else { strip.path.as_str() };
+                    copies.event(format_args!(
+                        "SK:DESKTOP:STRIP kind={} app={} path={path}",
+                        strip.kind.word(),
+                        self.process_of(strip.registry)
+                    ));
+                }
+                // The strip that had its line is shown no longer.
+                None if self.reported_strip.take().is_some() => {
+                    copies.event(format_args!("SK:DESKTOP:STRIP kind=none app=- path=-"));
+                }
+                _ => {}
+            }
         }
         if let Some((pid, seq)) = shown {
             copies.shown(pid, seq);

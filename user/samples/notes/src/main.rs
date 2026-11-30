@@ -5,7 +5,8 @@
 //! criteria instead, prints a line for each, and ends.
 //!
 //! Beside the desktop it has a window (docs/12 section 9.4): it asks for the
-//! welcome text at once, and shows that it waits for the answer.
+//! welcome text at once and shows that it waits for the answer. When the
+//! answer is there it shows the start of the text, or says that it has none.
 
 #![no_std]
 #![no_main]
@@ -16,12 +17,12 @@ use libstill::abi::msg::{
 };
 use libstill::abi::rights::{DUPLICATE, READ, TRANSFER, WRITE};
 use libstill::abi::{
-    DEADLINE_NEVER, DEADLINE_NOW, FIRST_HANDLE, HandleItem, Status, TICK_NS, action, actor, guess, signals,
+    DEADLINE_NEVER, DEADLINE_NOW, FIRST_HANDLE, HandleItem, Status, TICK_NS, WaitItem, action, actor, guess, signals,
 };
 use libstill::window::{Event, Surface, Window};
 use libstill::{
     alloc_bytes, channel_create, channel_write, clock, dir_open, file_read, file_stat, grant_create, handle_close,
-    handle_duplicate, out, process_spawn, recv, send, sleep, wait,
+    handle_duplicate, out, process_spawn, recv, send, sleep, wait, wait_many,
 };
 use sha2::{Digest, Sha256};
 use sk_ui::Canvas;
@@ -51,6 +52,12 @@ fn ask(request: u32, path: &[u8]) -> (Status, Option<u32>) {
     if sent != Status::Ok {
         return (sent, None);
     }
+    reply(request)
+}
+
+/// Takes `permd`'s answer to a request, and waits for it when it is not
+/// there: the answer and, when it is `OK`, the handle of the grant.
+fn reply(request: u32) -> (Status, Option<u32>) {
     let mut bytes = [0u8; MAX_MESSAGE];
     let mut handles = [0u32; 1];
     match recv(request, &mut bytes, &mut handles) {
@@ -412,33 +419,147 @@ fn show(request: u32) -> ! {
 
 // ---- With a window ----------------------------------------------------------
 
-/// Draws the window: what this is, the path it asked for, and that no
-/// answer has come.
-fn draw(surface: &mut Surface, theme: Theme) {
+/// The bytes of a text that the window keeps to show.
+const SHOWN: usize = 1024;
+/// The rows from one line of text to the next.
+const LINE: u32 = 24;
+
+/// What the window says of a text.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shows {
+    /// The request has no answer yet.
+    Waiting,
+    /// The start of the text.
+    Text,
+    /// The answer was no, or the request did not go.
+    Refused,
+    /// There is a grant, and the last read through it failed.
+    Unreadable,
+}
+
+/// A text Notes asked for, and what became of the request.
+struct Doc {
+    path: &'static [u8],
+    shows: Shows,
+    grant: Option<u32>,
+    /// The start of the text as the last read gave it.
+    text: [u8; SHOWN],
+    len: usize,
+}
+
+impl Doc {
+    const fn new(path: &'static [u8]) -> Doc {
+        Doc { path, shows: Shows::Waiting, grant: None, text: [0; SHOWN], len: 0 }
+    }
+
+    fn path(&self) -> &'static str {
+        core::str::from_utf8(self.path).unwrap_or("?")
+    }
+
+    /// The request has its answer: that of `permd`, or the status of a
+    /// request that did not go.
+    fn answered(&mut self, status: Status, grant: Option<u32>) {
+        out!("NOTES asked path={} status={}", self.path(), status.name());
+        self.grant = grant;
+        match grant {
+            Some(_) => self.read(),
+            None => self.shows = Shows::Refused,
+        }
+    }
+
+    /// Reads the text through the grant: its start for the window, and all
+    /// of it for the line that says what was read.
+    fn read(&mut self) {
+        let Some(grant) = self.grant else {
+            return;
+        };
+        let whole = match file_read(grant, 0, &mut self.text) {
+            Ok(len) => {
+                self.len = len;
+                digest_of(grant)
+            }
+            Err(status) => Err(status),
+        };
+        match whole {
+            Ok((bytes, digest)) => {
+                self.shows = Shows::Text;
+                out!("NOTES read path={} bytes={bytes} sha256={digest}", self.path());
+            }
+            Err(status) => {
+                self.shows = Shows::Unreadable;
+                self.len = 0;
+                out!("NOTES read path={} status={}", self.path(), status.name());
+            }
+        }
+    }
+}
+
+/// Draws the window: what this is, the path it asked for, and the start of
+/// the text or why there is none.
+fn draw(surface: &mut Surface, theme: Theme, doc: &Doc) {
     let (width, height) = (surface.width(), surface.height());
     let Some(mut canvas) = Canvas::new(surface.pixels(), width, height) else {
         return;
     };
     canvas.fill(canvas.bounds(), theme.rgb(Token::Base));
     canvas.text(PADDING, PADDING, Size::Heading, theme.rgb(Token::Text), "Notes");
-    let path = core::str::from_utf8(WELCOME).unwrap_or("?");
-    canvas.text(PADDING, PADDING + 28, Size::Body, theme.rgb(Token::Text2), path);
-    canvas.text(PADDING, PADDING + 52, Size::Body, theme.rgb(Token::Muted), "Waiting for an answer");
+    canvas.text(PADDING, PADDING + 28, Size::Body, theme.rgb(Token::Text2), doc.path());
+    let mut y = PADDING + 52;
+    let says = match doc.shows {
+        Shows::Waiting => "Waiting for an answer",
+        Shows::Refused => "This text was not shared with Notes",
+        Shows::Unreadable => "This text can no longer be read",
+        Shows::Text => {
+            for line in doc.text[..doc.len].split(|&byte| byte == b'\n') {
+                if y.saturating_add(Size::Body.height()) > height {
+                    break;
+                }
+                let line = line.strip_suffix(b"\r").unwrap_or(line);
+                let line = core::str::from_utf8(line).unwrap_or("?");
+                canvas.text(PADDING, y, Size::Body, theme.rgb(Token::Text), line);
+                y += LINE;
+            }
+            return;
+        }
+    };
+    canvas.text(PADDING, y, Size::Body, theme.rgb(Token::Muted), says);
 }
 
 /// Beside the desktop (docs/12 section 9.4): asks for its surface and for
-/// the welcome text at once, and draws when the surface is there and when
-/// the theme changes. The answer of `permd` is not read yet.
+/// the welcome text at once, and draws when the surface is there, when the
+/// answer of `permd` is, and when the theme changes.
 fn windowed(request: Option<u32>, mut window: Window) -> ! {
     let _ = window.ask();
-    if let Some(request) = request {
-        let _ = send(request, &Msg::Request { action: action::READ, path: WELCOME }, &[]);
+    let mut doc = Doc::new(WELCOME);
+    // Without a request channel there is nobody to ask, and the status of
+    // the call says so.
+    let request = request.unwrap_or(0);
+    let sent = send(request, &Msg::Request { action: action::READ, path: doc.path }, &[]);
+    let mut pending = sent == Status::Ok;
+    if !pending {
+        doc.answered(sent, None);
     }
     let mut surface: Option<Surface> = None;
     let mut contrast = false;
     let mut open = true;
-    while open && wait(window.channel(), signals::READABLE | signals::PEER_CLOSED, DEADLINE_NEVER).is_ok() {
+    while open {
+        let either = signals::READABLE | signals::PEER_CLOSED;
+        let mut items = [
+            WaitItem { handle: window.channel(), signals: either, observed: 0 },
+            WaitItem { handle: request, signals: either, observed: 0 },
+        ];
+        // The request channel is waited on only while an answer is due.
+        let count = if pending { 2 } else { 1 };
+        if wait_many(&mut items[..count], DEADLINE_NEVER).is_err() {
+            break;
+        }
         let mut stale = false;
+        if pending && items[1].observed != 0 {
+            let (status, grant) = reply(request);
+            doc.answered(status, grant);
+            pending = false;
+            stale = true;
+        }
         while let Some(event) = window.poll() {
             match event {
                 Event::Surface(Ok(new)) => {
@@ -460,7 +581,7 @@ fn windowed(request: Option<u32>, mut window: Window) -> ! {
             }
         }
         if let (true, Some(surface)) = (stale, surface.as_mut()) {
-            draw(surface, if contrast { Theme::Contrast } else { Theme::Normal });
+            draw(surface, if contrast { Theme::Contrast } else { Theme::Normal }, &doc);
             let (width, height) = (surface.width(), surface.height());
             if let Ok(seq) = window.present(0, 0, width, height) {
                 out!("NOTES shown seq={seq}");
