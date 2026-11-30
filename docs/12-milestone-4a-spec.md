@@ -197,7 +197,7 @@ Added to `stillkey_abi::msg`, in the form of [11 §8.11](11-milestone-3-spec.md#
 - `Launch.flags` gains `LAUNCH_WINDOW` (2: a window channel follows the request channel in the handles), `LAUNCH_DESKTOP` (4: for `permd`, D-S-11), `LAUNCH_CONTRAST` (8), `LAUNCH_DEBUG` (16: `debug=registers` was given) and `LAUNCH_PROBE` (32: the Workbench's probe switch). `Launch.scenario` gains `SCENARIO_M4` 16, `SCENARIO_M4_TWOGRANTS` 17, `SCENARIO_M4_IMPOSTER` 18, `SCENARIO_M4_WBPROBE` 19, `SCENARIO_M4_DESKTOPKILL` 20, `SCENARIO_M4_CONTRAST` 21, `SCENARIO_M4_DEBUG` 22 and `SCENARIO_M4_MODE` 23.
 - **Handles of a `Launch`**, in this order. `desktop`: the framebuffer `Memory`, the `Input`, a `Diag` with `INSPECT`, the deciding end of the prompt channel. The Workbench: its window channel, a `Diag`, the grant-admin channel, the process-control channel. An app: its request channel, its window channel.
 - `Start` is the message [03 §5.8](03-kernel-and-interfaces.md#58-user-space-message-sets) calls *launch*; the name `Launch` is taken by the message `init` sends a program it starts. `init` answers `Start` by starting the program and sending `NewClient` with the server end of the new window channel to `desktop`, as it does with the request channel and `permd`. It answers `StartFailed` with `ACCESS_DENIED` for a registry id that is not in the launcher registry, is not listed, or is of class System, and with the status of the failure when the kernel refuses the start; a full table of children is `NO_MEMORY`. A child that has ended gives its place in that table back.
-- `desktop` knows which registry id is the Workbench from its `Entry`, so the `NewClient` with that id is the Workbench's window.
+- `desktop` knows which registry id is the Workbench from its `Entry`, so the `NewClient` with that id is the Workbench's window. `desktop` serves 13 window channels at a time: with the keyboard, `init` and the prompt they fill the 16 places of one `wait_many`. It closes the serving end of a fourteenth, and that program runs without a window.
 - `init` honours `EndProcess` only for a process it started whose class is App; it calls `process_kill` with the actor `workbench`. Anything else is `ACCESS_DENIED` in `EndResult`.
 - A surface belongs to `desktop`: it makes it at the size it chose (the app area for an app, the whole screen for the Workbench), maps it read-only for itself and sends the handle. An app that never sends `CreateSurface` has no surface, and its area shows the desktop's ground. A second `CreateSurface` from one program is ignored. When `desktop` cannot make or map the surface it answers with the empty `Surface` and shows the strip `kind=failed`.
 - `Present` says which rectangle changed. `desktop` clips it to the surface; a rectangle that lies outside is ignored. The sequence number is the program's own and comes back in a text copy (section 8.7).
@@ -240,7 +240,7 @@ Each line is the text of one `debug_write` and reaches the log as an `SK:APP:OUT
 | `SK:DESKTOP:ROW i=<n> id=<registry id> name=<s> access=<none\|files:<n>\|system> state=<stopped\|starting\|running\|asks\|crashed>` | One row of the launcher as it is drawn, so only rows the filter leaves |
 | `SK:DESKTOP:LAUNCHER rows=<n> sel=<i> focus=<list\|shelf> details=<0\|1> filter=<number of characters typed>` | The launcher, after its rows |
 | `SK:DESKTOP:FRONT view=<launcher\|app\|workbench> pid=<n> name=<s>` | What is in front (`pid=0 name=-` for the launcher) |
-| `SK:DESKTOP:BAR band=<normal\|trusted> running=<n> grants=<n> crashes=<n> asking=<n> debug=<0\|1> app=<name or ->` | The top bar. `running` is the number of tiles on the shelf; `app` is the asking app of a trusted band |
+| `SK:DESKTOP:BAR band=<normal\|trusted> running=<n> grants=<n> crashes=<n> asking=<n> debug=<0\|1> app=<name or ->` | The top bar. `running` is the number of programs with a tile that have not crashed; `app` is the asking app of a trusted band |
 | `SK:DESKTOP:PROMPT app=<name> path=<path> action=<word>` | A sheet is on the screen; written every time one is shown. The form is pinned by [06](06-milestones.md#milestone-4-pass-criteria) |
 | `SK:DESKTOP:SHEET request=<id> pid=<n> x=<n> y=<n> w=<n> h=<n> focus=<deny\|allow>` | The open sheet's rectangle and focus |
 | `SK:DESKTOP:GUARD request=<id> state=on` and `… state=off dropped=<n>` | The guard began; the guard ended, and how many key-down events the sheet dropped since it appeared, those found waiting included |
@@ -306,7 +306,7 @@ Everything a criterion rests on that is not a system call is in a crate that the
 In the desktop topology:
 
 - `permd` gets what it got in Milestone 3, and `LAUNCH_DESKTOP`.
-- `desktop` gets the handles of section 8.5, `LAUNCH_CONTRAST` and `LAUNCH_DEBUG` as the command line says, then the `Entry` messages, then a `NewClient` with a window channel for every program that has one.
+- `desktop` gets the handles of section 8.5, `LAUNCH_CONTRAST` and `LAUNCH_DEBUG` as the command line says, then the `Entry` messages, then a `NewClient` with a window channel for every program that has one. `init` starts the Workbench right after `desktop`, and `desktop` draws its first frame when it has the `Entry` messages and the Workbench's `NewClient`, or the `StartFailed` that `init` sends when the Workbench did not start.
 - The Workbench gets a window channel, a `Diag` with `INSPECT` (and `INSPECT_REGISTERS` only under `debug=registers`), the grant-admin channel to `permd`, a process-control channel to `init`, and `LAUNCH_CONTRAST` and `LAUNCH_DEBUG` as `desktop` does. It gets no request channel.
 - An app gets its request channel and its window channel (`LAUNCH_WINDOW`), and nothing else: `handles=1` on its `SPAWN` line as before.
 - `init` keeps a `Process` handle with `KILL` for every child, and waits on more than 16 things in parts.
@@ -421,9 +421,9 @@ Each step ends with its command passing and a commit. "RED" names the failure th
 | C | The slice: `sk-ui`'s canvas, fill and copy-out; `desktop` that maps the framebuffer, paints ground, top bar and shelf, prints `READY`, and turns a `Down` into a `LAUNCHER` line; `init`'s desktop topology; `monitor.rs`, `png.rs`; `m4-desktopkill`; the default boot moves and `m3-shell` with it | RED: the wait for `READY` runs into the time limit. Then `m4-desktopkill` and `m3-shell` pass in dev under KVM and TCG. Assumptions A-26 to A-29 are measured, three keys in one write among them, and written into section 14; the time limits of section 4 are settled |
 | D | `stillkey_abi`: messages, keys, launcher; `sk_desk::keys` | Host tests |
 | E | `sk-ui` whole: fonts, icons, gradient, widgets, both themes; `sk_desk::layout` | Host tests |
-| F | `sk_desk::launcher`, `route`, `copies`; the real launcher, shelf and top bar; `Start`; surfaces and `Present`; Notes and Ticker with windows | RED: `m4` stops at its step 2. Then it reaches `NOTES window` |
-| G | `sk_desk::prompt`; the sheet, the guard, the strip; D-S-11 | `m4` steps 1–4 |
-| H | `sk_desk::bench`; the Workbench; `EndProcess`; `revoked_ms`; the crash sheet | `m4` whole; `m4-twogrants` |
+| F | `sk_desk::launcher`, `route`, `copies`; the real launcher, shelf and top bar; a `workbench` that only holds its place; `Start`; surfaces and `Present`; Notes and Ticker with windows | RED: `m4` stops at its step 2. Then it reaches `NOTES window` |
+| G | `sk_desk::prompt`; the sheet, the guard, the strip; D-S-11; `desktop` reads `Diag`; Notes reads its answers | `m4` steps 1–4 |
+| H | `sk_desk::bench`; the Workbench; `EndProcess`; `revoked_ms`; the crash sheet; `init` gives the place of a child that ended back | `m4` whole; `m4-twogrants` |
 | I | `imposter` | `m4-imposter` |
 | J | The probe; `m4-wbprobe`; `m4-debug`; `m4-contrast`; the loader's choice of mode, `mode=` and `m4-mode` | Those tests; `m1` still passes |
 | K | `m4-unit`; the suites; the mutation pass; one fresh review; the matrix; the documents | `test all`, then the matrix |
