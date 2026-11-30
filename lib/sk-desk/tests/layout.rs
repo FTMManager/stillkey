@@ -3,7 +3,8 @@
 
 use sk_desk::layout::{
     self, BUTTON_ROWS, BUTTON_WIDTH, DETAIL_LINES, LAUNCHER_ROWS, LAUNCHER_WIDTH, LINE, Layout, PADDING, ROW,
-    SHEET_BAND_ROWS, SHEET_PATH_LINES, SHEET_TEXT_LINES, SHEET_WIDTH, SHELF_ROWS, TABLE_SHARE, TOP_BAR_ROWS,
+    SHEET_BAND_ROWS, SHEET_PATH_LINES, SHEET_TEXT_LINES, SHEET_WIDTH, SHELF_ROWS, TABLE_SHARE, TILE_ROWS, TILE_WIDTH,
+    TOP_BAR_ROWS,
 };
 use sk_ui::Rect;
 
@@ -217,5 +218,50 @@ fn a_screen_too_small_for_the_desktop_still_gives_rectangles_without_a_panic() {
         assert_eq!((launcher.panel.w, sheet.rect.w), (LAUNCHER_WIDTH, SHEET_WIDTH));
         assert_eq!(bench.screen, layout.screen);
         assert!(layout.strip().h <= ROW);
+    }
+}
+
+#[test]
+fn the_marker_and_the_tiles_at_1280_by_800() {
+    let layout = Layout::of(1280, 800).unwrap();
+    assert_eq!(layout.marker(), Rect::new(224, 8, 128, 16));
+    assert_eq!((TILE_WIDTH, TILE_ROWS), (160, 32));
+    assert_eq!(layout.tiles(), Rect::new(96, 764, 936, 32));
+    assert_eq!(layout.tile_count(), 5);
+    assert_eq!(layout.tile(0), Some(Rect::new(96, 764, 152, 32)));
+    assert_eq!(layout.tile(4), Some(Rect::new(736, 764, 152, 32)));
+    assert_eq!((layout.tile(5), layout.tile(u32::MAX)), (None, None));
+    assert_eq!(Layout::of(1024, 768).unwrap().tile_count(), 4);
+}
+
+#[test]
+fn the_marker_and_the_tiles_stay_in_their_bars() {
+    for (width, height) in SCREENS {
+        let what = format!("{width}x{height}");
+        let layout = Layout::of(width, height).unwrap();
+        assert!(layout.top_bar.contains(layout.marker()), "{what}");
+        // The text of the bar is in its rows 8 to 23.
+        assert_eq!((layout.marker().y, layout.marker().bottom()), (8, 24));
+        assert!(layout.shelf.contains(layout.tiles()), "{what}");
+        let count = layout.tile_count();
+        assert!(count >= 4, "{what}: {count} tiles");
+        for index in 0..count {
+            let tile = layout.tile(index).unwrap();
+            assert!(layout.tiles().contains(tile), "{what}: tile {index}");
+            // The focus mark of a tile stays on the shelf and off the next tile.
+            assert!(layout.shelf.contains(tile.outset(3)), "{what}: tile {index}");
+            if let Some(next) = layout.tile(index + 1) {
+                assert!(!tile.outset(3).overlaps(next.outset(3)), "{what}: tile {index}");
+            }
+        }
+        assert_eq!(layout.tile(count), None);
+        // The label of the shelf, 7 cells from the padding, ends before the first mark.
+        assert!(layout.tile(0).unwrap().outset(3).x >= PADDING + 7 * 8);
+    }
+    for (width, height) in [(1, 73), (100, 100), (343, 480), (u32::MAX, u32::MAX)] {
+        let layout = Layout::of(width, height).unwrap();
+        assert!(layout.tile(layout.tile_count()).is_none());
+        assert!(layout.tiles().right() <= width.max(96) && layout.marker().w == 128);
+        assert_eq!(layout.tile_count() == 0, width < 96 + 248 + 160, "{width}");
     }
 }

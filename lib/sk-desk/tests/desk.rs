@@ -1,0 +1,390 @@
+//! `desktop`'s decisions as one piece: the keyboard's bytes in, what to do
+//! and what to report out (docs/12 sections 8.6 and 8.7).
+
+use sk_desk::copies::Copies;
+use sk_desk::desk::{Bar, Desk, Effect};
+use sk_desk::keys::KeyEvent;
+use sk_desk::launcher::{Crash, Front};
+use stillkey_abi::keys::{ALT, CTRL, DOWN, ENTER, F9, F11, F12, STATE_DOWN, STATE_UP, TAB};
+use stillkey_abi::launcher::{FAULTER, IMPOSTER, NOTES, TICKER, WORKBENCH};
+
+// Registry ids as a boot filesystem might give them.
+const ID_NOTES: u32 = 4;
+const ID_TICKER: u32 = 6;
+const ID_FAULTER: u32 = 7;
+const ID_WORKBENCH: u32 = 36;
+const ID_IMPOSTER: u32 = 37;
+
+const BENCH: u64 = 4;
+const A: u32 = b'a' as u32;
+
+const ROWS: [&str; 4] = [
+    "SK:DESKTOP:ROW i=0 id=4 name=notes access=none state=stopped",
+    "SK:DESKTOP:ROW i=1 id=6 name=ticker access=none state=stopped",
+    "SK:DESKTOP:ROW i=2 id=7 name=faulter access=none state=stopped",
+    "SK:DESKTOP:ROW i=3 id=36 name=workbench access=system state=running",
+];
+
+fn event(key: u32, mods: u32, state: u32) -> KeyEvent {
+    KeyEvent { key, mods, state }
+}
+
+fn down(key: u32) -> KeyEvent {
+    event(key, 0, STATE_DOWN)
+}
+
+fn up(key: u32) -> KeyEvent {
+    event(key, 0, STATE_UP)
+}
+
+/// A press and its release; what the press did.
+fn tap(desk: &mut Desk, key: u32) -> Option<Effect> {
+    let effect = desk.key(down(key));
+    desk.key(up(key));
+    effect
+}
+
+/// The desk when `init` has named its programs and the Workbench has its
+/// window: what the first frame shows.
+fn started() -> Desk {
+    let mut desk = Desk::new(false);
+    for (id, row) in [
+        (ID_NOTES, NOTES),
+        (ID_TICKER, TICKER),
+        (ID_FAULTER, FAULTER),
+        (ID_WORKBENCH, WORKBENCH),
+        (ID_IMPOSTER, IMPOSTER),
+    ] {
+        assert!(desk.entry(id, row));
+    }
+    assert!(desk.client(BENCH, ID_WORKBENCH));
+    desk
+}
+
+/// The same with Notes started from the launcher, as PID 5.
+fn with_notes() -> Desk {
+    let mut desk = started();
+    assert_eq!(tap(&mut desk, ENTER), Some(Effect::Start(ID_NOTES)));
+    assert!(desk.client(5, ID_NOTES));
+    desk
+}
+
+/// The same with Ticker started too, as PID 6, and in front.
+fn with_two() -> Desk {
+    let mut desk = with_notes();
+    tap(&mut desk, F11);
+    tap(&mut desk, DOWN);
+    assert_eq!(tap(&mut desk, ENTER), Some(Effect::Start(ID_TICKER)));
+    assert!(desk.client(6, ID_TICKER));
+    assert_eq!(desk.front(), Front::App(6));
+    desk
+}
+
+/// Every line that waits, as the budget lets them out.
+fn lines(copies: &mut Copies) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut now = 0;
+    while !copies.is_empty() {
+        while let Some(text) = copies.next(now) {
+            out.push(text.as_str().to_string());
+        }
+        now += 1000;
+    }
+    out
+}
+
+/// What a report of the frame adds to the log.
+fn report(desk: &mut Desk, bar: &Bar, shown: Option<(u64, u32)>) -> Vec<String> {
+    let mut copies = Copies::new("SK:DESKTOP");
+    desk.report(bar, shown, &mut copies);
+    lines(&mut copies)
+}
+
+#[test]
+fn the_first_frame_is_reported_row_by_row_then_the_launcher_the_front_and_the_bar() {
+    let mut desk = started();
+    let mut expected: Vec<&str> = ROWS.to_vec();
+    expected.extend([
+        "SK:DESKTOP:LAUNCHER rows=4 sel=0 focus=list details=0 filter=0",
+        "SK:DESKTOP:FRONT view=launcher pid=0 name=-",
+        "SK:DESKTOP:BAR band=normal running=1 grants=0 crashes=0 asking=0 debug=0 app=-",
+    ]);
+    assert_eq!(report(&mut desk, &Bar::default(), None), expected);
+}
+
+#[test]
+fn a_frame_that_shows_the_same_is_not_reported_again() {
+    let mut desk = started();
+    let mut copies = Copies::new("SK:DESKTOP");
+    desk.report(&Bar::default(), None, &mut copies);
+    assert_eq!(lines(&mut copies).len(), 7);
+    // The time of the bar is no line.
+    desk.report(&Bar { up_s: 9, ..Bar::default() }, None, &mut copies);
+    assert!(copies.is_empty());
+    // What the bar counts is.
+    desk.report(&Bar { grants: 1, crashes: 2, debug: true, up_s: 9 }, None, &mut copies);
+    assert_eq!(lines(&mut copies), ["SK:DESKTOP:BAR band=normal running=1 grants=1 crashes=2 asking=0 debug=1 app=-"]);
+}
+
+#[test]
+fn the_launcher_s_keys_are_reported_as_they_change_it() {
+    let mut desk = started();
+    let mut copies = Copies::new("SK:DESKTOP");
+    desk.report(&Bar::default(), None, &mut copies);
+    lines(&mut copies);
+    assert_eq!(tap(&mut desk, DOWN), None);
+    desk.report(&Bar::default(), None, &mut copies);
+    assert_eq!(lines(&mut copies), ["SK:DESKTOP:LAUNCHER rows=4 sel=1 focus=list details=0 filter=0"]);
+    // A filter leaves other rows, and each row that changed is a line.
+    assert_eq!(tap(&mut desk, u32::from(b'k')), None);
+    desk.report(&Bar::default(), None, &mut copies);
+    assert_eq!(
+        lines(&mut copies),
+        [
+            "SK:DESKTOP:ROW i=0 id=6 name=ticker access=none state=stopped",
+            "SK:DESKTOP:ROW i=1 id=36 name=workbench access=system state=running",
+            "SK:DESKTOP:LAUNCHER rows=2 sel=0 focus=list details=0 filter=1",
+        ]
+    );
+}
+
+#[test]
+fn enter_asks_for_the_selected_program_and_its_window_comes_to_the_front() {
+    let mut desk = started();
+    let mut copies = Copies::new("SK:DESKTOP");
+    desk.report(&Bar::default(), None, &mut copies);
+    lines(&mut copies);
+
+    assert_eq!(desk.key(down(ENTER)), Some(Effect::Start(ID_NOTES)));
+    assert_eq!(desk.key(up(ENTER)), None);
+    assert_eq!(desk.front(), Front::Launcher);
+    desk.report(&Bar::default(), None, &mut copies);
+    assert_eq!(lines(&mut copies), ["SK:DESKTOP:ROW i=0 id=4 name=notes access=none state=starting"]);
+    // A second Enter does not ask again.
+    assert_eq!(tap(&mut desk, ENTER), None);
+
+    assert!(desk.client(5, ID_NOTES));
+    assert_eq!(desk.front(), Front::App(5));
+    assert_eq!(desk.name_of(5), "notes");
+    desk.report(&Bar::default(), Some((5, 1)), &mut copies);
+    // No row and no launcher line while an app is in front; the frame's
+    // number comes last.
+    assert_eq!(
+        lines(&mut copies),
+        [
+            "SK:DESKTOP:FRONT view=app pid=5 name=notes",
+            "SK:DESKTOP:BAR band=normal running=2 grants=0 crashes=0 asking=0 debug=0 app=-",
+            "SK:DESKTOP:SHOWN pid=5 seq=1",
+        ]
+    );
+    desk.report(&Bar::default(), Some((5, 2)), &mut copies);
+    assert_eq!(lines(&mut copies), ["SK:DESKTOP:SHOWN pid=5 seq=2"]);
+}
+
+#[test]
+fn a_window_is_taken_once_for_a_pid() {
+    let mut desk = with_notes();
+    assert!(!desk.client(5, ID_TICKER));
+    assert!(!desk.client(0, ID_TICKER));
+    assert_eq!(desk.launcher().tiles().len(), 2);
+    assert_eq!(desk.name_of(77), "unknown");
+}
+
+#[test]
+fn a_key_goes_to_the_program_in_front_with_its_release() {
+    let mut desk = with_notes();
+    assert_eq!(desk.key(down(A)), Some(Effect::Key(5, down(A))));
+    assert_eq!(desk.key(up(A)), Some(Effect::Key(5, up(A))));
+    // The launcher's keys do nothing to the launcher now.
+    assert_eq!(desk.key(down(DOWN)), Some(Effect::Key(5, down(DOWN))));
+    assert_eq!(desk.launcher().selected(), 0);
+}
+
+#[test]
+fn f12_puts_the_workbench_in_front_and_its_leave_gives_the_front_back() {
+    let mut desk = with_notes();
+    assert_eq!(tap(&mut desk, F12), None);
+    assert_eq!(desk.front(), Front::Workbench);
+    // The Workbench has the whole screen: no row, no launcher line, no bar.
+    assert_eq!(
+        report(&mut desk, &Bar::default(), Some((BENCH, 3))),
+        ["SK:DESKTOP:FRONT view=workbench pid=4 name=workbench", "SK:DESKTOP:SHOWN pid=4 seq=3"]
+    );
+    assert_eq!(desk.key(down(A)), Some(Effect::Key(BENCH, down(A))));
+    assert_eq!(desk.key(up(A)), Some(Effect::Key(BENCH, up(A))));
+    // Only the Workbench can leave.
+    desk.leave(5);
+    assert_eq!(desk.front(), Front::Workbench);
+    desk.leave(BENCH);
+    assert_eq!(desk.front(), Front::App(5));
+    // And only from the front.
+    desk.leave(BENCH);
+    assert_eq!(desk.front(), Front::App(5));
+    tap(&mut desk, F11);
+    assert_eq!(desk.front(), Front::Launcher);
+    desk.leave(BENCH);
+    assert_eq!(desk.front(), Front::Launcher);
+}
+
+#[test]
+fn without_a_workbench_f12_does_nothing() {
+    let mut desk = Desk::new(false);
+    assert!(desk.entry(ID_NOTES, NOTES) && desk.entry(ID_WORKBENCH, WORKBENCH));
+    assert_eq!(tap(&mut desk, F12), None);
+    assert_eq!(desk.front(), Front::Launcher);
+    // The launcher works all the same.
+    assert_eq!(tap(&mut desk, ENTER), Some(Effect::Start(ID_NOTES)));
+    let lines = report(&mut desk, &Bar::default(), None);
+    assert!(lines.contains(&"SK:DESKTOP:ROW i=1 id=36 name=workbench access=system state=stopped".to_string()));
+    assert!(
+        lines.contains(&"SK:DESKTOP:BAR band=normal running=0 grants=0 crashes=0 asking=0 debug=0 app=-".to_string())
+    );
+}
+
+#[test]
+fn ctrl_f12_switches_the_theme_wherever_it_is_pressed() {
+    let mut desk = with_notes();
+    assert!(!desk.contrast());
+    assert_eq!(desk.key(event(F12, CTRL, STATE_DOWN)), Some(Effect::Theme));
+    assert_eq!(desk.key(event(F12, CTRL, STATE_UP)), None);
+    assert!(desk.contrast());
+    assert_eq!(desk.front(), Front::App(5), "it is not the Workbench's key");
+    let mut copies = Copies::new("SK:DESKTOP");
+    desk.report(&Bar::default(), None, &mut copies);
+    assert_eq!(lines(&mut copies).last().map(String::as_str), Some("SK:DESKTOP:THEME theme=contrast"));
+    assert_eq!(desk.key(event(F12, CTRL, STATE_DOWN)), Some(Effect::Theme));
+    desk.report(&Bar::default(), None, &mut copies);
+    assert_eq!(lines(&mut copies), ["SK:DESKTOP:THEME theme=normal"]);
+
+    // A desk that starts in Contrast+ reports no switch.
+    let mut desk = Desk::new(true);
+    assert!(desk.contrast());
+    assert!(!report(&mut desk, &Bar::default(), None).iter().any(|line| line.contains("THEME")));
+}
+
+#[test]
+fn the_release_of_a_key_does_not_follow_to_the_next_app() {
+    let mut desk = with_two();
+    assert_eq!(desk.key(down(A)), Some(Effect::Key(6, down(A))));
+    assert_eq!(desk.key(down(F9)), None);
+    assert_eq!(desk.front(), Front::App(5));
+    // Notes did not get the press, so it gets no release; Ticker is not in
+    // front, so it gets none either.
+    assert_eq!(desk.key(up(A)), None);
+    assert_eq!(desk.key(up(F9)), None);
+    assert_eq!(desk.key(down(A)), Some(Effect::Key(5, down(A))));
+}
+
+#[test]
+fn f9_and_alt_tab_go_round_the_apps_and_pass_the_workbench_by() {
+    let mut desk = with_two();
+    tap(&mut desk, F9);
+    assert_eq!(desk.front(), Front::App(5));
+    assert_eq!(desk.key(event(TAB, ALT, STATE_DOWN)), None);
+    assert_eq!(desk.front(), Front::App(6));
+    // Alt is let go before Tab: the app in front gets nothing of that Tab.
+    assert_eq!(desk.key(up(TAB)), None);
+    tap(&mut desk, F12);
+    tap(&mut desk, F9);
+    assert_eq!(desk.front(), Front::App(5), "from the Workbench the first app");
+    assert_eq!(report(&mut desk, &Bar::default(), None)[0], "SK:DESKTOP:FRONT view=app pid=5 name=notes");
+}
+
+#[test]
+fn the_keyboard_s_bytes_are_keys() {
+    let mut desk = started();
+    // Down, pressed and let go: E0 50, E0 D0.
+    for byte in [0xE0, 0x50, 0xE0, 0xD0] {
+        assert_eq!(desk.byte(byte), None);
+    }
+    assert_eq!(desk.launcher().selected(), 1);
+    // Enter: 1C, 9C.
+    assert_eq!(desk.byte(0x1C), Some(Effect::Start(ID_TICKER)));
+    assert_eq!(desk.byte(0x9C), None);
+    assert!(desk.client(6, ID_TICKER));
+    // `a`, held: the second make code is a repeat.
+    assert_eq!(desk.byte(0x1E), Some(Effect::Key(6, down(A))));
+    assert_eq!(desk.byte(0x1E), Some(Effect::Key(6, event(A, 0, 2))));
+    assert_eq!(desk.byte(0x9E), Some(Effect::Key(6, up(A))));
+    // F11: 57, D7.
+    assert_eq!((desk.byte(0x57), desk.byte(0xD7)), (None, None));
+    assert_eq!(desk.front(), Front::Launcher);
+}
+
+#[test]
+fn a_program_that_ended_gives_the_front_to_the_launcher() {
+    let mut desk = with_notes();
+    let mut copies = Copies::new("SK:DESKTOP");
+    desk.report(&Bar::default(), None, &mut copies);
+    lines(&mut copies);
+    assert_eq!(desk.key(down(A)), Some(Effect::Key(5, down(A))));
+    desk.gone(5, false);
+    assert_eq!(desk.front(), Front::Launcher);
+    // The key that is still down is not the launcher's.
+    assert_eq!(desk.key(event(A, 0, 2)), None);
+    assert_eq!(desk.launcher().filter(), "");
+    desk.report(&Bar::default(), None, &mut copies);
+    let mut expected: Vec<&str> = ROWS.to_vec();
+    expected.extend([
+        "SK:DESKTOP:LAUNCHER rows=4 sel=0 focus=list details=0 filter=0",
+        "SK:DESKTOP:FRONT view=launcher pid=0 name=-",
+        "SK:DESKTOP:BAR band=normal running=1 grants=0 crashes=0 asking=0 debug=0 app=-",
+    ]);
+    assert_eq!(lines(&mut copies), expected);
+}
+
+#[test]
+fn a_program_that_crashed_keeps_its_row_s_word_and_is_not_counted_as_running() {
+    let mut desk = started();
+    tap(&mut desk, DOWN);
+    tap(&mut desk, DOWN);
+    assert_eq!(tap(&mut desk, ENTER), Some(Effect::Start(ID_FAULTER)));
+    assert!(desk.client(7, ID_FAULTER));
+    desk.gone(7, true);
+    desk.set_crash(b"faulter", Crash { time_ms: 61_000, vector: 14, addr: 0x10 });
+    assert_eq!(desk.front(), Front::Launcher);
+    let lines = report(&mut desk, &Bar { crashes: 1, ..Bar::default() }, None);
+    assert!(lines.contains(&"SK:DESKTOP:ROW i=2 id=7 name=faulter access=none state=crashed".to_string()));
+    assert!(
+        lines.contains(&"SK:DESKTOP:BAR band=normal running=1 grants=0 crashes=1 asking=0 debug=0 app=-".to_string())
+    );
+    assert_eq!(desk.launcher().row(2).unwrap().crash.map(|crash| crash.vector), Some(14));
+}
+
+#[test]
+fn a_start_that_failed_is_a_stopped_row_again() {
+    let mut desk = started();
+    assert_eq!(tap(&mut desk, ENTER), Some(Effect::Start(ID_NOTES)));
+    desk.start_failed(ID_NOTES);
+    let lines = report(&mut desk, &Bar::default(), None);
+    assert_eq!(lines[0], ROWS[0]);
+    // And Enter asks again.
+    assert_eq!(tap(&mut desk, ENTER), Some(Effect::Start(ID_NOTES)));
+}
+
+#[test]
+fn a_program_that_was_not_asked_for_gets_a_tile_and_not_the_front() {
+    let mut desk = started();
+    assert!(desk.client(9, ID_IMPOSTER));
+    assert_eq!(desk.front(), Front::Launcher);
+    let lines = report(&mut desk, &Bar::default(), None);
+    assert_eq!(
+        lines.last().map(String::as_str),
+        Some("SK:DESKTOP:BAR band=normal running=2 grants=0 crashes=0 asking=0 debug=0 app=-")
+    );
+    // F9 shows it.
+    tap(&mut desk, F9);
+    assert_eq!(report(&mut desk, &Bar::default(), None)[0], "SK:DESKTOP:FRONT view=app pid=9 name=imposter");
+}
+
+#[test]
+fn the_files_a_program_reaches_are_its_row_s_access() {
+    let mut desk = with_notes();
+    desk.set_files(5, 1);
+    tap(&mut desk, F11);
+    let lines = report(&mut desk, &Bar { grants: 1, ..Bar::default() }, None);
+    assert_eq!(lines[0], "SK:DESKTOP:ROW i=0 id=4 name=notes access=files:1 state=running");
+    assert!(
+        lines.contains(&"SK:DESKTOP:BAR band=normal running=2 grants=1 crashes=0 asking=0 debug=0 app=-".to_string())
+    );
+}

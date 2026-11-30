@@ -1,9 +1,16 @@
 //! The rules of `desktop` and the Workbench as pure code (docs/12 section
-//! 3): no `unsafe`, no call into the kernel, tested on the host. This is its
-//! first part: where the bands of the first frame are.
+//! 3): no `unsafe`, no call into the kernel, tested on the host. The key
+//! decoder, every rectangle of the screens, the launcher and the shelf as a
+//! model, where a key goes, the text copies, and what `desktop` draws of its
+//! own.
 
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 
+pub mod copies;
+pub mod desk;
 pub mod keys;
+pub mod launcher;
 pub mod layout;
+pub mod route;
+pub mod view;

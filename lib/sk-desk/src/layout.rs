@@ -26,6 +26,20 @@ pub const LAUNCHER_ROWS: u32 = 6;
 /// The lines of the launcher's details.
 pub const DETAIL_LINES: u32 = 3;
 
+/// Where the top bar says that the Workbench shows registers: 26 cells
+/// after the first glyph of the bar, which leaves the system's name and 12
+/// cells for what is in front; 16 cells wide.
+const MARKER_CELL: u32 = 26;
+const MARKER_CELLS: u32 = 16;
+/// The width of a tile's place on the shelf, of which the last 8 pixels are
+/// the space to the next tile, and the height of a tile.
+pub const TILE_WIDTH: u32 = 160;
+pub const TILE_ROWS: u32 = 32;
+/// What the shelf keeps free of tiles: its label on the left, and on the
+/// right the padding, the 26 cells of its two keys and a space.
+const SHELF_LABEL: u32 = 96;
+const SHELF_KEYS: u32 = PADDING + 26 * 8 + 24;
+
 /// The width of the request sheet.
 pub const SHEET_WIDTH: u32 = 640;
 /// The height of the sheet's band.
@@ -127,6 +141,31 @@ impl Layout {
     pub fn strip(&self) -> Rect {
         let rows = ROW.min(self.app.h);
         Rect::new(self.app.x, self.app.bottom() - rows, self.app.w, rows)
+    }
+
+    /// Where the top bar says that the Workbench shows registers.
+    pub fn marker(&self) -> Rect {
+        let x = self.top_bar.x.saturating_add(PADDING + MARKER_CELL * 8);
+        Rect::new(x, self.top_bar.y.saturating_add(8), MARKER_CELLS * 8, 16)
+    }
+
+    /// The part of the shelf that has the tiles.
+    pub fn tiles(&self) -> Rect {
+        let x = self.shelf.x.saturating_add(SHELF_LABEL);
+        let right = self.shelf.right().saturating_sub(SHELF_KEYS).max(x);
+        Rect::new(x, self.shelf.y + (SHELF_ROWS - TILE_ROWS) / 2, right - x, TILE_ROWS)
+    }
+
+    /// How many tiles the shelf has places for.
+    pub fn tile_count(&self) -> u32 {
+        self.tiles().w / TILE_WIDTH
+    }
+
+    /// The tile at place `index` from the left; `None` beyond the places.
+    pub fn tile(&self, index: u32) -> Option<Rect> {
+        let tiles = self.tiles();
+        let fits = index < self.tile_count();
+        fits.then(|| Rect::new(tiles.x + index * TILE_WIDTH, tiles.y, TILE_WIDTH - 8, TILE_ROWS))
     }
 
     /// The launcher, in the middle of the app area. On a screen that does
