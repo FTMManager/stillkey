@@ -100,3 +100,10 @@ fn the_registry_is_the_five_rows_of_the_specification() {
     assert_eq!(launcher::row_of_image(b"bin/shell"), None);
     assert_eq!(launcher::row_of_image(b""), None);
 }
+
+#[test]
+fn what_the_desktop_may_ask_for_is_listed_and_of_class_app() {
+    let startable: Vec<bool> = (0..6).map(launcher::startable).collect();
+    assert_eq!(startable, [true, true, true, false, false, false]);
+    assert!(!launcher::startable(u32::MAX));
+}

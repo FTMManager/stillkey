@@ -9,6 +9,8 @@ use core::cell::UnsafeCell;
 use core::fmt;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+pub mod window;
+
 pub use stillkey_abi as abi;
 use stillkey_abi::diag::{AuditNote, FileStat};
 use stillkey_abi::msg::{MAX_MESSAGE, Msg};

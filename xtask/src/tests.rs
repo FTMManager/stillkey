@@ -269,7 +269,7 @@ const M3_CRATES: [&str; 7] =
 
 /// The entries of `BOOTFS.IMG`: those of Milestone 3 (docs/11 section 7)
 /// and what stage 4a has added so far (docs/12 section 5).
-const M3_ENTRIES: usize = 36;
+const M3_ENTRIES: usize = 37;
 
 /// The types `libstill` has for the handle of a file and of a directory.
 const HANDLE_TYPES: [&str; 2] = ["File", "Dir"];

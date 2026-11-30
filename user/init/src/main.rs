@@ -7,6 +7,7 @@
 #![no_std]
 #![no_main]
 
+use libstill::abi::launcher::{self, REGISTRY};
 use libstill::abi::msg::{
     EVENT_FLOOD_IN_PLACE, EVENT_KILL_BROKER, EVENT_REVOKE_WELCOME, LAUNCH_DESKTOP, LAUNCH_SELF_TEST, MAX_MESSAGE, Msg,
     SCENARIO_M3, SCENARIO_M3_BROKERKILL, SCENARIO_M3_BROKERLOOP, SCENARIO_M3_DUP, SCENARIO_M3_PROBER, SCENARIO_M4,
@@ -16,7 +17,7 @@ use libstill::abi::rights::{EXECUTE, GRANT, INSPECT, LOOKUP, MAP, READ, TRANSFER
 use libstill::abi::signals::{EXITED, PEER_CLOSED, READABLE};
 use libstill::abi::{DEADLINE_NEVER, FIRST_HANDLE, HandleItem, Status, WaitItem, actor};
 use libstill::{
-    Dir, channel_create, channel_read, exit, file_stat, handle_close, handle_duplicate, out, process_kill,
+    Dir, Handle, channel_create, channel_read, exit, file_stat, handle_close, handle_duplicate, out, process_kill,
     process_spawn, recv, send, wait, wait_many,
 };
 
@@ -39,7 +40,8 @@ const RESTARTS_MAX: u32 = 5;
 /// What a program is to `init`, which decides what its launch message brings.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Role {
-    /// Its end of a request channel, when `permd` runs.
+    /// Its end of a request channel, when `permd` runs, and beside the
+    /// desktop its end of a window channel (docs/12 section 9.1).
     App,
     /// A `Diag` handle that reads the system's diagnostics.
     Inspector,
@@ -51,6 +53,9 @@ enum Role {
     /// The framebuffer, the keyboard, a `Diag` to read, and the deciding
     /// end of the prompt channel (docs/12 section 8.5).
     Desktop,
+    /// Its end of a window channel, a `Diag` to read, the other end of the
+    /// grant-admin channel and its end of a process-control channel.
+    Workbench,
 }
 
 #[derive(Clone, Copy)]
@@ -87,6 +92,7 @@ const SHELL: Program = program("bin/shell", Role::Shell);
 const DESKTOP: Program = program("bin/desktop", Role::Desktop);
 /// `permd` beside the desktop: who answered is the desktop's prompt (D-S-11).
 const PERMD_DESKTOP: Program = Program { flags: LAUNCH_DESKTOP, ..PERMD };
+const WORKBENCH: Program = program(REGISTRY[launcher::WORKBENCH as usize].image, Role::Workbench);
 
 /// A row of the table: the `test=` word that selects it, the scenario its
 /// launch messages name, the programs it starts, in this order, and those
@@ -100,8 +106,9 @@ struct Row {
 }
 
 /// The desktop (docs/12 section 9.1): `permd` has no policy, and a person
-/// decides at the prompt.
-const DESKTOP_RUN: &[Program] = &[PERMD_DESKTOP, DESKTOP];
+/// decides at the prompt. The Workbench comes last: its window is what the
+/// desktop's first frame waits for.
+const DESKTOP_RUN: &[Program] = &[PERMD_DESKTOP, DESKTOP, WORKBENCH];
 
 /// Runs without a `test=` word that names a row.
 const DEFAULT: Row = Row { name: "default", scenario: SCENARIO_NONE, programs: DESKTOP_RUN, later: &[] };
@@ -246,6 +253,13 @@ struct Init {
     /// Beside the desktop: the other end of the grant-admin channel, which
     /// waits here for the Workbench; 0 when there is none.
     for_workbench: u32,
+    /// `init`'s end of the process-control channel, once the Workbench has
+    /// the other; 0 before. Nothing is read from it yet.
+    control: u32,
+    /// The registry id of each row of the launcher registry whose image is
+    /// in the boot filesystem, once the desktop was told (docs/12 section
+    /// 8.5).
+    names: [Option<u32>; REGISTRY.len()],
     /// Where `permd` is among the children, once it was started.
     permd: Option<usize>,
     /// The handle to the process of the `permd` that runs; 0 when none does.
@@ -266,14 +280,30 @@ impl Init {
         self.permd.map(|index| self.children[index].channel).filter(|&channel| channel != 0)
     }
 
+    /// `init`'s end of the desktop's bootstrap channel, while the desktop
+    /// runs.
+    fn desktop_channel(&self) -> Option<u32> {
+        let desktop = |child: &&Child| child.role == Role::Desktop && child.channel != 0;
+        self.children[..self.count].iter().find(desktop).map(|child| child.channel)
+    }
+
     /// A second handle to the diagnostics, to hand on with `rights`.
     fn diag_with(&self, rights: u32) -> Result<u32, Failed> {
         handle_duplicate(self.diag, rights | TRANSFER).map_err(|status| ("duplicate", status))
     }
 
     /// Makes what goes with the launch message of a program in `role`, in
-    /// the order of docs/11 section 8.11. Gives how many handles that is.
-    fn gifts(&mut self, role: Role, pid: u64, registry_id: u32, items: &mut [HandleItem; 4]) -> Result<usize, Failed> {
+    /// the order of docs/11 section 8.11 and docs/12 section 8.5. `desktop`
+    /// is the channel to the desktop, while it runs. Gives how many handles
+    /// that is.
+    fn gifts(
+        &mut self,
+        role: Role,
+        pid: u64,
+        registry_id: u32,
+        desktop: Option<u32>,
+        items: &mut [HandleItem; 4],
+    ) -> Result<usize, Failed> {
         let channel = || channel_create().map_err(|status| ("channel", status));
         match role {
             Role::Inspector => {
@@ -318,13 +348,63 @@ impl Init {
                 ];
                 Ok(4)
             }
-            Role::App => match self.connect(pid, registry_id)? {
-                Some(request) => {
-                    items[0] = HandleItem { handle: request, rights: BOTH_WAYS };
-                    Ok(1)
+            Role::Workbench => {
+                // The Workbench comes after the desktop in a row. Whatever
+                // can fail comes before the desktop is told of the window.
+                let desktop = desktop.filter(|_| self.for_workbench != 0).ok_or(("order", Status::InvalidArgs))?;
+                let diag = Handle::of(self.diag_with(INSPECT)?);
+                let (control, theirs) = channel()?;
+                let (control, theirs) = (Handle::of(control), Handle::of(theirs));
+                let window = self.window(desktop, pid, registry_id)?;
+                if self.control != 0 {
+                    handle_close(self.control);
                 }
-                None => Ok(0),
-            },
+                self.control = control.release();
+                *items = [
+                    HandleItem { handle: window, rights: BOTH_WAYS },
+                    HandleItem { handle: diag.release(), rights: INSPECT },
+                    HandleItem { handle: core::mem::take(&mut self.for_workbench), rights: BOTH_WAYS },
+                    HandleItem { handle: theirs.release(), rights: BOTH_WAYS },
+                ];
+                Ok(4)
+            }
+            Role::App => {
+                let mut count = 0;
+                if let Some(request) = self.connect(pid, registry_id)? {
+                    items[count] = HandleItem { handle: request, rights: BOTH_WAYS };
+                    count += 1;
+                }
+                Ok(count)
+            }
+        }
+    }
+
+    /// A window channel for the program `pid`: the desktop is sent the
+    /// serving end, and the other end is for the program.
+    fn window(&self, desktop: u32, pid: u64, registry_id: u32) -> Result<u32, Failed> {
+        let (window, serving) = channel_create().map_err(|status| ("channel", status))?;
+        let end = HandleItem { handle: serving, rights: BOTH_WAYS };
+        match send(desktop, &Msg::NewClient { pid, registry_id }, &[end]) {
+            Status::Ok => Ok(window),
+            status => {
+                handle_close(serving);
+                handle_close(window);
+                Err(("window", status))
+            }
+        }
+    }
+
+    /// Tells the desktop, on its channel, the registry id of every row of
+    /// the launcher registry whose image is in the boot filesystem. This
+    /// comes before any `NewClient` (docs/12 section 8.5).
+    fn name_rows(&mut self, desktop: u32) {
+        for (row, entry) in REGISTRY.iter().enumerate() {
+            let stat = self.root.file(entry.image.as_bytes(), READ).and_then(|file| file_stat(file.value()));
+            let Ok(stat) = stat else {
+                continue;
+            };
+            self.names[row] = Some(stat.entry);
+            let _ = send(desktop, &Msg::Entry { registry_id: stat.entry, row: row as u32 }, &[]);
         }
     }
 
@@ -388,14 +468,19 @@ impl Init {
             self.permd_process = process;
         }
 
+        let desktop = self.desktop_channel();
         let mut items = [HandleItem::default(); 4];
-        let count = self.gifts(program.role, pid, registry_id, &mut items)?;
-        let launch = Msg::Launch { scenario: self.scenario, flags: program.flags, registry_id };
+        let count = self.gifts(program.role, pid, registry_id, desktop, &mut items)?;
+        let flags = program.flags;
+        let launch = Msg::Launch { scenario: self.scenario, flags, registry_id };
         match send(mine, &launch, &items[..count]) {
             Status::Ok => {
                 match program.role {
                     Role::Shell => self.console = 0,
-                    Role::Desktop => (self.screen, self.input) = (0, 0),
+                    Role::Desktop => {
+                        (self.screen, self.input) = (0, 0);
+                        self.name_rows(mine);
+                    }
                     _ => {}
                 }
                 Ok(())
@@ -417,12 +502,20 @@ impl Init {
     /// Starts the program and says so when that fails in a way the kernel's
     /// log does not explain.
     fn launch(&mut self, program: &Program) {
-        match self.start(program) {
-            // An image the kernel refuses: its `SPAWN_REFUSED` line says why.
-            Ok(()) | Err(("spawn", Status::InvalidArgs)) => {}
-            Err((step, status)) => {
-                out!("SK:INIT:FAILED path={} step={} status={}", program.path, step, status.name())
-            }
+        let Err((step, status)) = self.start(program) else {
+            return;
+        };
+        // An image the kernel refuses: its `SPAWN_REFUSED` line says why.
+        if (step, status) != ("spawn", Status::InvalidArgs) {
+            out!("SK:INIT:FAILED path={} step={} status={}", program.path, step, status.name());
+        }
+        // The desktop draws its first frame when it knows of the Workbench's
+        // window, or that there is none (docs/12 section 8.5).
+        if program.role == Role::Workbench
+            && let Some(desktop) = self.desktop_channel()
+        {
+            let registry_id = self.names[launcher::WORKBENCH as usize].unwrap_or(u32::MAX);
+            let _ = send(desktop, &Msg::StartFailed { registry_id, status: status as u32 }, &[]);
         }
     }
 
@@ -630,6 +723,8 @@ fn main() -> i32 {
         desktop: for_desktop(row),
         for_shell: None,
         for_workbench: 0,
+        control: 0,
+        names: [None; REGISTRY.len()],
         permd: None,
         permd_process: 0,
         restarts: 0,

@@ -87,3 +87,9 @@ pub fn row(index: u32) -> Option<&'static Row> {
 pub fn row_of_image(path: &[u8]) -> Option<u32> {
     REGISTRY.iter().position(|row| row.image.as_bytes() == path).map(|index| index as u32)
 }
+
+/// Whether `init` starts the row at `index` when the desktop asks for it:
+/// it is listed and of class App (docs/12 section 8.5).
+pub fn startable(index: u32) -> bool {
+    row(index).is_some_and(|row| row.listed && !row.system)
+}
