@@ -849,3 +849,31 @@ fn in_debug_mode_the_trusted_band_carries_the_marker_on_a_ground_of_its_own() {
     assert!(text_at(&canvas, 224, 8, "Debug: registers", amber));
     assert_eq!(count_in(&canvas, Rect::new(356, 0, 44, 32), void), 0);
 }
+
+#[test]
+fn a_screen_that_is_too_small_is_void_with_one_line_in_its_middle() {
+    let line = "This screen is too small for the desktop";
+    assert_eq!(view::TOO_SMALL, line);
+    let long = 8 * line.len() as u32;
+    for theme in THEMES {
+        for (width, height) in [(800, 600), (1000, 700), (640, 480)] {
+            let mut bytes = picture(width, height);
+            let mut canvas = Canvas::new(&mut bytes, width, height).unwrap();
+            view::too_small(&mut canvas, theme);
+            let (void, ink) = (theme.rgb(Token::Void), theme.rgb(Token::Text));
+            let (x, y) = ((width - long) / 2, (height - 16) / 2);
+            assert!(text_at(&canvas, x, y, line, ink), "{theme:?} {width}x{height}");
+            // Everything else is the ground.
+            let all = Rect::new(0, 0, width, height);
+            let inked = count_in(&canvas, all, ink);
+            assert_eq!(inked + count_in(&canvas, all, void), (width * height) as usize, "{theme:?} {width}x{height}");
+            assert_eq!(count_in(&canvas, Rect::new(x, y, long, 16), ink), inked);
+        }
+    }
+
+    // A screen narrower than the line shows the line's beginning.
+    let mut bytes = picture(200, 100);
+    let mut canvas = Canvas::new(&mut bytes, 200, 100).unwrap();
+    view::too_small(&mut canvas, Theme::Normal);
+    assert!(text_at(&canvas, 0, 42, "This screen is too small", Theme::Normal.rgb(Token::Text)));
+}

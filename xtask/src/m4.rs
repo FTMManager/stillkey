@@ -1,13 +1,15 @@
 //! The tests of the desktop (docs/12 section 10): `m4`, the walkthrough,
 //! which `m4-contrast` and `m4-debug` run in the other theme and in debug
-//! mode, `m4-twogrants`, `m4-imposter`, `m4-wbprobe` and `m4-desktopkill`.
+//! mode, `m4-twogrants`, `m4-imposter`, `m4-wbprobe`, `m4-desktopkill` and
+//! `m4-mode`.
 
 use std::fs;
 use std::path::Path;
 
 use sk_desk::layout::Layout;
-use sk_ui::Rect;
+use sk_desk::view;
 use sk_ui::tokens::{BASE, CYAN, Theme, Token, VOID};
+use sk_ui::{Canvas, Rect};
 
 use crate::build::Artifacts;
 use crate::follow::whole;
@@ -1318,6 +1320,84 @@ pub fn wbprobe_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), Str
     walked(o, art, round, name, "test=m4-wbprobe", WBPROBE, &look, &check_probe)
 }
 
+/// `m4-mode`: the first frame at the size that `mode=` asks the loader for.
+const MODE_WALK: &[Step] = &[Step {
+    keys: &[],
+    lines: &[
+        Line::Kernel("SK:KERNEL:FB owner=user pid="),
+        Line::Program(DESKTOP, "SK:DESKTOP:READY mode=1024x768 theme=normal debug=0"),
+        Line::Program(DESKTOP, "SK:DESKTOP:ROW i=3 "),
+        Line::Program(DESKTOP, "SK:DESKTOP:LAUNCHER rows=4 sel=0 focus=list details=0 filter=0"),
+        FRONT_LAUNCHER,
+        Line::Program(DESKTOP, "SK:DESKTOP:BAR band=normal running=1 grants=0 crashes=0 asking=0 debug=0 app=-"),
+    ],
+    shot: Some("launcher"),
+}];
+
+/// What the desktop writes on a screen it is not drawn on.
+const TOO_SMALL_LINE: &str = "SK:DESKTOP:TOO_SMALL mode=800x600";
+
+/// The second boot of `m4-mode`: a mode smaller than the desktop is drawn
+/// on.
+const SMALL_WALK: &[Step] =
+    &[Step { keys: &[], lines: &[Line::Program(DESKTOP, TOO_SMALL_LINE)], shot: Some("too-small") }];
+
+/// A screenshot of a boot in another mode is of that mode's size.
+fn sized(picture: &screen::Picture<'_>, width: usize, height: usize) -> Result<(), String> {
+    if (picture.width, picture.height) != (width, height) {
+        let (w, h) = (picture.width, picture.height);
+        return Err(format!("the screenshot is {w}x{h}, and the mode asked for is {width}x{height}"));
+    }
+    Ok(())
+}
+
+/// The first frame at 1024x768: a picture of that size, which shows what
+/// the first frame shows at any size.
+fn check_mode_shot(name: &str, picture: &screen::Picture<'_>) -> Result<(), String> {
+    sized(picture, 1024, 768)?;
+    check_shot(PLAIN, name, picture)
+}
+
+/// What `sk_desk` draws on a screen of this size that is too small for the
+/// desktop, three bytes for each pixel.
+fn too_small(width: u32, height: u32) -> Result<Vec<u8>, String> {
+    let mut bytes = vec![0u8; width as usize * height as usize * 4];
+    let mut canvas = Canvas::new(&mut bytes, width, height).ok_or("a screen without pixels")?;
+    view::too_small(&mut canvas, Theme::Normal);
+    Ok(bytes.chunks_exact(4).flat_map(|pixel| [pixel[0], pixel[1], pixel[2]]).collect())
+}
+
+/// The screen of the boot at 800x600: of that size, and pixel for pixel
+/// what `sk_desk` draws for it.
+fn check_small_shot(_: &str, picture: &screen::Picture<'_>) -> Result<(), String> {
+    sized(picture, 800, 600)?;
+    screen::check_same(picture, &too_small(800, 600)?)
+}
+
+/// On a screen that is too small the desktop writes one line, and no other:
+/// it has no first frame, no launcher and no bar.
+fn check_small(lines: &[String]) -> Result<(), String> {
+    let texts = texts_of(lines, DESKTOP);
+    if texts != [TOO_SMALL_LINE] {
+        return Err(format!(
+            "on a screen that is too small the desktop writes `{TOO_SMALL_LINE}` and no other line: {texts:?}"
+        ));
+    }
+    Ok(())
+}
+
+/// `m4-mode` (docs/12 section 10; D-W-14): `mode=1024x768` makes the loader
+/// change the mode, and the desktop's first frame is of that size.
+pub fn mode_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String> {
+    walked(o, art, round, "m4-mode", "test=m4-mode mode=1024x768", MODE_WALK, &check_mode_shot, &check_rows)
+}
+
+/// The second boot of `m4-mode`: at 800x600 the desktop says that the screen
+/// is too small, on the screen and in its one line, and stays.
+pub fn small_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String> {
+    walked(o, art, round, "m4-mode-small", "test=m4-mode mode=800x600", SMALL_WALK, &check_small_shot, &check_small)
+}
+
 /// The lines of the kernel's banner: from `PANIC_BEGIN` to `PANIC_END`.
 fn banner(lines: &[String]) -> Result<&[String], String> {
     let begin = lines.iter().position(|line| line.starts_with("SK:KERNEL:PANIC_BEGIN"));
@@ -2379,5 +2459,89 @@ mod tests {
         let lines: Vec<Line> = WBPROBE.iter().flat_map(|step| step.lines.iter().copied()).collect();
         assert_eq!(lines.last(), Some(&Line::Program(BENCH, "SK:WORKBENCH:PROBE ")));
         assert!(lines.contains(&Line::Kernel("SK:KERNEL:CRASH pid=5 name=faulter ")));
+    }
+
+    // ---- m4-mode ----------------------------------------------------------
+
+    fn picture_of(width: usize, height: usize, rgb: &[u8]) -> screen::Picture<'_> {
+        screen::Picture { width, height, rgb }
+    }
+
+    #[test]
+    fn a_screenshot_of_another_mode_must_be_of_that_mode_s_size() {
+        let rgb = vec![0u8; 1024 * 768 * 3];
+        sized(&picture_of(1024, 768, &rgb), 1024, 768).unwrap();
+        let said = sized(&picture_of(768, 1024, &rgb), 1024, 768).unwrap_err();
+        assert!(said.contains("768x1024") && said.contains("1024x768"), "{said}");
+        // The first frame of `m4-mode`: a picture of the mode the firmware starts in is refused for its size.
+        let large = vec![0u8; 1280 * 800 * 3];
+        assert!(check_mode_shot("launcher", &picture_of(1280, 800, &large)).unwrap_err().contains("1280x800"));
+        // One of the right size is looked at: a black one is refused for what it shows.
+        assert!(!check_mode_shot("launcher", &picture_of(1024, 768, &rgb)).unwrap_err().contains("1024x768"));
+    }
+
+    #[test]
+    fn the_screen_that_is_too_small_is_what_sk_desk_draws_for_it_and_nothing_else() {
+        let drawn = too_small(800, 600).unwrap();
+        check_small_shot("too-small", &picture_of(800, 600, &drawn)).unwrap();
+        // The line is on it, in the colour of text, on the ground.
+        let text = Theme::Normal.rgb(Token::Text).to_be_bytes();
+        let inked = drawn.chunks_exact(3).filter(|pixel| *pixel == &text[1..]).count();
+        let void = drawn.chunks_exact(3).filter(|pixel| *pixel == &VOID.to_be_bytes()[1..]).count();
+        assert!(inked > 0 && inked + void == 800 * 600, "{inked} {void}");
+        // One pixel of another colour, a screen of another size, an empty one.
+        let mut spotted = drawn.clone();
+        spotted[0] ^= 0xFF;
+        assert!(
+            check_small_shot("too-small", &picture_of(800, 600, &spotted)).unwrap_err().contains("1 pixel(s) differ")
+        );
+        let other = too_small(1024, 768).unwrap();
+        assert!(check_small_shot("too-small", &picture_of(1024, 768, &other)).unwrap_err().contains("1024x768"));
+        let ground = vec![0u8; 800 * 600 * 3];
+        assert!(check_small_shot("too-small", &picture_of(800, 600, &ground)).is_err());
+    }
+
+    #[test]
+    fn on_a_screen_that_is_too_small_the_desktop_writes_its_one_line_and_no_other() {
+        check_small(&log(&[TOO_SMALL_LINE])).unwrap();
+        for odd in [
+            &[][..],
+            &[TOO_SMALL_LINE, TOO_SMALL_LINE],
+            &[READY_LINE],
+            &[TOO_SMALL_LINE, READY_LINE],
+            &[TOO_SMALL_LINE, LAUNCHER_LINE],
+            &["SK:DESKTOP:TOO_SMALL mode=1024x768"],
+            &["SK:DESKTOP:TOO_SMALL mode=800x600 theme=normal"],
+        ] {
+            assert!(check_small(&log(odd)).unwrap_err().contains("too small"), "{odd:?}");
+        }
+    }
+
+    #[test]
+    fn the_walks_of_the_mode_wait_for_the_size_they_ask_for() {
+        let texts = |steps: &[Step]| -> Vec<&'static str> {
+            let lines = steps.iter().flat_map(|step| step.lines.iter());
+            lines.filter_map(|line| if let Line::Program(_, text) = line { Some(*text) } else { None }).collect()
+        };
+        assert!(texts(MODE_WALK).contains(&"SK:DESKTOP:READY mode=1024x768 theme=normal debug=0"));
+        assert_eq!(texts(SMALL_WALK), ["SK:DESKTOP:TOO_SMALL mode=800x600"]);
+        assert!(MODE_WALK.iter().chain(SMALL_WALK).all(|step| step.keys.is_empty() && step.shot.is_some()));
+    }
+
+    #[test]
+    fn the_expect_files_of_the_mode_name_the_command_line_and_the_loader_s_mode() {
+        for (name, cmdline, mode) in [
+            ("m4-mode", "test=m4-mode mode=1024x768", "mode=1024x768 stride=1024 "),
+            ("m4-mode-small", "test=m4-mode mode=800x600", "mode=800x600 stride=800 "),
+        ] {
+            let path = workspace_root().join("tests").join(format!("{name}.expect"));
+            let file = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            let has = |line: String| file.lines().any(|have| have == line);
+            assert!(has(format!("SK:LOADER:CMDLINE len={}", cmdline.len())), "{name}");
+            assert!(has(format!("SK:KERNEL:CMDLINE \"{cmdline}\"")), "{name}");
+            assert!(has(format!("SK:LOADER:GOP {mode}format=bgrx")), "{name}");
+            assert!(has("SK:APP:OUT pid=1 name=init | SK:INIT:SCENARIO name=m4-mode programs=3".to_string()), "{name}");
+            assert!(has("!SK:LOADER:GOP mode=1280x800".to_string()) && has("!PANIC".to_string()), "{name}");
+        }
     }
 }

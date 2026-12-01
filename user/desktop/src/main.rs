@@ -24,7 +24,7 @@ use libstill::{
 use sk_desk::copies::Copies;
 use sk_desk::desk::{Bar, Desk, Effect};
 use sk_desk::launcher::{Crash, Front};
-use sk_desk::layout::Layout;
+use sk_desk::layout::{self, Layout};
 use sk_desk::view::{self, Asked};
 use sk_ui::tokens::Theme;
 use sk_ui::{Canvas, Order, PIXEL, Rect, Target};
@@ -835,10 +835,34 @@ impl Desktop {
     }
 }
 
+/// A screen the desktop is not drawn on (docs/12 section 4): it says so on
+/// the screen and in one line, and does nothing more. It is not ready, reads
+/// no key and answers nobody. What `init` sends is taken and kept, so that
+/// neither `init` nor a program that waits for this one meets a closed end.
+fn too_small(mut screen: Screen, record: &ScreenRecord, theme: Theme) -> Failed {
+    view::too_small(&mut screen.canvas, theme);
+    let all = screen.canvas.bounds();
+    if !screen.out(all) {
+        return ("screen", Status::InvalidArgs);
+    }
+    out!("SK:DESKTOP:TOO_SMALL mode={}x{}", record.width, record.height);
+    loop {
+        let mut bytes = [0u8; MAX_MESSAGE];
+        let mut handles = [0u32; 4];
+        if let Err(failed) = recv(BOOTSTRAP, &mut bytes, &mut handles) {
+            return ("init", failed.status);
+        }
+    }
+}
+
 fn run() -> Result<core::convert::Infallible, Failed> {
     let gifts = launch()?;
     let record = mode(gifts.diag)?;
     let screen = Screen::open(gifts.screen, &record)?;
+    if !layout::fits(record.width, record.height) {
+        let theme = if gifts.flags & LAUNCH_CONTRAST != 0 { Theme::Contrast } else { Theme::Normal };
+        return Err(too_small(screen, &record, theme));
+    }
     let State { desk, copies } = STATE.take().ok_or(("state", Status::InvalidArgs))?;
     let (contrast, debug) = (gifts.flags & LAUNCH_CONTRAST != 0, gifts.flags & LAUNCH_DEBUG != 0);
     if contrast {

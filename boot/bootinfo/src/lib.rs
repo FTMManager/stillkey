@@ -10,6 +10,7 @@
 
 pub mod convert;
 pub mod fb;
+pub mod mode;
 pub mod validate;
 
 pub use validate::{Accepted, Reject, check_block, validate};

@@ -194,7 +194,7 @@ fn run() -> Result<Infallible, Stop> {
     log!("SK:LOADER:KERNEL_LOADED phys={:#x} pages={}", loaded.image_phys, loaded.image_pages);
 
     // ---- Step 6: graphics mode and ACPI pointer ----
-    let framebuffer = gop::capture();
+    let framebuffer = gop::capture(cmdline);
     match &framebuffer {
         Some(fb) => log!(
             "SK:LOADER:GOP mode={}x{} stride={} format={} fb={:#x} size={:#x}",

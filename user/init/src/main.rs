@@ -12,7 +12,8 @@ use libstill::abi::msg::{
     EVENT_FLOOD_IN_PLACE, EVENT_KILL_BROKER, EVENT_REVOKE_WELCOME, LAUNCH_CONTRAST, LAUNCH_DEBUG, LAUNCH_DESKTOP,
     LAUNCH_PROBE, LAUNCH_SELF_TEST, LAUNCH_WINDOW, MAX_MESSAGE, Msg, SCENARIO_M3, SCENARIO_M3_BROKERKILL,
     SCENARIO_M3_BROKERLOOP, SCENARIO_M3_DUP, SCENARIO_M3_PROBER, SCENARIO_M4, SCENARIO_M4_CONTRAST, SCENARIO_M4_DEBUG,
-    SCENARIO_M4_DESKTOPKILL, SCENARIO_M4_IMPOSTER, SCENARIO_M4_TWOGRANTS, SCENARIO_M4_WBPROBE, SCENARIO_NONE,
+    SCENARIO_M4_DESKTOPKILL, SCENARIO_M4_IMPOSTER, SCENARIO_M4_MODE, SCENARIO_M4_TWOGRANTS, SCENARIO_M4_WBPROBE,
+    SCENARIO_NONE,
 };
 use libstill::abi::rights::{EXECUTE, GRANT, INSPECT, INSPECT_REGISTERS, LOOKUP, MAP, READ, TRANSFER, WRITE};
 use libstill::abi::signals::{EXITED, PEER_CLOSED, READABLE};
@@ -130,6 +131,8 @@ const ROWS: &[Row] = &[
     },
     // `init` ends the desktop once its first frame is on the screen.
     Row { name: "m4-desktopkill", scenario: SCENARIO_M4_DESKTOPKILL, programs: DESKTOP_RUN, later: &[] },
+    // The desktop in the mode that `mode=` asks the loader for (docs/12 section 10).
+    Row { name: "m4-mode", scenario: SCENARIO_M4_MODE, programs: DESKTOP_RUN, later: &[] },
     SHELL_RUN,
     Row { name: "m3", scenario: SCENARIO_M3, programs: GRANT_RUN, later: &[] },
     Row { name: "m3-dup", scenario: SCENARIO_M3_DUP, programs: GRANT_RUN, later: &[] },

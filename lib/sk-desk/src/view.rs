@@ -389,6 +389,19 @@ pub fn trusted_bar(canvas: &mut Canvas, theme: Theme, layout: &Layout, name: &st
     });
 }
 
+/// What a screen says on which the desktop is not drawn (docs/12 section 4).
+pub const TOO_SMALL: &str = "This screen is too small for the desktop";
+
+/// A screen on which the desktop is not drawn: `void`, and one line in its
+/// middle.
+pub fn too_small(canvas: &mut Canvas, theme: Theme) {
+    let screen = canvas.bounds();
+    canvas.fill(screen, theme.rgb(Token::Void));
+    let x = screen.w.saturating_sub(Size::Body.of(TOO_SMALL)) / 2;
+    let y = screen.h.saturating_sub(Size::Body.height()) / 2;
+    canvas.text(x, y, Size::Body, theme.rgb(Token::Text), TOO_SMALL);
+}
+
 /// What a sheet asks.
 #[derive(Clone, Copy, Debug)]
 pub struct Asked<'a> {

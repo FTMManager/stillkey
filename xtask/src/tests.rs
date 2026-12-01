@@ -19,7 +19,7 @@ pub const NAMES: &str =
      m2-unit, m2-repro, m2-screen, m2-hello, m2-crash, m2-preempt, m2-prober, m2-kwrite, m2-kexec, m2-badfs, \
      m2, m3-unit, m3-grant, m3-dup, m3-prober, m3-brokerkill, m3-brokerloop, m3-table, m3-initexit, m3-shell, \
      m3-frames, m3, m4-nokbd, m4-walk, m4-contrast, m4-debug, m4-twogrants, m4-imposter, m4-wbprobe, \
-     m4-desktopkill, m4 or \
+     m4-desktopkill, m4-mode, m4 or \
      all";
 
 pub struct TestOpts {
@@ -92,6 +92,7 @@ pub fn run(name: &str, o: &TestOpts) -> Result<(), String> {
         "m4-imposter" => boots(&[m4::imposter_boot]),
         "m4-wbprobe" => boots(&[m4::wbprobe_boot]),
         "m4-desktopkill" => boots(&[m4::desktopkill_boot]),
+        "m4-mode" => boots(&[m4::mode_boot, m4::small_boot]),
         "m1" => check::require_present().and_then(|_| m1_suite(o)),
         "m2" => check::require_present().and_then(|_| m2_suite(o)),
         "m3" => check::require_present().and_then(|_| m3_suite(o)),
@@ -428,7 +429,7 @@ fn m3_suite(o: &TestOpts) -> Result<(), String> {
 /// `m4`: the tests of stage 4a that exist so far (docs/12 section 10).
 fn m4_suite(o: &TestOpts) -> Result<(), String> {
     let art = build::build(o.release)?;
-    let boots: [BootTest; 8] = [
+    let boots: [BootTest; 10] = [
         nokbd_boot,
         m4::walk_boot,
         m4::contrast_boot,
@@ -437,6 +438,8 @@ fn m4_suite(o: &TestOpts) -> Result<(), String> {
         m4::imposter_boot,
         m4::wbprobe_boot,
         m4::desktopkill_boot,
+        m4::mode_boot,
+        m4::small_boot,
     ];
     repeated(o, &art, &boots)
 }
