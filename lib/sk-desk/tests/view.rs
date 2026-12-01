@@ -554,7 +554,7 @@ fn the_trusted_band_is_cyan_on_every_row_of_the_top_bar_and_draws_nowhere_else()
             let layout = Layout::of(width, height).unwrap();
             let mut bytes = picture(width, height);
             let mut canvas = Canvas::new(&mut bytes, width, height).unwrap();
-            view::trusted_bar(&mut canvas, theme, &layout, "Notes", 1);
+            view::trusted_bar(&mut canvas, theme, &layout, "Notes", 1, false);
             let (cyan, void) = (theme.rgb(Token::Cyan), theme.rgb(Token::Void));
             for y in (0..8).chain(24..32) {
                 assert!((0..width).all(|x| canvas.at(x, y) == Some(cyan)), "{theme:?} {width}: row {y}");
@@ -572,7 +572,7 @@ fn the_trusted_band_has_the_key_names_the_app_that_asks_and_counts_what_waits() 
     let void = Theme::Normal.rgb(Token::Void);
     let mut bytes = picture(1280, 800);
     let mut canvas = Canvas::new(&mut bytes, 1280, 800).unwrap();
-    view::trusted_bar(&mut canvas, Theme::Normal, &layout, "Notes", 1);
+    view::trusted_bar(&mut canvas, Theme::Normal, &layout, "Notes", 1, false);
     // The key, a cell of space, and the text.
     assert!(count_in(&canvas, Rect::new(16, 8, 8, 16), void) > 8, "the key");
     assert_eq!(count_in(&canvas, Rect::new(24, 0, 8, 32), void), 0);
@@ -580,7 +580,7 @@ fn the_trusted_band_has_the_key_names_the_app_that_asks_and_counts_what_waits() 
     assert!(text_at(&canvas, 1160, 8, "F12 Workbench", void));
     assert!(text_at(&canvas, 1072, 8, "1 asking", void));
 
-    view::trusted_bar(&mut canvas, Theme::Normal, &layout, "Imposter", 12);
+    view::trusted_bar(&mut canvas, Theme::Normal, &layout, "Imposter", 12, false);
     assert!(text_at(&canvas, 32, 8, "Stillkey asks \u{b7} Imposter", void));
     assert!(text_at(&canvas, 1064, 8, "12 asking", void));
 
@@ -589,7 +589,7 @@ fn the_trusted_band_has_the_key_names_the_app_that_asks_and_counts_what_waits() 
     let layout = Layout::of(400, 800).unwrap();
     let mut bytes = picture(400, 800);
     let mut canvas = Canvas::new(&mut bytes, 400, 800).unwrap();
-    view::trusted_bar(&mut canvas, Theme::Normal, &layout, "Notes", 1);
+    view::trusted_bar(&mut canvas, Theme::Normal, &layout, "Notes", 1, false);
     assert!(text_at(&canvas, 32, 8, "Stillkey asks \u{b7} Notes", void));
     // Its 21 cells end at 200; the Workbench's key fits and the count does
     // not.
@@ -747,7 +747,7 @@ fn the_sheet_and_the_strip_draw_only_in_their_rectangles_on_every_screen() {
             let layout = Layout::of(width, height).unwrap();
             let mut bytes = picture(width, height);
             let mut canvas = Canvas::new(&mut bytes, width, height).unwrap();
-            view::trusted_bar(&mut canvas, theme, &layout, "Notes", 3);
+            view::trusted_bar(&mut canvas, theme, &layout, "Notes", 3, false);
             view::sheet(&mut canvas, theme, &layout, &ASKED);
             view::strip(&mut canvas, theme, &layout, Kind::Allowed, "Notes", "/docs/welcome.txt");
         }
@@ -757,7 +757,7 @@ fn the_sheet_and_the_strip_draw_only_in_their_rectangles_on_every_screen() {
     let mut canvas = Canvas::new(&mut bytes, 1280, 800).unwrap();
     let clip = Rect::new(600, 0, 100, 800);
     canvas.set_clip(clip);
-    view::trusted_bar(&mut canvas, Theme::Normal, &layout, "Notes", 1);
+    view::trusted_bar(&mut canvas, Theme::Normal, &layout, "Notes", 1, false);
     view::sheet(&mut canvas, Theme::Normal, &layout, &ASKED);
     view::strip(&mut canvas, Theme::Normal, &layout, Kind::Allowed, "Notes", "/docs/welcome.txt");
     assert_eq!(canvas.clip(), clip);
@@ -790,4 +790,62 @@ fn the_strip_tells_in_words_how_a_request_ended() {
     assert_eq!(canvas.at(4, 740), Some(theme.rgb(Token::Raised)));
     let words = "Notes can now read /docs/welcome.txt \u{b7} F12 to manage";
     assert!(text_at(&canvas, 16, 738, words, theme.rgb(Token::Text)));
+}
+
+#[test]
+fn in_debug_mode_the_trusted_band_carries_the_marker_on_a_ground_of_its_own() {
+    for theme in THEMES {
+        let layout = Layout::of(1280, 800).unwrap();
+        let mut bytes = picture(1280, 800);
+        let mut canvas = Canvas::new(&mut bytes, 1280, 800).unwrap();
+        view::trusted_bar(&mut canvas, theme, &layout, "Notes", 1, true);
+        let (cyan, void) = (theme.rgb(Token::Cyan), theme.rgb(Token::Void));
+        let (base, amber) = (theme.rgb(Token::Base), theme.rgb(Token::Amber));
+        // Where the top bar has it, in the colours the top bar has it in:
+        // amber on cyan is not read.
+        let marker = layout.marker();
+        assert!(text_at(&canvas, marker.x, marker.y, "Debug: registers", amber), "{theme:?}");
+        let ground = Rect::new(marker.x - 4, marker.y, marker.w + 8, marker.h);
+        let inked = count_in(&canvas, ground, amber);
+        assert_eq!(inked + count_in(&canvas, ground, base), (ground.w * ground.h) as usize, "{theme:?}");
+        // The rows without text are the band's from edge to edge, as without it.
+        for y in (0..8).chain(24..32) {
+            assert!((0..1280).all(|x| canvas.at(x, y) == Some(cyan)), "{theme:?}: row {y}");
+        }
+        // Who asks, what waits and the Workbench's key are where they were.
+        assert!(text_at(&canvas, 32, 8, "Stillkey asks \u{b7} Notes", void));
+        assert!(text_at(&canvas, 1160, 8, "F12 Workbench", void));
+        assert!(text_at(&canvas, 1072, 8, "1 asking", void));
+        assert!(untouched_outside(&canvas, layout.top_bar), "{theme:?}");
+        let bar = layout.top_bar;
+        let (grounds, inks) =
+            (count_in(&canvas, bar, cyan) + count_in(&canvas, bar, base), count_in(&canvas, bar, void));
+        assert_eq!(grounds + inks + inked, 1280 * 32, "{theme:?}");
+    }
+
+    // A name that ends where the marker would begin stays whole, and the
+    // marker stands one cell after it.
+    let layout = Layout::of(1280, 800).unwrap();
+    let (void, amber) = (Theme::Normal.rgb(Token::Void), Theme::Normal.rgb(Token::Amber));
+    let mut bytes = picture(1280, 800);
+    let mut canvas = Canvas::new(&mut bytes, 1280, 800).unwrap();
+    view::trusted_bar(&mut canvas, Theme::Normal, &layout, "Imposter", 1, true);
+    assert!(text_at(&canvas, 32, 8, "Stillkey asks \u{b7} Imposter", void));
+    assert!(text_at(&canvas, 232, 8, "Debug: registers", amber));
+    assert!(count_in(&canvas, layout.marker(), amber) > 0);
+
+    // Without debug mode the band has no such thing.
+    let mut bytes = picture(1280, 800);
+    let mut canvas = Canvas::new(&mut bytes, 1280, 800).unwrap();
+    view::trusted_bar(&mut canvas, Theme::Normal, &layout, "Notes", 1, false);
+    assert_eq!(count_in(&canvas, layout.top_bar, amber), 0);
+
+    // On a bar without room for both, the marker stays and what does not fit
+    // beside it is left out.
+    let layout = Layout::of(400, 800).unwrap();
+    let mut bytes = picture(400, 800);
+    let mut canvas = Canvas::new(&mut bytes, 400, 800).unwrap();
+    view::trusted_bar(&mut canvas, Theme::Normal, &layout, "Notes", 1, true);
+    assert!(text_at(&canvas, 224, 8, "Debug: registers", amber));
+    assert_eq!(count_in(&canvas, Rect::new(356, 0, 44, 32), void), 0);
 }

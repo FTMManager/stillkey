@@ -15,7 +15,9 @@ use sk_kcore::ipc as rules;
 use sk_kcore::objects::{Dir, Object};
 use sk_kcore::paging::ADDRESS;
 use sk_kcore::x86;
-use stillkey_abi::rights::{DUPLICATE, EXECUTE, GRANT, INSPECT, LOOKUP, MAP, READ, TRANSFER, WRITE};
+use stillkey_abi::rights::{
+    DUPLICATE, EXECUTE, GRANT, INSPECT, INSPECT_REGISTERS, LOOKUP, MAP, READ, TRANSFER, WRITE,
+};
 use stillkey_abi::{HANDLE_PAGE_SLOTS, HandleItem};
 use stillkey_bootinfo::{Accepted, DIRECT_MAP_BASE};
 
@@ -81,6 +83,9 @@ pub fn run(info: &Accepted<'static>) -> ! {
     unsafe { virt::enter(built.stack_top, on_own_tables) }
 }
 
+/// The boot option of debug mode (docs/12 section 9.1).
+const DEBUG_REGISTERS: &[u8] = b"debug=registers";
+
 /// Steps 3 and 4 of docs/11 section 7: `init`'s bootstrap channel, holding
 /// the one message the kernel ever sends, and `init` itself. The message
 /// carries the three handles of Milestone 3, then the keyboard, and then
@@ -106,7 +111,11 @@ fn start_init(info: &Accepted<'static>) {
         count += 1;
     };
     item(Object::Dir(Dir::ROOT), LOOKUP | READ | EXECUTE | GRANT | DUPLICATE | TRANSFER);
-    item(Object::Diag, INSPECT | WRITE | DUPLICATE | TRANSFER);
+    // Only a boot in debug mode has a handle that reads the registers of a
+    // crash (docs/04 section 6): without the option the right is in no
+    // table, and nothing can make it.
+    let registers = if crate::has_option(info.cmdline(), DEBUG_REGISTERS) { INSPECT_REGISTERS } else { 0 };
+    item(Object::Diag, INSPECT | registers | WRITE | DUPLICATE | TRANSFER);
     item(Object::Console, READ | TRANSFER);
     // There is one also when no controller answered (docs/12 section 8.2).
     item(Object::Input, READ | TRANSFER);

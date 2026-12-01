@@ -104,6 +104,7 @@ SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=workbench pid=4 name=workb
 !REFUSED
 !registers=shown
 !debug=1
+!theme=contrast
 !SK:WORKBENCH:PROBE
 !SK:DESKTOP:SHEET request=2
 !SK:KERNEL:SPAWN pid=8

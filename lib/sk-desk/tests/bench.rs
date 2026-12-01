@@ -176,7 +176,13 @@ fn lines(copies: &mut Copies) -> Vec<String> {
 
 /// What the report of the frame `seq` adds to the log.
 fn report(bench: &mut Bench, copies: &mut Copies, seq: u32) -> Vec<String> {
-    bench.report(seq, copies);
+    told(bench, copies, seq, true)
+}
+
+/// The lines of a frame, for a Workbench the kernel gave the registers of the
+/// crash on its sheet, or did not.
+fn told(bench: &mut Bench, copies: &mut Copies, seq: u32, given: bool) -> Vec<String> {
+    bench.report(seq, copies, given);
     lines(copies)
 }
 
@@ -872,6 +878,17 @@ fn registers_are_shown_only_in_debug_mode_and_never_of_a_system_process() {
     letter(&mut bench, 'c');
     assert!(!bench.registers_shown());
     assert!(report(&mut bench, &mut copies, 2).last().is_some_and(|line| line.ends_with(" offset=- registers=hidden")));
+
+    // The kernel keeps the registers and does not give them: the sheet's
+    // text copy must not say that it shows them.
+    world.crashes[0] = crash(1, NOTES, "notes");
+    let mut bench = Bench::new(true);
+    bench.front(NOTES);
+    world.show(&mut bench);
+    letter(&mut bench, 'c');
+    assert!(bench.registers_shown());
+    let kept = told(&mut bench, &mut copies, 3, false);
+    assert!(kept.last().is_some_and(|line| line.ends_with(" offset=0x1234 registers=hidden")), "{kept:?}");
 
     // A trusted service that crashed: its record is read, its registers
     // never.

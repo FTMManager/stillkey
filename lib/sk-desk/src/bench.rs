@@ -955,7 +955,9 @@ impl Bench {
 
     /// Queues the lines of the frame that the `Present` with the number
     /// `seq` shows (docs/12 section 8.7). Covered, the Workbench writes none.
-    pub fn report(&mut self, seq: u32, copies: &mut Copies) {
+    /// `given` says whether the kernel gave the registers of the crash on
+    /// the sheet, for a sheet that shows them.
+    pub fn report(&mut self, seq: u32, copies: &mut Copies, given: bool) {
         if !self.front {
             return;
         }
@@ -1030,7 +1032,7 @@ impl Bench {
                 record.addr,
                 record.rip,
                 offset.as_str(),
-                if self.registers_shown() { "shown" } else { "hidden" }
+                if self.registers_shown() && given { "shown" } else { "hidden" }
             ),
         );
     }

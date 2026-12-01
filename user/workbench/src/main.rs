@@ -13,7 +13,7 @@ use libstill::abi::diag::{
     AuditRecord, CrashRecord, GrantRecord, KIND_AUDIT_DENIED, KIND_AUDIT_MAIN, KIND_CRASH_REGISTERS, KIND_CRASHES,
     KIND_GRANTS, KIND_PROCESSES, KIND_TOTALS, ProcessRecord, REGISTERS_SIZE, Totals,
 };
-use libstill::abi::msg::{self, LAUNCH_DEBUG, MAX_MESSAGE, Msg};
+use libstill::abi::msg::{self, LAUNCH_CONTRAST, LAUNCH_DEBUG, MAX_MESSAGE, Msg};
 use libstill::abi::signals::{PEER_CLOSED, READABLE};
 use libstill::abi::{
     DEADLINE_NEVER, DEADLINE_NOW, DIAG_READ_MAX, FIRST_HANDLE, MESSAGE_MAX_BYTES, MESSAGE_MAX_HANDLES, Status, WaitItem,
@@ -354,7 +354,7 @@ impl Workbench {
         };
         bench_view::draw(&mut canvas, self.theme, layout, self.bench, registers.as_ref());
         if let Ok(seq) = self.window.present(0, 0, width, height) {
-            self.bench.report(seq, self.copies);
+            self.bench.report(seq, self.copies, registers.is_some());
         }
     }
 
@@ -442,7 +442,8 @@ fn main() -> i32 {
         message,
         from_kernel,
         surface: None,
-        theme: Theme::Normal,
+        // Until the first surface says it, the theme is that of the boot.
+        theme: if flags & LAUNCH_CONTRAST != 0 { Theme::Contrast } else { Theme::Normal },
         second: 0,
         stale: false,
     };

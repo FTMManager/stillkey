@@ -11,6 +11,16 @@
 /// each child is one more.
 pub const CHILDREN_MAX: usize = 14;
 
+/// The boot option that starts the desktop in its other theme (docs/12
+/// section 9.1).
+pub const CONTRAST: &[u8] = b"ui.contrast=high";
+
+/// Whether `option` is a word of the boot command line. The words are what
+/// lies between its spaces.
+pub fn has_option(cmdline: &[u8], option: &[u8]) -> bool {
+    !option.is_empty() && cmdline.split(|&byte| byte == b' ').any(|word| word == option)
+}
+
 /// What a program is to `init`, which decides what its launch message brings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {

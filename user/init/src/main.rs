@@ -9,18 +9,19 @@
 
 use libstill::abi::launcher::{self, REGISTRY};
 use libstill::abi::msg::{
-    EVENT_FLOOD_IN_PLACE, EVENT_KILL_BROKER, EVENT_REVOKE_WELCOME, LAUNCH_DESKTOP, LAUNCH_SELF_TEST, LAUNCH_WINDOW,
-    MAX_MESSAGE, Msg, SCENARIO_M3, SCENARIO_M3_BROKERKILL, SCENARIO_M3_BROKERLOOP, SCENARIO_M3_DUP, SCENARIO_M3_PROBER,
-    SCENARIO_M4, SCENARIO_M4_DESKTOPKILL, SCENARIO_M4_IMPOSTER, SCENARIO_M4_TWOGRANTS, SCENARIO_NONE,
+    EVENT_FLOOD_IN_PLACE, EVENT_KILL_BROKER, EVENT_REVOKE_WELCOME, LAUNCH_CONTRAST, LAUNCH_DEBUG, LAUNCH_DESKTOP,
+    LAUNCH_SELF_TEST, LAUNCH_WINDOW, MAX_MESSAGE, Msg, SCENARIO_M3, SCENARIO_M3_BROKERKILL, SCENARIO_M3_BROKERLOOP,
+    SCENARIO_M3_DUP, SCENARIO_M3_PROBER, SCENARIO_M4, SCENARIO_M4_CONTRAST, SCENARIO_M4_DEBUG, SCENARIO_M4_DESKTOPKILL,
+    SCENARIO_M4_IMPOSTER, SCENARIO_M4_TWOGRANTS, SCENARIO_NONE,
 };
-use libstill::abi::rights::{EXECUTE, GRANT, INSPECT, LOOKUP, MAP, READ, TRANSFER, WRITE};
+use libstill::abi::rights::{EXECUTE, GRANT, INSPECT, INSPECT_REGISTERS, LOOKUP, MAP, READ, TRANSFER, WRITE};
 use libstill::abi::signals::{EXITED, PEER_CLOSED, READABLE};
 use libstill::abi::{DEADLINE_NEVER, FIRST_HANDLE, HandleItem, Status, WAIT_MANY_MAX, WaitItem, actor};
 use libstill::{
     Dir, Handle, channel_create, channel_read, exit, file_stat, handle_close, handle_duplicate, out, process_kill,
     process_spawn, recv, send, wait, wait_many,
 };
-use sk_init::{CHILDREN_MAX, Child, Children, Role, Watch};
+use sk_init::{CHILDREN_MAX, CONTRAST, Child, Children, Role, Watch, has_option};
 
 libstill::entry!(main);
 
@@ -112,6 +113,9 @@ const GRANT_RUN: &[Program] = &[PERMD, SHELL, app("bin/ticker"), tested("bin/not
 
 const ROWS: &[Row] = &[
     Row { name: "m4", scenario: SCENARIO_M4, programs: DESKTOP_RUN, later: &[] },
+    // The walk again, with an option of its own each (docs/12 section 9.1).
+    Row { name: "m4-contrast", scenario: SCENARIO_M4_CONTRAST, programs: DESKTOP_RUN, later: &[] },
+    Row { name: "m4-debug", scenario: SCENARIO_M4_DEBUG, programs: DESKTOP_RUN, later: &[] },
     Row { name: "m4-twogrants", scenario: SCENARIO_M4_TWOGRANTS, programs: DESKTOP_RUN, later: &[] },
     Row { name: "m4-imposter", scenario: SCENARIO_M4_IMPOSTER, programs: DESKTOP_RUN, later: &[] },
     // `init` ends the desktop once its first frame is on the screen.
@@ -224,6 +228,9 @@ struct Init {
     /// Whether the row is the desktop's: `permd` is then started, and
     /// started again, with `LAUNCH_DESKTOP`.
     desktop: bool,
+    /// What the launch messages of `desktop` and of the Workbench say of
+    /// the boot: `LAUNCH_CONTRAST`, `LAUNCH_DEBUG`, both or neither.
+    options: u32,
     /// The other ends of the prompt channel and the grant-admin channel,
     /// from when `permd` got its own until the shell or the desktop starts.
     for_shell: Option<(u32, u32)>,
@@ -331,7 +338,10 @@ impl Init {
                 // The Workbench comes after the desktop in a row. Whatever
                 // can fail comes before the desktop is told of the window.
                 let desktop = desktop.filter(|_| self.for_workbench != 0).ok_or(("order", Status::InvalidArgs))?;
-                let diag = Handle::of(self.diag_with(INSPECT)?);
+                // Only in debug mode can the Workbench read the registers
+                // of a crash (docs/04 section 6).
+                let inspect = if self.options & LAUNCH_DEBUG != 0 { INSPECT | INSPECT_REGISTERS } else { INSPECT };
+                let diag = Handle::of(self.diag_with(inspect)?);
                 let (control, theirs) = channel()?;
                 let (control, theirs) = (Handle::of(control), Handle::of(theirs));
                 let window = self.window(desktop, pid, registry_id)?;
@@ -341,7 +351,7 @@ impl Init {
                 self.control = control.release();
                 *items = [
                     HandleItem { handle: window, rights: BOTH_WAYS },
-                    HandleItem { handle: diag.release(), rights: INSPECT },
+                    HandleItem { handle: diag.release(), rights: inspect },
                     HandleItem { handle: core::mem::take(&mut self.for_workbench), rights: BOTH_WAYS },
                     HandleItem { handle: theirs.release(), rights: BOTH_WAYS },
                 ];
@@ -457,7 +467,8 @@ impl Init {
         let desktop = self.desktop_channel();
         let mut items = [HandleItem::default(); 4];
         let count = self.gifts(program.role, pid, registry_id, desktop, &mut items)?;
-        let flags = program.flags;
+        let told = matches!(program.role, Role::Desktop | Role::Workbench);
+        let flags = if told { program.flags | self.options } else { program.flags };
         // An app beside the desktop has a window.
         let flags = if program.role == Role::App && desktop.is_some() { flags | LAUNCH_WINDOW } else { flags };
         let launch = Msg::Launch { scenario: self.scenario, flags, registry_id };
@@ -790,6 +801,22 @@ fn main() -> i32 {
         return 0;
     }
 
+    // What `desktop` and the Workbench are told of the boot (docs/12 section
+    // 9.1). Debug mode is not a word `init` reads: it is on when the kernel
+    // made the diagnostics with the right to read registers, which it does
+    // under `debug=registers` and never else. A second handle with that
+    // right can be made only of one that has it.
+    let mut options = 0;
+    if for_desktop(row) {
+        if has_option(&cmdline[..len], CONTRAST) {
+            options |= LAUNCH_CONTRAST;
+        }
+        if let Ok(registers) = handle_duplicate(handles[1], INSPECT_REGISTERS) {
+            handle_close(registers);
+            options |= LAUNCH_DEBUG;
+        }
+    }
+
     let mut init = Init {
         root: Dir::of(handles[0]),
         diag: handles[1],
@@ -798,6 +825,7 @@ fn main() -> i32 {
         screen: if count == 5 { handles[4] } else { 0 },
         scenario: row.scenario,
         desktop: for_desktop(row),
+        options,
         for_shell: None,
         for_workbench: 0,
         control: 0,

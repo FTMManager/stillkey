@@ -1,5 +1,6 @@
 //! The tests of the desktop (docs/12 section 10): `m4`, the walkthrough,
-//! `m4-twogrants`, `m4-imposter` and `m4-desktopkill`.
+//! which `m4-contrast` and `m4-debug` run in the other theme and in debug
+//! mode, `m4-twogrants`, `m4-imposter` and `m4-desktopkill`.
 
 use std::fs;
 use std::path::Path;
@@ -60,6 +61,58 @@ const SHEET_ALLOW: Line =
 /// A line of the Workbench, which is PID 4, and its frame on the screen.
 const fn bench(kind: &'static str, rest: &'static str) -> Line {
     Line::Frame(BENCH, 4, kind, rest)
+}
+
+/// How the desktop of a walk looks (docs/12 section 9.1): its theme, which
+/// `ui.contrast=high` changes, and whether the system runs in debug mode,
+/// which `debug=registers` asks for.
+#[derive(Clone, Copy)]
+struct Variant {
+    theme: Theme,
+    debug: bool,
+}
+
+/// The walk as `test=m4` runs it.
+const PLAIN: Variant = Variant { theme: Theme::Normal, debug: false };
+/// `m4-contrast`.
+const CONTRAST: Variant = Variant { theme: Theme::Contrast, debug: false };
+/// `m4-debug`.
+const DEBUG: Variant = Variant { theme: Theme::Normal, debug: true };
+
+impl Variant {
+    /// A text of the plain walk as this one has it. A text that differs is
+    /// kept for the rest of the run: the lines of a step are `'static`, and a
+    /// test run has few.
+    fn text(self, plain: &'static str) -> &'static str {
+        let theme = format!("theme={}", self.theme.name());
+        let text = plain.replace("theme=normal", &theme).replace("debug=0", self.debug_word());
+        if text == plain { plain } else { text.leak() }
+    }
+
+    /// What every top bar and every header of the walk says of debug mode.
+    fn debug_word(self) -> &'static str {
+        if self.debug { "debug=1" } else { "debug=0" }
+    }
+
+    /// A line of the plain walk as this one waits for it.
+    fn line(self, line: Line) -> Line {
+        match line {
+            Line::Program(name, text) => Line::Program(name, self.text(text)),
+            Line::Frame(name, pid, kind, rest) => Line::Frame(name, pid, kind, self.text(rest)),
+            other => other,
+        }
+    }
+
+    /// The steps of the plain walk as this one runs them: the same keys and
+    /// screenshots, and the lines with this variant's words.
+    fn steps(self, plain: &'static [Step]) -> Vec<Step> {
+        let step = |step: &'static Step| {
+            let lines: Vec<Line> = step.lines.iter().map(|&line| self.line(line)).collect();
+            // The steps of a walk are `'static`, and a test run has few.
+            Step { keys: step.keys, lines: lines.leak(), shot: step.shot }
+        };
+        plain.iter().map(step).collect()
+    }
 }
 
 /// The walkthrough: the steps of `m4` (docs/12 section 10), with the keys of
@@ -798,21 +851,25 @@ fn check_two(lines: &[String], welcome: &[u8], second: &[u8]) -> Result<(), Stri
 }
 
 /// What the walkthrough asks of the Workbench's steps besides their waits
-/// (docs/12 section 10, steps 7 and 8). No top bar and no header of the run
-/// is in debug mode. A crash sheet was open, and each that was is the
-/// summary of Notes' crash: the place the kernel's line has, a place in the
-/// image, no register, and no field that section 8.7 does not have. A row of
-/// the launcher said of Notes and of Faulter that they crashed.
-fn check_bench(lines: &[String]) -> Result<(), String> {
+/// (docs/12 section 10, steps 7 and 8). The desktop's first line, every top
+/// bar and every header of the run say of debug mode what the variant is. A
+/// crash sheet was open, and each that was is the summary of Notes' crash:
+/// the place the kernel's line has, a place in the image, the registers
+/// hidden, or shown in debug mode, no value of a register, and no field that
+/// section 8.7 does not have. A row of the launcher said of Notes and of
+/// Faulter that they crashed.
+fn check_bench(lines: &[String], variant: Variant) -> Result<(), String> {
     let desktop = texts_of(lines, DESKTOP);
     let bench = texts_of(lines, BENCH);
     let headers = || bench.iter().filter(|text| text.starts_with(HEADER));
     if headers().next().is_none() {
         return Err("the Workbench wrote no `HEADER` line".to_string());
     }
-    let debug = |text: &&&str| !text.split(' ').any(|word| word == "debug=0");
-    if let Some(odd) = desktop.iter().filter(|text| text.starts_with(BAR)).chain(headers()).find(debug) {
-        return Err(format!("a line without `debug=0`: `{odd}`"));
+    let word = variant.debug_word();
+    let silent = |text: &&&str| !text.split(' ').any(|have| have == word);
+    let bars = desktop.iter().filter(|text| text.starts_with(BAR) || text.starts_with(READY));
+    if let Some(odd) = bars.chain(headers()).find(silent) {
+        return Err(format!("a line without `{word}`: `{odd}`"));
     }
 
     let kernel = "SK:KERNEL:CRASH pid=5 name=notes vector=14 addr=0x0 ";
@@ -822,7 +879,8 @@ fn check_bench(lines: &[String]) -> Result<(), String> {
         let fits = || {
             let rest = text.strip_prefix(CRASH)?.strip_prefix(" seq=")?.split_once(' ')?.1;
             let rest = rest.strip_prefix("pid=5 name=notes vector=14 addr=0x0 ")?.strip_prefix(rip?)?;
-            let offset = rest.strip_prefix(" offset=0x")?.strip_suffix(" registers=hidden")?;
+            let registers = if variant.debug { " registers=shown" } else { " registers=hidden" };
+            let offset = rest.strip_prefix(" offset=0x")?.strip_suffix(registers)?;
             Some(!offset.is_empty() && offset.bytes().all(|byte| byte.is_ascii_hexdigit()))
         };
         fits() == Some(true)
@@ -841,23 +899,32 @@ fn check_bench(lines: &[String]) -> Result<(), String> {
 }
 
 /// All of them, for the lines of the whole log.
-fn check_walk(lines: &[String], welcome: &[u8]) -> Result<(), String> {
+fn check_walk(lines: &[String], welcome: &[u8], variant: Variant) -> Result<(), String> {
     check_rows(lines)?;
     check_prompt(lines)?;
     check_reads(lines, welcome)?;
-    check_bench(lines)
+    check_bench(lines, variant)
 }
 
-/// What a screenshot must show. In each, row 2 of the screen is `base` from
-/// edge to edge, as every row of the top bar is that has no text; while a
-/// sheet asks, those rows are `cyan`.
-fn check_shot(name: &str, picture: &screen::Picture<'_>) -> Result<(), String> {
+/// What a screenshot must show, in the colours of the variant's theme. In
+/// each, row 2 of the screen is `base` from edge to edge, as every row of the
+/// top bar is that has no text; while a sheet asks, those rows are `cyan`.
+/// And in each the place of the marker "Debug: registers", which the top
+/// bar, the trusted band and the Workbench's header have in common, holds
+/// `amber` in debug mode and none of it otherwise.
+fn check_shot(variant: Variant, name: &str, picture: &screen::Picture<'_>) -> Result<(), String> {
     let size = |n: usize| u32::try_from(n).map_err(|_| "the picture is too large".to_string());
     let layout = Layout::of(size(picture.width)?, size(picture.height)?).ok_or("the picture is too small")?;
+    let theme = variant.theme;
     let (bar, app) = (layout.top_bar, layout.app);
     let band = if name == "sheet" { CYAN } else { BASE };
     screen::check_rect(picture, Rect::new(bar.x, bar.y, bar.w, 8), band)?;
     screen::check_rect(picture, Rect::new(bar.x, bar.bottom() - 8, bar.w, 8), band)?;
+    let amber = count(picture, layout.marker(), theme.rgb(Token::Amber));
+    if (amber != 0) != variant.debug {
+        let wanted = if variant.debug { "some, in debug mode" } else { "none" };
+        return Err(format!("{amber} `amber` pixel(s) where \"Debug: registers\" stands: {wanted} wanted"));
+    }
     // The left edge of the app area, down to `bottom`.
     let edge = |bottom: u32| Rect::new(app.x, app.y, 8, bottom - app.y);
     match name {
@@ -875,7 +942,7 @@ fn check_shot(name: &str, picture: &screen::Picture<'_>) -> Result<(), String> {
         // of its band above the text are `cyan`.
         "sheet" => {
             let band = layout.sheet().band;
-            screen::check_rect(picture, edge(app.bottom()), Theme::Normal.dimmed(BASE))?;
+            screen::check_rect(picture, edge(app.bottom()), theme.dimmed(BASE))?;
             screen::check_rect(picture, Rect::new(band.x, band.y, band.w, 8), CYAN)
         }
         // The window of an app fills the app area: its ground, `base`,
@@ -893,7 +960,7 @@ fn check_shot(name: &str, picture: &screen::Picture<'_>) -> Result<(), String> {
             };
             screen::check_rect(picture, mark(4)?, CYAN)?;
             if name == "after-faulter" {
-                screen::check_rect(picture, mark(6)?, Theme::Normal.rgb(Token::DangerBg))?;
+                screen::check_rect(picture, mark(6)?, theme.rgb(Token::DangerBg))?;
             }
             Ok(())
         }
@@ -1093,21 +1160,23 @@ fn monitored<'a>(o: &TestOpts, dir: &'a Path) -> Vm<'a> {
     }
 }
 
-/// A walk: the image of `test=<name>`, the steps with their screenshots,
-/// each of which `look` checks by its name, the expect file of that name, and
-/// `check` for the lines of the whole log, the entries of the audit log among
-/// them.
+/// A walk: the image with the boot options `cmdline`, the steps with their
+/// screenshots, each of which `look` checks by its name, the expect file of
+/// the name `name`, and `check` for the lines of the whole log, the entries
+/// of the audit log among them.
+#[allow(clippy::too_many_arguments)]
 fn walked(
     o: &TestOpts,
     art: &Artifacts,
     round: u32,
     name: &str,
+    cmdline: &str,
     steps: &[Step],
     look: &dyn Fn(&str, &screen::Picture<'_>) -> Result<(), String>,
     check: &dyn Fn(&[String]) -> Result<(), String>,
 ) -> Result<(), String> {
     let dir = cache_dir().join(name);
-    image::make(&dir, art, Some(&format!("test={name}")), true)?;
+    image::make(&dir, art, Some(cmdline), true)?;
     let run = monitor::run(&monitored(o, &dir), steps, &dir)?;
     let raw = fs::read(dir.join("serial.log")).unwrap_or_default();
     let (lines, firmware_lines) = sk_lines(whole(&raw));
@@ -1138,20 +1207,48 @@ fn doc(name: &str) -> Result<Vec<u8>, String> {
     fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// The walkthrough under the test `name`, whose row `init` has, with the
+/// boot option that makes the variant, if it needs one.
+fn variant_boot(
+    o: &TestOpts,
+    art: &Artifacts,
+    round: u32,
+    name: &str,
+    option: Option<&str>,
+    variant: Variant,
+) -> Result<(), String> {
+    let cmdline = option.map_or_else(|| format!("test={name}"), |option| format!("test={name} {option}"));
+    let look = |shot: &str, picture: &screen::Picture<'_>| check_shot(variant, shot, picture);
+    let check = |all: &[String]| check_walk(all, &doc("welcome.txt")?, variant);
+    walked(o, art, round, name, &cmdline, &variant.steps(WALK), &look, &check)
+}
+
 /// `m4`: the walkthrough (docs/12 section 10).
 pub fn walk_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String> {
-    walked(o, art, round, "m4", WALK, &check_shot, &|all| check_walk(all, &doc("welcome.txt")?))
+    variant_boot(o, art, round, "m4", None, PLAIN)
+}
+
+/// `m4-contrast`: the walkthrough in the other theme (criteria 9 and 19).
+pub fn contrast_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String> {
+    variant_boot(o, art, round, "m4-contrast", Some("ui.contrast=high"), CONTRAST)
+}
+
+/// `m4-debug`: the walkthrough in debug mode (criteria 19 and 21).
+pub fn debug_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String> {
+    variant_boot(o, art, round, "m4-debug", Some("debug=registers"), DEBUG)
 }
 
 /// `m4-twogrants` (docs/12 section 10, criterion 10).
 pub fn twogrants_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String> {
+    let look = |shot: &str, picture: &screen::Picture<'_>| check_shot(PLAIN, shot, picture);
     let check = |all: &[String]| check_two(all, &doc("welcome.txt")?, &doc("second.txt")?);
-    walked(o, art, round, "m4-twogrants", TWOGRANTS, &check_shot, &check)
+    walked(o, art, round, "m4-twogrants", "test=m4-twogrants", TWOGRANTS, &look, &check)
 }
 
 /// `m4-imposter` (docs/12 section 10, criteria 11 to 16).
 pub fn imposter_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String> {
-    walked(o, art, round, "m4-imposter", IMPOSTER_WALK, &check_imposter_shot, &check_imposter)
+    let name = "m4-imposter";
+    walked(o, art, round, name, "test=m4-imposter", IMPOSTER_WALK, &check_imposter_shot, &check_imposter)
 }
 
 /// The lines of the kernel's banner: from `PANIC_BEGIN` to `PANIC_END`.
@@ -1344,7 +1441,7 @@ mod tests {
             raw.extend_from_slice(line.as_bytes());
             raw.extend_from_slice(b"\r\n");
         }
-        check_walk(&monitor::log_lines(&raw), TEXT)
+        check_walk(&monitor::log_lines(&raw), TEXT, PLAIN)
     }
 
     /// The good walk with `line` put in before the line that starts with
@@ -1466,7 +1563,7 @@ mod tests {
         // check that read those alone could say nothing of one.
         let mut sk_only = walk(&rows([4, 6, 7, 36]), &[]);
         sk_only.extend(request().into_iter().filter(|line| line.starts_with("SK:")));
-        assert!(check_walk(&sk_only, TEXT).unwrap_err().contains("the grants of the run"));
+        assert!(check_walk(&sk_only, TEXT, PLAIN).unwrap_err().contains("the grants of the run"));
 
         // No read, a third read, other bytes.
         assert!(checked(&without("NOTES read")).unwrap_err().contains("Notes' reads"));
@@ -1474,7 +1571,7 @@ mod tests {
         assert!(checked(&changed("bytes=27", "bytes=26")).is_err());
         let digest = sha256_hex(TEXT);
         assert!(checked(&changed(&digest, &sha256_hex(b"other"))).is_err());
-        assert!(check_walk(&monitor::log_lines(b""), TEXT).is_err());
+        assert!(check_walk(&monitor::log_lines(b""), TEXT, PLAIN).is_err());
 
         // The row of Notes never said that it reads one file.
         assert!(checked(&without("access=files:1")).unwrap_err().contains("no row"));
@@ -1486,7 +1583,7 @@ mod tests {
             raw.extend_from_slice(line.as_bytes());
             raw.extend_from_slice(b"\r\n");
         }
-        assert!(check_walk(&monitor::log_lines(&raw), TEXT).is_err());
+        assert!(check_walk(&monitor::log_lines(&raw), TEXT, PLAIN).is_err());
     }
 
     #[test]
@@ -1538,7 +1635,7 @@ mod tests {
                 odd,
             )
         };
-        let check = |rgb: &[u8]| check_shot("launcher", &screen::Picture { width: 1280, height: 800, rgb });
+        let check = |rgb: &[u8]| check_shot(PLAIN, "launcher", &screen::Picture { width: 1280, height: 800, rgb });
         assert_eq!(check(&frame(None)), Ok(()));
         // What the panel, the text rows of the bar and the shelf show is not
         // looked at.
@@ -1564,7 +1661,8 @@ mod tests {
         // A picture of another size is measured by its own layout.
         let small = picture(&[], None);
         assert!(
-            check_shot("launcher", &screen::Picture { width: 64, height: 100, rgb: &small[..64 * 100 * 3] }).is_err()
+            check_shot(PLAIN, "launcher", &screen::Picture { width: 64, height: 100, rgb: &small[..64 * 100 * 3] })
+                .is_err()
         );
     }
 
@@ -1572,7 +1670,7 @@ mod tests {
     fn the_window_of_an_app_reaches_the_left_edge_of_the_app_area() {
         let layout = Layout::of(1280, 800).unwrap();
         let frame = |ground, odd| picture(&[(layout.screen, BASE), (layout.app, ground)], odd);
-        let check = |rgb: &[u8]| check_shot("ticker", &screen::Picture { width: 1280, height: 800, rgb });
+        let check = |rgb: &[u8]| check_shot(PLAIN, "ticker", &screen::Picture { width: 1280, height: 800, rgb });
         assert_eq!(check(&frame(BASE, None)), Ok(()));
         assert_eq!(check(&frame(BASE, Some((8, 32)))), Ok(()));
         // The ground of the desktop, where the window should be.
@@ -1587,7 +1685,8 @@ mod tests {
         let layout = Layout::of(1280, 800).unwrap();
         let strip = layout.strip();
         let frame = |odd| picture(&[(layout.screen, BASE), (strip, 0x0018_202B)], odd);
-        let check = |name: &str, rgb: &[u8]| check_shot(name, &screen::Picture { width: 1280, height: 800, rgb });
+        let check =
+            |name: &str, rgb: &[u8]| check_shot(PLAIN, name, &screen::Picture { width: 1280, height: 800, rgb });
         assert_eq!(check("notes", &frame(None)), Ok(()));
         // The same picture is not that of an app without a strip.
         assert!(check("ticker", &frame(None)).is_err());
@@ -1605,7 +1704,7 @@ mod tests {
         let layers = |bar, window, band| {
             [(layout.screen, dimmed), (layout.top_bar, bar), (layout.app, window), (sheet.band, band)]
         };
-        let check = |rgb: &[u8]| check_shot("sheet", &screen::Picture { width: 1280, height: 800, rgb });
+        let check = |rgb: &[u8]| check_shot(PLAIN, "sheet", &screen::Picture { width: 1280, height: 800, rgb });
         assert_eq!(check(&picture(&layers(CYAN, dimmed, CYAN), None)), Ok(()));
         // The bar of a frame without a sheet, a window that is not dimmed, no
         // sheet where the sheet should be.
@@ -1621,7 +1720,7 @@ mod tests {
             assert!(check(&picture(&layers(CYAN, dimmed, CYAN), Some(at))).is_err(), "a white pixel at {at:?}");
         }
         // A frame with a sheet is not that of an app alone.
-        let alone = |rgb: &[u8]| check_shot("ticker", &screen::Picture { width: 1280, height: 800, rgb });
+        let alone = |rgb: &[u8]| check_shot(PLAIN, "ticker", &screen::Picture { width: 1280, height: 800, rgb });
         assert!(alone(&picture(&layers(CYAN, dimmed, CYAN), None)).is_err());
     }
 
@@ -1940,5 +2039,205 @@ mod tests {
         assert!(check(&frame(CYAN, MAGENTA, CYAN)).is_err());
         assert!(check(&frame(BASE, Theme::Normal.dimmed(MAGENTA), CYAN)).is_err());
         assert!(check(&frame(BASE, MAGENTA, MAGENTA)).is_err());
+    }
+
+    /// The texts of the lines that the steps wait for, of the desktop and of
+    /// the Workbench.
+    fn texts(steps: &[Step]) -> Vec<&'static str> {
+        let text = |line: &Line| match *line {
+            Line::Program(_, text) | Line::Frame(_, _, _, text) => Some(text),
+            _ => None,
+        };
+        steps.iter().flat_map(|step| step.lines.iter().filter_map(text)).collect()
+    }
+
+    #[test]
+    fn a_walk_in_the_other_theme_or_in_debug_mode_waits_for_its_own_lines() {
+        let says =
+            |texts: &[&str], word: &str| texts.iter().filter(|text| text.split(' ').any(|have| have == word)).count();
+        let plain = texts(WALK);
+        // The plain walk is the list as it is written: one `READY`, and with it twelve lines of a bar or a header.
+        assert_eq!(texts(&PLAIN.steps(WALK)), plain);
+        assert_eq!((says(&plain, "theme=normal"), says(&plain, "debug=0")), (1, 12));
+        assert_eq!((says(&plain, "theme=contrast"), says(&plain, "debug=1")), (0, 0));
+
+        let contrast = texts(&CONTRAST.steps(WALK));
+        assert_eq!((says(&contrast, "theme=contrast"), says(&contrast, "theme=normal")), (1, 0));
+        assert_eq!((says(&contrast, "debug=0"), says(&contrast, "debug=1")), (12, 0));
+        let debug = texts(&DEBUG.steps(WALK));
+        assert_eq!((says(&debug, "debug=1"), says(&debug, "debug=0")), (12, 0));
+        assert_eq!((says(&debug, "theme=normal"), says(&debug, "theme=contrast")), (1, 0));
+
+        // Nothing else differs: the keys, the screenshots, and every other word of every line.
+        let back = |text: &str| text.replace("theme=contrast", "theme=normal").replace("debug=1", "debug=0");
+        for varied in [CONTRAST.steps(WALK), DEBUG.steps(WALK)] {
+            assert_eq!(varied.len(), WALK.len());
+            for (step, plain) in varied.iter().zip(WALK) {
+                assert_eq!((step.keys, step.shot, step.lines.len()), (plain.keys, plain.shot, plain.lines.len()));
+                for (line, plain) in step.lines.iter().zip(plain.lines) {
+                    match (*line, *plain) {
+                        (Line::Program(name, text), Line::Program(same, was)) => {
+                            assert_eq!((name, back(text)), (same, was.to_string()));
+                        }
+                        (Line::Frame(name, pid, kind, text), Line::Frame(same, of, as_kind, was)) => {
+                            assert_eq!((name, pid, kind, back(text)), (same, of, as_kind, was.to_string()));
+                        }
+                        (line, plain) => assert_eq!(line, plain),
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn in_debug_mode_every_bar_and_header_says_so_and_the_crash_sheet_shows_the_registers() {
+        // The log of a good walk, as it is or as debug mode has it.
+        let logged = |debug: bool| {
+            let mut raw = Vec::new();
+            for line in walk(&rows([4, 6, 7, 36]), &[]).iter().chain(&request()) {
+                let line = match debug {
+                    true => line.replace("debug=0", "debug=1").replace("registers=hidden", "registers=shown"),
+                    false => line.clone(),
+                };
+                raw.extend_from_slice(line.as_bytes());
+                raw.extend_from_slice(b"\r\n");
+            }
+            monitor::log_lines(&raw)
+        };
+        let with = |lines: &[String], from: &str, to: &str| -> Vec<String> {
+            assert!(lines.iter().any(|line| line.contains(from)), "{from}");
+            lines.iter().map(|line| line.replace(from, to)).collect()
+        };
+        let (plain, good) = (logged(false), logged(true));
+        assert_eq!(check_walk(&plain, TEXT, PLAIN), Ok(()));
+        assert_eq!(check_walk(&good, TEXT, DEBUG), Ok(()));
+        // The log of the one is not that of the other.
+        assert!(check_walk(&plain, TEXT, DEBUG).unwrap_err().contains("`debug=1`"));
+        assert!(check_walk(&good, TEXT, PLAIN).unwrap_err().contains("`debug=0`"));
+
+        // In debug mode: the first line, a bar or a header that does not say so.
+        let on = |line: &str| line.replace("debug=0", "debug=1");
+        for line in [READY_LINE, BAR_LINE, HEADER_LINE] {
+            assert!(
+                check_walk(&with(&good, &on(line), line), TEXT, DEBUG).unwrap_err().contains("`debug=1`"),
+                "{line}"
+            );
+        }
+        // The first line says so in the plain walk too.
+        assert!(check_walk(&with(&plain, READY_LINE, &on(READY_LINE)), TEXT, PLAIN).unwrap_err().contains("`debug=0`"));
+        // The crash sheet: one that hides the registers, and one with a value in its text.
+        let sheet = SHEET_LINE.replace("hidden", "shown");
+        assert!(check_walk(&with(&good, &sheet, SHEET_LINE), TEXT, DEBUG).unwrap_err().contains("crash sheet"));
+        let value = format!("{sheet} rax=0x1");
+        assert!(check_walk(&with(&good, &sheet, &value), TEXT, DEBUG).unwrap_err().contains("crash sheet"));
+    }
+
+    #[test]
+    fn the_marker_s_place_has_amber_in_debug_mode_and_in_no_other() {
+        let layout = Layout::of(1280, 800).unwrap();
+        let marker = layout.marker();
+        assert_eq!(marker, Rect::new(224, 8, 128, 16));
+        let amber = Theme::Normal.rgb(Token::Amber);
+        let shot = |variant, name: &str, rgb: &[u8]| {
+            check_shot(variant, name, &screen::Picture { width: 1280, height: 800, rgb })
+        };
+        // A stroke of the marker's text, in `colour`, over `layers`.
+        let marked = |layers: &[(Rect, u32)], colour: Option<u32>| {
+            let mut layers = layers.to_vec();
+            layers.extend(colour.map(|colour| (Rect::new(marker.x, marker.y + 4, 8, 2), colour)));
+            picture(&layers, None)
+        };
+
+        // An app alone; the sheet over one; the Workbench.
+        let (sheet, dimmed) = (layout.sheet(), Theme::Normal.dimmed(BASE));
+        let row = layout.bench().row(4).unwrap();
+        let frames: [(&str, Vec<(Rect, u32)>); 3] = [
+            ("ticker", vec![(layout.screen, BASE)]),
+            ("sheet", vec![(layout.screen, dimmed), (layout.top_bar, CYAN), (layout.app, dimmed), (sheet.band, CYAN)]),
+            ("workbench", vec![(layout.screen, BASE), (Rect::new(row.x, row.y, 4, row.h), CYAN)]),
+        ];
+        for (name, layers) in &frames {
+            assert_eq!(shot(PLAIN, name, &marked(layers, None)), Ok(()), "{name}");
+            assert_eq!(shot(DEBUG, name, &marked(layers, Some(amber))), Ok(()), "{name}");
+            assert!(
+                shot(PLAIN, name, &marked(layers, Some(amber))).unwrap_err().contains("Debug: registers"),
+                "{name}"
+            );
+            assert!(shot(DEBUG, name, &marked(layers, None)).unwrap_err().contains("Debug: registers"), "{name}");
+            // Another colour there is not the marker.
+            assert!(shot(DEBUG, name, &marked(layers, Some(0x00FF_FFFF))).is_err(), "{name}");
+        }
+        // Amber beside the marker's place is not the marker, and is nobody's business in the plain walk.
+        let mut beside = frames[0].1.clone();
+        beside.push((Rect::new(marker.right(), marker.y + 4, 8, 2), amber));
+        assert!(shot(DEBUG, "ticker", &picture(&beside, None)).is_err());
+        assert_eq!(shot(PLAIN, "ticker", &picture(&beside, None)), Ok(()));
+    }
+
+    #[test]
+    fn in_the_other_theme_the_dim_is_black_and_a_crashed_row_has_no_red_ground() {
+        let layout = Layout::of(1280, 800).unwrap();
+        let sheet = layout.sheet();
+        let shot = |variant, name: &str, rgb: &[u8]| {
+            check_shot(variant, name, &screen::Picture { width: 1280, height: 800, rgb })
+        };
+        let under =
+            |dim| picture(&[(layout.screen, dim), (layout.top_bar, CYAN), (layout.app, dim), (sheet.band, CYAN)], None);
+        let (black, dimmed) = (Theme::Contrast.dimmed(BASE), Theme::Normal.dimmed(BASE));
+        assert_eq!((black, dimmed), (0, 0x0005_0608));
+        assert_eq!(shot(CONTRAST, "sheet", &under(black)), Ok(()));
+        assert!(shot(CONTRAST, "sheet", &under(dimmed)).is_err());
+        assert!(shot(PLAIN, "sheet", &under(black)).is_err());
+
+        // The row of a program that crashed, the seventh, under the selected row of Notes.
+        let bench = layout.bench();
+        let mark = |place: u32| {
+            let row = bench.row(place).unwrap();
+            Rect::new(row.x, row.y, 4, row.h)
+        };
+        let after = |ground| picture(&[(layout.screen, BASE), (mark(4), CYAN), (mark(6), ground)], None);
+        let (red, none) = (Theme::Normal.rgb(Token::DangerBg), Theme::Contrast.rgb(Token::DangerBg));
+        assert_eq!((red, none), (0x002A_1216, 0));
+        assert_eq!(shot(PLAIN, "after-faulter", &after(red)), Ok(()));
+        assert_eq!(shot(CONTRAST, "after-faulter", &after(none)), Ok(()));
+        assert!(shot(CONTRAST, "after-faulter", &after(red)).is_err());
+        assert!(shot(PLAIN, "after-faulter", &after(none)).is_err());
+    }
+
+    #[test]
+    fn the_expect_files_of_the_other_walks_are_that_of_the_walk_with_their_words() {
+        let read = |name: &str| {
+            let path = workspace_root().join("tests").join(format!("{name}.expect"));
+            let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            text.lines().map(str::to_string).collect::<Vec<String>>()
+        };
+        // The file of `m4` as the test `name` with `option` has it: its command line, its row of `init`, and
+        // for each pair of words the second where the first is wanted and the first where the second is forbidden.
+        let varied = |name: &str, option: &str, pairs: &[(&str, &str)]| -> Vec<String> {
+            let cmdline = format!("test={name} {option}");
+            let line = |line: String| match line.as_str() {
+                "SK:LOADER:CMDLINE len=7" => format!("SK:LOADER:CMDLINE len={}", cmdline.len()),
+                "SK:KERNEL:CMDLINE \"test=m4\"" => format!("SK:KERNEL:CMDLINE \"{cmdline}\""),
+                _ => pairs.iter().fold(
+                    line.replace("SCENARIO name=m4 ", &format!("SCENARIO name={name} ")),
+                    |line, (a, b)| match line.strip_prefix('!') {
+                        Some(forbidden) if forbidden == *b => format!("!{a}"),
+                        Some(_) => line,
+                        None => line.replace(a, b),
+                    },
+                ),
+            };
+            read("m4").into_iter().map(line).collect()
+        };
+        let plain = read("m4");
+        for word in ["SK:LOADER:CMDLINE len=7", "SK:KERNEL:CMDLINE \"test=m4\"", "!theme=contrast", "!debug=1"] {
+            assert!(plain.iter().any(|line| line == word), "{word}");
+        }
+        assert_eq!(
+            read("m4-contrast"),
+            varied("m4-contrast", "ui.contrast=high", &[("theme=normal", "theme=contrast")])
+        );
+        let debug = [("debug=0", "debug=1"), ("registers=hidden", "registers=shown")];
+        assert_eq!(read("m4-debug"), varied("m4-debug", "debug=registers", &debug));
     }
 }

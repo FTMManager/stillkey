@@ -356,14 +356,26 @@ pub fn launcher(canvas: &mut Canvas, theme: Theme, layout: &Layout, launcher: &L
 /// The top bar while a sheet is open (docs/05 section 3.3): the trusted band
 /// on all of its rows, with the key, who asks, and on the right how many
 /// requests wait and the Workbench's key. Its text is in the rows 8 to 23.
-/// What does not fit beside the name is left out.
-pub fn trusted_bar(canvas: &mut Canvas, theme: Theme, layout: &Layout, name: &str, asking: u32) {
+/// What does not fit beside the name is left out. In debug mode the band
+/// carries "Debug: registers" as the top bar does (docs/12 section 9.3), in
+/// `amber` on a ground of `base`, since `amber` on the band is not read: at
+/// the top bar's place, or one cell after a name that reaches it.
+pub fn trusted_bar(canvas: &mut Canvas, theme: Theme, layout: &Layout, name: &str, asking: u32, debug: bool) {
     let rect = layout.top_bar;
     within(canvas, rect, |canvas| {
         let mut text = Buf::<64>::new();
         let _ = write!(text, "Stillkey asks \u{b7} {name}");
-        let after = widgets::band(canvas, theme, rect, Size::Body, text.as_str());
+        let mut after = widgets::band(canvas, theme, rect, Size::Body, text.as_str());
         let y = widgets::middle(rect, Size::Body);
+        if debug {
+            let marker = layout.marker();
+            let x = marker.x.max(after.saturating_add(CELL));
+            let ground = Rect::new(x.saturating_sub(CELL / 2), marker.y, marker.w.saturating_add(CELL), marker.h);
+            canvas.fill(ground, theme.rgb(Token::Base));
+            let place = Rect::new(x, marker.y, marker.w, marker.h);
+            label(canvas, place, x, marker.y, theme.rgb(Token::Amber), "Debug: registers");
+            after = ground.right();
+        }
         let waiting = counted(asking, "asking", "asking");
         let mut end = rect.right().saturating_sub(PADDING);
         for item in ["F12 Workbench", waiting.as_str()] {

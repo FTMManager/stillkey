@@ -13,7 +13,7 @@ use libstill::abi::diag::{
     CrashRecord, GRANT_ACTIVE, GrantRecord, KIND_CRASHES, KIND_GRANTS, KIND_PROCESSES, KIND_SCREEN, KIND_TOTALS,
     ProcessRecord, SCREEN_BGRX, SCREEN_RGBX, STATE_CRASHED, ScreenRecord, Totals, text_of,
 };
-use libstill::abi::msg::{MAX_MESSAGE, Msg, SURFACE_RGBX};
+use libstill::abi::msg::{LAUNCH_CONTRAST, LAUNCH_DEBUG, MAX_MESSAGE, Msg, SURFACE_RGBX};
 use libstill::abi::rights::{MAP, READ, WRITE};
 use libstill::abi::signals::{PEER_CLOSED, READABLE};
 use libstill::abi::{DEADLINE_NOW, FIRST_HANDLE, HandleItem, Status, WaitItem};
@@ -73,14 +73,16 @@ struct Gifts {
     input: u32,
     diag: u32,
     prompt: u32,
+    /// What the message says of the boot: `LAUNCH_CONTRAST`, `LAUNCH_DEBUG`.
+    flags: u32,
 }
 
 fn launch() -> Result<Gifts, Failed> {
     let mut bytes = [0u8; MAX_MESSAGE];
     let mut handles = [0u32; 4];
     match recv(BOOTSTRAP, &mut bytes, &mut handles) {
-        Ok((Some(Msg::Launch { .. }), 4)) => {
-            Ok(Gifts { screen: handles[0], input: handles[1], diag: handles[2], prompt: handles[3] })
+        Ok((Some(Msg::Launch { flags, .. }), 4)) => {
+            Ok(Gifts { screen: handles[0], input: handles[1], diag: handles[2], prompt: handles[3], flags })
         }
         Ok(_) => Err(("launch", Status::InvalidArgs)),
         Err(failed) => Err(("launch", failed.status)),
@@ -255,6 +257,8 @@ struct Desktop {
     /// Something happened since that can have changed what the kernel
     /// counts.
     stale: bool,
+    /// The boot is in debug mode (`LAUNCH_DEBUG`).
+    debug: bool,
 }
 
 impl Desktop {
@@ -669,7 +673,7 @@ impl Desktop {
                     let name = desk.display_of(request.registry);
                     let below = Rect::new(top.x, top.bottom(), top.w, layout.screen.h.saturating_sub(top.bottom()));
                     screen.canvas.dim(below, theme);
-                    view::trusted_bar(&mut screen.canvas, theme, &layout, name, desk.asking());
+                    view::trusted_bar(&mut screen.canvas, theme, &layout, name, desk.asking(), bar.debug);
                     let path = request.path.as_str();
                     let asked = Asked { name, pid: request.pid, path, action: request.action, focus: open.focus };
                     view::sheet(&mut screen.canvas, theme, &layout, &asked);
@@ -686,7 +690,7 @@ impl Desktop {
         if self.stale || up_s != self.counted.second {
             self.count(up_s);
         }
-        let bar = Bar { grants: self.counted.grants, crashes: self.counted.crashes, debug: false, up_s };
+        let bar = Bar { grants: self.counted.grants, crashes: self.counted.crashes, debug: self.debug, up_s };
         let front = self.desk.front();
         let (stamp, asked) = (self.desk.launcher().stamp(), self.desk.stamp());
         let next = Drawn { front, stamp, asked, contrast: self.desk.contrast(), bar };
@@ -836,6 +840,10 @@ fn run() -> Result<core::convert::Infallible, Failed> {
     let record = mode(gifts.diag)?;
     let screen = Screen::open(gifts.screen, &record)?;
     let State { desk, copies } = STATE.take().ok_or(("state", Status::InvalidArgs))?;
+    let (contrast, debug) = (gifts.flags & LAUNCH_CONTRAST != 0, gifts.flags & LAUNCH_DEBUG != 0);
+    if contrast {
+        *desk = Desk::new(true);
+    }
     desk.set_sheet(screen.layout.sheet().rect);
     let mut desktop = Desktop {
         input: gifts.input,
@@ -850,13 +858,20 @@ fn run() -> Result<core::convert::Infallible, Failed> {
         bench_front: false,
         counted: Counted::default(),
         stale: true,
+        debug,
     };
 
     // The first frame shows the launcher with its rows and the shelf with
     // the Workbench's tile. `init` names the rows, and then says that the
     // Workbench has a window or that it did not start (docs/12 section 8.5).
     while !desktop.hear().map_err(|status| ("init", status))? {}
-    desktop.copies.event(format_args!("SK:DESKTOP:READY mode={}x{} theme=normal debug=0", record.width, record.height));
+    desktop.copies.event(format_args!(
+        "SK:DESKTOP:READY mode={}x{} theme={} debug={}",
+        record.width,
+        record.height,
+        if contrast { Theme::Contrast } else { Theme::Normal }.name(),
+        u32::from(debug)
+    ));
     desktop.show()?;
     desktop.write();
     let _ = send(BOOTSTRAP, &Msg::Ready, &[]);
