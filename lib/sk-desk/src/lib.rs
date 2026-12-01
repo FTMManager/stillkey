@@ -14,6 +14,7 @@ pub mod desk;
 pub mod keys;
 pub mod launcher;
 pub mod layout;
+pub mod probe;
 pub mod prompt;
 pub mod route;
 pub mod view;

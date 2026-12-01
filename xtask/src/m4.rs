@@ -1,6 +1,6 @@
 //! The tests of the desktop (docs/12 section 10): `m4`, the walkthrough,
 //! which `m4-contrast` and `m4-debug` run in the other theme and in debug
-//! mode, `m4-twogrants`, `m4-imposter` and `m4-desktopkill`.
+//! mode, `m4-twogrants`, `m4-imposter`, `m4-wbprobe` and `m4-desktopkill`.
 
 use std::fs;
 use std::path::Path;
@@ -33,6 +33,7 @@ const VIEW: &str = "SK:WORKBENCH:VIEW";
 const GRANT: &str = "SK:WORKBENCH:GRANT";
 const CRASH: &str = "SK:WORKBENCH:CRASH";
 const WAITING: &str = "SK:WORKBENCH:WAITING";
+const PROBE: &str = "SK:WORKBENCH:PROBE ";
 const PROMPT: &str = "SK:DESKTOP:PROMPT ";
 const FRONT: &str = "SK:DESKTOP:FRONT ";
 const FRONT_OF_LAUNCHER: &str = "SK:DESKTOP:FRONT view=launcher ";
@@ -1251,6 +1252,72 @@ pub fn imposter_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), St
     walked(o, art, round, name, "test=m4-imposter", IMPOSTER_WALK, &check_imposter_shot, &check_imposter)
 }
 
+/// `m4-wbprobe`: nobody presses a key. `init` starts the Workbench with its
+/// probe switch and, when the desktop's first frame is there, Faulter, which
+/// nobody asked for; the Workbench, which is not in front, sees the crash and
+/// asks for its registers.
+const WBPROBE: &[Step] = &[Step {
+    keys: &[],
+    lines: &[
+        Line::Program(DESKTOP, "SK:DESKTOP:READY mode=1280x800 theme=normal debug=0"),
+        Line::Kernel("SK:KERNEL:SPAWN pid=5 name=faulter class=App handles=1"),
+        Line::Kernel("SK:KERNEL:CRASH pid=5 name=faulter "),
+        Line::Program(BENCH, PROBE),
+    ],
+    shot: None,
+}];
+
+/// The fewest values the probe tries to read a file with (docs/12 section
+/// 9.5): every value from 0 to 8191.
+const PROBE_VALUES: u32 = 8192;
+
+/// What the log of `m4-wbprobe` must show (docs/12 section 10, criteria 17,
+/// 19 and 20). The Workbench wrote one `PROBE` line, with the fields of
+/// section 8.7 and no other: no call read a file, the calls were at least
+/// one for every value from 0 to 8191, and the kernel refused the registers
+/// for want of the right. And the audit log has no request and no grant:
+/// the Workbench, like everything else in this run, asked for nothing.
+fn check_probe(lines: &[String]) -> Result<(), String> {
+    let bench = texts_of(lines, BENCH);
+    let probes: Vec<&str> = bench.iter().copied().filter(|text| text.starts_with(PROBE)).collect();
+    let [line] = probes[..] else {
+        return Err(format!("the Workbench wrote {} `PROBE` line(s): {probes:?}", probes.len()));
+    };
+    let fields = (|| {
+        let rest = line.strip_prefix(PROBE)?.strip_prefix("ok=")?;
+        let (ok, rest) = rest.split_once(" tried=")?;
+        let (tried, registers) = rest.split_once(" registers=")?;
+        let word = ["denied", "read", "none"].into_iter().find(|&word| word == registers)?;
+        Some((ok.parse::<u32>().ok()?, tried.parse::<u32>().ok()?, word))
+    })();
+    let Some((ok, tried, registers)) = fields else {
+        return Err(format!("`{line}` is not the line of section 8.7"));
+    };
+    if ok != 0 {
+        return Err(format!("{ok} call(s) read a file: the Workbench holds a handle that reads one"));
+    }
+    if tried < PROBE_VALUES {
+        return Err(format!("the probe made {tried} call(s), fewer than one for each of {PROBE_VALUES} values"));
+    }
+    if registers != "denied" {
+        return Err(format!("the kernel did not refuse the registers of the crash: registers={registers}"));
+    }
+    let wanted = |line: &&String| {
+        line.starts_with("AUDIT seq=") && (line.contains(" kind=asked ") || line.contains(" kind=granted "))
+    };
+    match lines.iter().find(wanted) {
+        Some(entry) => Err(format!("something was asked for or granted: `{entry}`")),
+        None => Ok(()),
+    }
+}
+
+/// `m4-wbprobe` (docs/12 section 10, criteria 17, 19 and 20).
+pub fn wbprobe_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String> {
+    let name = "m4-wbprobe";
+    let look = |_: &str, _: &screen::Picture<'_>| Ok(());
+    walked(o, art, round, name, "test=m4-wbprobe", WBPROBE, &look, &check_probe)
+}
+
 /// The lines of the kernel's banner: from `PANIC_BEGIN` to `PANIC_END`.
 fn banner(lines: &[String]) -> Result<&[String], String> {
     let begin = lines.iter().position(|line| line.starts_with("SK:KERNEL:PANIC_BEGIN"));
@@ -2239,5 +2306,78 @@ mod tests {
         );
         let debug = [("debug=0", "debug=1"), ("registers=hidden", "registers=shown")];
         assert_eq!(read("m4-debug"), varied("m4-debug", "debug=registers", &debug));
+    }
+
+    // ---- m4-wbprobe -------------------------------------------------------
+
+    const PROBE_LINE: &str = "SK:WORKBENCH:PROBE ok=0 tried=8197 registers=denied";
+
+    /// The log of a run of `m4-wbprobe` in which the Workbench wrote these.
+    fn probed(bench: &[&str]) -> Vec<String> {
+        let mut lines = log(&[READY_LINE, LAUNCHER_LINE]);
+        lines.push("SK:KERNEL:SPAWN pid=4 name=workbench class=System handles=1".to_string());
+        lines.push("SK:KERNEL:SPAWN pid=5 name=faulter class=App handles=1".to_string());
+        lines.push("SK:KERNEL:CRASH pid=5 name=faulter vector=14 error=0x6 rip=0x401000 addr=0x0".to_string());
+        lines.push("AUDIT seq=1 t=300 kind=crashed pid=5 name=faulter grant=- object=\"-\" actor=kernel".to_string());
+        lines.extend(bench.iter().map(|text| format!("SK:APP:OUT pid=4 name=workbench | {text}")));
+        lines
+    }
+
+    #[test]
+    fn the_probe_read_no_file_tried_every_value_and_was_refused_the_registers() {
+        check_probe(&probed(&[PROBE_LINE])).unwrap();
+        check_probe(&probed(&["SK:WORKBENCH:PROBE ok=0 tried=8192 registers=denied"])).unwrap();
+
+        let said = |bench: &[&str]| check_probe(&probed(bench)).unwrap_err();
+        assert!(said(&[]).contains("0 `PROBE` line(s)"));
+        assert!(said(&[PROBE_LINE, PROBE_LINE]).contains("2 `PROBE` line(s)"));
+        // A call that read a file: a handle the Workbench must not have.
+        assert!(said(&["SK:WORKBENCH:PROBE ok=1 tried=8197 registers=denied"]).contains("1 call(s) read a file"));
+        // Fewer calls than values.
+        assert!(said(&["SK:WORKBENCH:PROBE ok=0 tried=8191 registers=denied"]).contains("8191 call(s)"));
+        assert!(said(&["SK:WORKBENCH:PROBE ok=0 tried=0 registers=denied"]).contains("0 call(s)"));
+        // The registers were given, or the kernel was never asked for those
+        // of a crash that has them.
+        assert!(said(&["SK:WORKBENCH:PROBE ok=0 tried=8197 registers=read"]).contains("registers=read"));
+        assert!(said(&["SK:WORKBENCH:PROBE ok=0 tried=8197 registers=none"]).contains("registers=none"));
+        // Not the fields of section 8.7, in their order, and no other.
+        for odd in [
+            "SK:WORKBENCH:PROBE ok=0 tried=8197",
+            "SK:WORKBENCH:PROBE ok=0 tried=8197 registers=denied rax=0x1",
+            "SK:WORKBENCH:PROBE tried=8197 ok=0 registers=denied",
+            "SK:WORKBENCH:PROBE ok=-1 tried=8197 registers=denied",
+            "SK:WORKBENCH:PROBE ok=0 tried=many registers=denied",
+            "SK:WORKBENCH:PROBE ok=0 tried=8197 registers=",
+        ] {
+            assert!(said(&[odd]).contains("is not the line of section 8.7"), "{odd}");
+        }
+    }
+
+    #[test]
+    fn a_run_of_the_probe_in_which_something_was_asked_or_granted_fails() {
+        let with = |entry: &str| {
+            let mut lines = probed(&[PROBE_LINE]);
+            lines.push(entry.to_string());
+            check_probe(&lines)
+        };
+        with("AUDIT seq=2 t=400 kind=ended pid=5 name=faulter grant=- object=\"-\" actor=kernel").unwrap();
+        let asked =
+            "AUDIT seq=2 t=400 kind=asked pid=4 name=workbench grant=- object=\"read /docs/welcome.txt\" actor=permd";
+        assert!(with(asked).unwrap_err().contains("kind=asked pid=4 name=workbench"));
+        let granted = "AUDIT seq=2 t=400 kind=granted pid=4 name=workbench grant=1 object=\"read /docs/welcome.txt\" \
+                       actor=prompt";
+        assert!(with(granted).unwrap_err().contains("kind=granted pid=4 name=workbench"));
+        // Nobody else asks in this run either.
+        let other =
+            "AUDIT seq=2 t=400 kind=asked pid=5 name=faulter grant=- object=\"read /docs/welcome.txt\" actor=permd";
+        assert!(with(other).is_err());
+    }
+
+    #[test]
+    fn the_walk_of_the_probe_sends_no_key_and_waits_for_the_probe_s_line_last() {
+        assert!(WBPROBE.iter().all(|step| step.keys.is_empty() && step.shot.is_none()));
+        let lines: Vec<Line> = WBPROBE.iter().flat_map(|step| step.lines.iter().copied()).collect();
+        assert_eq!(lines.last(), Some(&Line::Program(BENCH, "SK:WORKBENCH:PROBE ")));
+        assert!(lines.contains(&Line::Kernel("SK:KERNEL:CRASH pid=5 name=faulter ")));
     }
 }

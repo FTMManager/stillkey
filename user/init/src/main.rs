@@ -10,9 +10,9 @@
 use libstill::abi::launcher::{self, REGISTRY};
 use libstill::abi::msg::{
     EVENT_FLOOD_IN_PLACE, EVENT_KILL_BROKER, EVENT_REVOKE_WELCOME, LAUNCH_CONTRAST, LAUNCH_DEBUG, LAUNCH_DESKTOP,
-    LAUNCH_SELF_TEST, LAUNCH_WINDOW, MAX_MESSAGE, Msg, SCENARIO_M3, SCENARIO_M3_BROKERKILL, SCENARIO_M3_BROKERLOOP,
-    SCENARIO_M3_DUP, SCENARIO_M3_PROBER, SCENARIO_M4, SCENARIO_M4_CONTRAST, SCENARIO_M4_DEBUG, SCENARIO_M4_DESKTOPKILL,
-    SCENARIO_M4_IMPOSTER, SCENARIO_M4_TWOGRANTS, SCENARIO_NONE,
+    LAUNCH_PROBE, LAUNCH_SELF_TEST, LAUNCH_WINDOW, MAX_MESSAGE, Msg, SCENARIO_M3, SCENARIO_M3_BROKERKILL,
+    SCENARIO_M3_BROKERLOOP, SCENARIO_M3_DUP, SCENARIO_M3_PROBER, SCENARIO_M4, SCENARIO_M4_CONTRAST, SCENARIO_M4_DEBUG,
+    SCENARIO_M4_DESKTOPKILL, SCENARIO_M4_IMPOSTER, SCENARIO_M4_TWOGRANTS, SCENARIO_M4_WBPROBE, SCENARIO_NONE,
 };
 use libstill::abi::rights::{EXECUTE, GRANT, INSPECT, INSPECT_REGISTERS, LOOKUP, MAP, READ, TRANSFER, WRITE};
 use libstill::abi::signals::{EXITED, PEER_CLOSED, READABLE};
@@ -75,6 +75,8 @@ const DESKTOP: Program = program("bin/desktop", Role::Desktop);
 /// `permd` beside the desktop: who answered is the desktop's prompt (D-S-11).
 const PERMD_DESKTOP: Program = Program { flags: LAUNCH_DESKTOP, ..PERMD };
 const WORKBENCH: Program = program(REGISTRY[launcher::WORKBENCH as usize].image, Role::Workbench);
+/// The Workbench with its probe switch (docs/12 section 9.5).
+const WORKBENCH_PROBE: Program = Program { flags: LAUNCH_PROBE, ..WORKBENCH };
 
 /// A row of the table: the `test=` word that selects it, the scenario its
 /// launch messages name, the programs it starts, in this order, and those
@@ -118,6 +120,14 @@ const ROWS: &[Row] = &[
     Row { name: "m4-debug", scenario: SCENARIO_M4_DEBUG, programs: DESKTOP_RUN, later: &[] },
     Row { name: "m4-twogrants", scenario: SCENARIO_M4_TWOGRANTS, programs: DESKTOP_RUN, later: &[] },
     Row { name: "m4-imposter", scenario: SCENARIO_M4_IMPOSTER, programs: DESKTOP_RUN, later: &[] },
+    // The Workbench probes what it holds, and `init` starts Faulter once the
+    // desktop's first frame is on the screen: a crash for the probe to see.
+    Row {
+        name: "m4-wbprobe",
+        scenario: SCENARIO_M4_WBPROBE,
+        programs: &[PERMD_DESKTOP, DESKTOP, WORKBENCH_PROBE],
+        later: &[],
+    },
     // `init` ends the desktop once its first frame is on the screen.
     Row { name: "m4-desktopkill", scenario: SCENARIO_M4_DESKTOPKILL, programs: DESKTOP_RUN, later: &[] },
     SHELL_RUN,
@@ -662,6 +672,10 @@ impl Init {
         // and a tile, and the launcher stays in front (docs/12 section 9.1).
         if self.scenario == SCENARIO_M4_IMPOSTER {
             self.launch(&app(REGISTRY[launcher::IMPOSTER as usize].image));
+        }
+        // The test run has a crash that the Workbench's probe asks about.
+        if self.scenario == SCENARIO_M4_WBPROBE {
+            self.launch(&app(REGISTRY[launcher::FAULTER as usize].image));
         }
     }
 

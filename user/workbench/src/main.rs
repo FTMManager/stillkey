@@ -13,18 +13,19 @@ use libstill::abi::diag::{
     AuditRecord, CrashRecord, GrantRecord, KIND_AUDIT_DENIED, KIND_AUDIT_MAIN, KIND_CRASH_REGISTERS, KIND_CRASHES,
     KIND_GRANTS, KIND_PROCESSES, KIND_TOTALS, ProcessRecord, REGISTERS_SIZE, Totals,
 };
-use libstill::abi::msg::{self, LAUNCH_CONTRAST, LAUNCH_DEBUG, MAX_MESSAGE, Msg};
+use libstill::abi::msg::{self, LAUNCH_CONTRAST, LAUNCH_DEBUG, LAUNCH_PROBE, MAX_MESSAGE, Msg};
 use libstill::abi::signals::{PEER_CLOSED, READABLE};
 use libstill::abi::{
     DEADLINE_NEVER, DEADLINE_NOW, DIAG_READ_MAX, FIRST_HANDLE, MESSAGE_MAX_BYTES, MESSAGE_MAX_HANDLES, Status, WaitItem,
 };
 use libstill::window::{Event, Surface, Window};
-use libstill::{StaticCell, clock, debug_write, diag_read, handle_close, out, recv, send, wait, wait_many};
+use libstill::{StaticCell, clock, debug_write, diag_read, file_read, handle_close, out, recv, send, wait, wait_many};
 use sk_desk::bench::{Act, Bench};
 use sk_desk::bench_view;
 use sk_desk::copies::Copies;
 use sk_desk::keys::KeyEvent;
 use sk_desk::layout::Layout;
+use sk_desk::probe::{Probe, Registers};
 use sk_ui::Canvas;
 use sk_ui::tokens::Theme;
 
@@ -42,6 +43,8 @@ const RECORDS: usize = DIAG_READ_MAX as usize;
 /// How long the Workbench waits for `permd` or `init` to answer.
 const ANSWER_NS: u64 = 2_000_000_000;
 const SECOND_NS: u64 = 1_000_000_000;
+/// The values the probe tries to read a text with (docs/12 section 9.5).
+const PROBE_VALUES: u32 = 8192;
 const MS_NS: u64 = 1_000_000;
 
 /// The model and the queue of the text copies, which are too large for the
@@ -115,6 +118,19 @@ fn drain(channel: &mut Option<u32>, bytes: &mut [u8]) {
     }
 }
 
+/// The first part of the probe (docs/12 section 9.5): the call that gives
+/// the bytes of a text, with every value from 0 to 8191 and with every
+/// handle this program holds. The Workbench was given nothing that such a
+/// call reads, and each must fail.
+fn probed(held: &[u32]) -> Probe {
+    let mut probe = Probe::new();
+    let mut byte = [0u8; 1];
+    for value in (0..PROBE_VALUES).chain(held.iter().copied()) {
+        probe.call(file_read(value, 0, &mut byte).is_ok());
+    }
+    probe
+}
+
 struct Workbench {
     window: Window,
     diag: u32,
@@ -134,6 +150,10 @@ struct Workbench {
     second: u64,
     /// The model shows something that is not drawn yet.
     stale: bool,
+    /// The probe, until it has written its line, and the second in which
+    /// it looked for a crash last.
+    probe: Option<Probe>,
+    probe_second: u64,
 }
 
 impl Workbench {
@@ -335,10 +355,42 @@ impl Workbench {
         if !self.bench.registers_shown() {
             return None;
         }
-        let seq = self.bench.open_crash()?.seq;
+        let (ret, raw) = self.ask_registers(self.bench.open_crash()?.seq);
+        (ret == REGISTERS_SIZE as u64).then_some(raw)
+    }
+
+    /// Asks the kernel for the registers of the crash `seq`: what the call
+    /// returned, and where the registers are when it gave them.
+    fn ask_registers(&self, seq: u64) -> (u64, [u8; REGISTERS_SIZE]) {
         let mut raw = [0u8; REGISTERS_SIZE];
         let (ret, _) = diag_read(self.diag, KIND_CRASH_REGISTERS, seq, raw.as_mut_ptr(), raw.len());
-        (ret == REGISTERS_SIZE as u64).then_some(raw)
+        (ret, raw)
+    }
+
+    /// The second part of the probe (docs/12 section 9.5): once a second, in
+    /// front or not, it reads the crash records. When there is one it asks
+    /// for the registers of the first, with the call the crash sheet makes,
+    /// and writes its line.
+    fn probe_crash(&mut self) {
+        let Some(probe) = self.probe else {
+            return;
+        };
+        let second = clock() / SECOND_NS;
+        if second == self.probe_second {
+            return;
+        }
+        self.probe_second = second;
+        let mut first = None;
+        read(self.diag, &mut self.from_kernel[..], KIND_CRASHES, 0, CrashRecord::SIZE, &mut |raw| {
+            if first.is_none() {
+                first = CrashRecord::decode(raw).map(|record| record.seq);
+            }
+        });
+        if let Some(seq) = first {
+            let (ret, _) = self.ask_registers(seq);
+            probe.report(Registers::of(ret), self.copies);
+            self.probe = None;
+        }
     }
 
     /// Draws what the model shows, says that it is ready, and queues the
@@ -378,8 +430,10 @@ impl Workbench {
         let count = if self.listening { 2 } else { 1 };
         // In front it looks again when the next second begins. Lines that
         // wait for the next second are written when it begins.
+        // The probe looks for a crash once a second, in front or not.
         let shows = self.bench.is_front() && self.surface.is_some();
-        let second = if shows { (clock() / SECOND_NS + 1) * SECOND_NS } else { DEADLINE_NEVER };
+        let ticks = shows || self.probe.is_some();
+        let second = if ticks { (clock() / SECOND_NS + 1) * SECOND_NS } else { DEADLINE_NEVER };
         let deadline = self.copies.wake().map_or(second, |ms| second.min(ms.saturating_mul(MS_NS)));
         match wait_many(&mut items[..count], deadline) {
             Ok(_) | Err(Status::TimedOut) => {}
@@ -397,6 +451,7 @@ impl Workbench {
         if count == 2 && items[1].observed != 0 {
             self.told();
         }
+        self.probe_crash();
         if self.bench.is_front() {
             if clock() / SECOND_NS != self.second {
                 self.look();
@@ -446,6 +501,9 @@ fn main() -> i32 {
         theme: if flags & LAUNCH_CONTRAST != 0 { Theme::Contrast } else { Theme::Normal },
         second: 0,
         stale: false,
+        probe: (flags & LAUNCH_PROBE != 0)
+            .then(|| probed(&[BOOTSTRAP, handles[0], handles[1], handles[2], handles[3]])),
+        probe_second: u64::MAX,
     };
     let _ = workbench.window.ask();
     // Without `desktop` there is nobody to show anything to.
