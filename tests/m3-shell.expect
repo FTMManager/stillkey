@@ -51,3 +51,4 @@ SK:APP:OUT pid=3 name=shell | SK:SHELL:PS pid=5 name=notes class=App
 !SK:PERMD:POLICY
 !SK:SHELL:ERROR
 !SK:KERNEL:SPAWN pid=6
+!SK:LOADER:GOP_SET

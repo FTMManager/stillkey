@@ -70,3 +70,4 @@ SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:STRIP kind=none app=- path=-
 !SK:WORKBENCH:REVOKE grant=1
 !SK:DESKTOP:SHEET request=3
 !SK:KERNEL:SPAWN pid=6
+!SK:LOADER:GOP_SET

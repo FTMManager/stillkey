@@ -34,12 +34,15 @@ fn offered(info: &ModeInfo) -> Offered {
     }
 }
 
-/// Changes the mode when the rule chooses one the firmware is not in. A mode
-/// the firmware refuses costs one line, and the boot goes on in the mode the
-/// firmware is in then.
+/// Changes the mode when the rule chooses one the firmware is not in, and
+/// says so in one line. A mode the firmware refuses costs one line too, and
+/// the boot goes on in the mode the firmware is in then.
 fn select(gop: &mut GraphicsOutput, cmdline: &[u8]) {
-    let now = gop.current_mode_info();
-    let current = gop.modes().position(|mode| *mode.info() == now);
+    // The mode the firmware is in is found by what the choice looks at. The
+    // whole record holds a bit mask as well, which firmware need not fill in
+    // for a mode of the two byte orders.
+    let now = offered(&gop.current_mode_info());
+    let current = gop.modes().position(|mode| offered(mode.info()) == now);
     let list = gop.modes().map(|mode| offered(mode.info()));
     let Some(place) = mode::choose(list, current, mode::asked(cmdline)) else {
         return;
@@ -50,14 +53,15 @@ fn select(gop: &mut GraphicsOutput, cmdline: &[u8]) {
     let Some(chosen) = gop.modes().nth(place) else {
         return;
     };
-    if let Err(error) = gop.set_mode(&chosen) {
-        let (width, height) = chosen.info().resolution();
-        log!(
+    let (width, height) = chosen.info().resolution();
+    match gop.set_mode(&chosen) {
+        Ok(()) => log!("SK:LOADER:GOP_SET mode={}x{}", width, height),
+        Err(error) => log!(
             "SK:LOADER:GOP_REFUSED mode={}x{} status={:#x}",
             width,
             height,
             error.status().0
-        );
+        ),
     }
 }
 

@@ -2540,8 +2540,29 @@ mod tests {
             assert!(has(format!("SK:LOADER:CMDLINE len={}", cmdline.len())), "{name}");
             assert!(has(format!("SK:KERNEL:CMDLINE \"{cmdline}\"")), "{name}");
             assert!(has(format!("SK:LOADER:GOP {mode}format=bgrx")), "{name}");
+            let size = mode.split(' ').next().unwrap();
+            assert!(has(format!("SK:LOADER:GOP_SET {size}")), "{name}");
             assert!(has("SK:APP:OUT pid=1 name=init | SK:INIT:SCENARIO name=m4-mode programs=3".to_string()), "{name}");
             assert!(has("!SK:LOADER:GOP mode=1280x800".to_string()) && has("!PANIC".to_string()), "{name}");
         }
+    }
+
+    #[test]
+    fn no_boot_but_those_of_the_mode_may_change_the_mode() {
+        let dir = workspace_root().join("tests");
+        let mut read = 0;
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|extension| extension != "expect") {
+                continue;
+            }
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let file = fs::read_to_string(&path).unwrap();
+            let forbids = file.lines().any(|line| line == "!SK:LOADER:GOP_SET");
+            let of_the_mode = name == "m4-mode.expect" || name == "m4-mode-small.expect";
+            assert_eq!(forbids, !of_the_mode, "{name}");
+            read += 1;
+        }
+        assert!(read >= 31, "{read} expect files");
     }
 }

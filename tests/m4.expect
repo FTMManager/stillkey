@@ -108,3 +108,4 @@ SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=workbench pid=4 name=workb
 !SK:WORKBENCH:PROBE
 !SK:DESKTOP:SHEET request=2
 !SK:KERNEL:SPAWN pid=8
+!SK:LOADER:GOP_SET

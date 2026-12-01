@@ -44,3 +44,4 @@ SK:KERNEL:CRASH pid=5 name=faulter
 !grants=1
 !access=files
 !SK:KERNEL:SPAWN pid=6
+!SK:LOADER:GOP_SET

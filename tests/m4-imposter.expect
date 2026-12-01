@@ -93,3 +93,4 @@ SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:BAR band=normal running=1 grants=0 cr
 !IMPOSTER key=Left
 !IMPOSTER key=Down
 !IMPOSTER key=Space
+!SK:LOADER:GOP_SET
