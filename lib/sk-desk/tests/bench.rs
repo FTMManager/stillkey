@@ -351,6 +351,17 @@ fn tab_goes_from_the_table_to_the_grants_to_the_crashes_and_back() {
 // ---- What a row says -------------------------------------------------------
 
 #[test]
+fn a_look_leaves_the_keys_where_they_go() {
+    let world = World::walk();
+    let mut bench = world.opened(NOTES);
+    for focus in [Focus::Grants, Focus::Crashes, Focus::Table] {
+        press(&mut bench, TAB);
+        world.show(&mut bench);
+        assert_eq!(where_keys_go(&bench), (focus, Button::None));
+    }
+}
+
+#[test]
 fn a_row_says_where_its_process_is_in_its_life() {
     let mut world = World::two();
     world.processes.push(process(7, "faulter", CLASS_APP, STATE_CRASHED));

@@ -379,7 +379,8 @@ mod tests {
         // What the Workbench prints is not the desktop's word.
         lines.push("SK:APP:OUT pid=4 name=workbench | SK:DESKTOP:SHOWN pid=4 seq=9".into());
         assert_eq!(missing(&lines, 0, &[view]), [view]);
-        lines.push("SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHOWN pid=4 seq=8".into());
+        // The frame's own number is enough.
+        lines.push("SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHOWN pid=4 seq=7".into());
         assert_eq!(missing(&lines, 0, &[view]), []);
         // The line of the frame is looked for from the mark onwards.
         assert_eq!(missing(&lines, 5, &[view]), []);

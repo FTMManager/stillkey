@@ -23,6 +23,9 @@ fn rectangles_meet_join_grow_and_shrink() {
 
     assert_eq!(Rect::new(10, 10, 20, 10).inset(2), Rect::new(12, 12, 16, 6));
     assert!(Rect::new(10, 10, 20, 10).inset(5).is_empty());
+    // Nothing is left of a side: no width and no height, where the inner corner would be.
+    assert_eq!(Rect::new(10, 10, 20, 10).inset(5), Rect::new(15, 15, 0, 0));
+    assert_eq!(Rect::new(10, 10, 10, 20).inset(5), Rect::new(15, 15, 0, 0));
     assert!(Rect::new(10, 10, 20, 10).inset(u32::MAX).is_empty());
     assert_eq!(Rect::new(10, 10, 4, 4).outset(3), Rect::new(7, 7, 10, 10));
     assert_eq!(Rect::new(1, 1, 2, 2).outset(3), Rect::new(0, 0, 6, 6), "there is no column left of the first");

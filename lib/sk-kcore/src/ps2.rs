@@ -221,6 +221,8 @@ mod tests {
         stuck_full: bool,
         /// The input buffer never empties.
         stuck_busy: bool,
+        /// The input buffer never empties once this command was written.
+        busy_from: Option<u8>,
         keyboard_bytes: usize,
         wrote: Vec<Wrote>,
         status_reads: u32,
@@ -242,6 +244,7 @@ mod tests {
                 waiting: 0,
                 stuck_full: false,
                 stuck_busy: false,
+                busy_from: None,
                 keyboard_bytes: 0,
                 wrote: Vec::new(),
                 status_reads: 0,
@@ -290,6 +293,9 @@ mod tests {
 
         fn command(&mut self, byte: u8) {
             self.wrote.push(Command(byte));
+            if self.busy_from == Some(byte) {
+                self.stuck_busy = true;
+            }
             match byte {
                 COMMAND_READ_CONFIG if self.gives_config => self.answer(self.config),
                 COMMAND_WRITE_CONFIG => self.config_follows = true,
@@ -379,6 +385,15 @@ mod tests {
         assert!(!start(&mut model));
         assert_eq!(model.wrote, []);
         assert_eq!(model.status_reads, TRIES);
+    }
+
+    #[test]
+    fn a_controller_that_takes_no_byte_for_the_keyboard_ends_the_start_there() {
+        let mut model = Model::new(0);
+        model.busy_from = Some(COMMAND_KEYBOARD_ON);
+        assert!(!start(&mut model));
+        // The keyboard's port was opened, and the keyboard was told nothing.
+        assert_eq!(model.wrote, whole(0)[..6]);
     }
 
     #[test]

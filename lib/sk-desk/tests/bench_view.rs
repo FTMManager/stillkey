@@ -12,7 +12,7 @@ use stillkey_abi::diag::{
     GRANT_RELEASED, GRANT_REVOKED, GrantRecord, ProcessRecord, REGISTERS_SIZE, STATE_ALIVE, STATE_CRASHED, Totals,
     WAIT_INPUT,
 };
-use stillkey_abi::keys::{DOWN, RIGHT, STATE_DOWN};
+use stillkey_abi::keys::{DOWN, RIGHT, STATE_DOWN, TAB};
 
 const INIT: u64 = 1;
 const PERMD: u64 = 2;
@@ -552,4 +552,30 @@ fn the_strip_has_the_last_events_newest_left() {
     assert!(granted.0 < asked.0);
     assert!(find(&canvas, strip, "Granted", theme.rgb(Token::Text)).is_some());
     assert!(find(&canvas, strip, "read /docs/welcome.txt", theme.rgb(Token::Text2)).is_some());
+}
+
+#[test]
+fn the_crash_the_keys_are_on_has_the_bar_and_no_other_line_has() {
+    let theme = Theme::Normal;
+    let mut world = World::walk();
+    let later = CrashRecord { seq: 2, time_ms: 190_000, ..world.crashes[0] };
+    world.crashes.push(later);
+    let mut bench = world.opened(FAULTER, false);
+    press(&mut bench, TAB);
+    press(&mut bench, TAB);
+    // The newest is the first, and `Down` goes to the one before it.
+    for when in ["+03:10", "+03:02"] {
+        let (mut bytes, layout) = drawn(&bench, theme, None);
+        let canvas = Canvas::new(&mut bytes, 1280, 800).expect("a canvas");
+        let panes = layout.bench();
+        let (_, y) = find(&canvas, panes.detail, when, theme.rgb(Token::Text2)).expect("the crash");
+        let mut marked = 0;
+        for line in (0..).map_while(|index| panes.line(index)) {
+            let bar = count_in(&canvas, Rect::new(line.x, line.y, 4, line.h), theme.rgb(Token::Cyan));
+            assert_eq!(bar > 0, (line.y..line.bottom()).contains(&y), "the line at {}", line.y);
+            marked += usize::from(bar > 0);
+        }
+        assert_eq!(marked, 1, "{when}");
+        press(&mut bench, DOWN);
+    }
 }
