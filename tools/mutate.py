@@ -3,7 +3,8 @@ host tests of its crate. A change no test notices is printed as SURVIVED.
 Before any change the host tests of each crate are run as they are: a crate
 whose tests do not pass unchanged would make every mutant look KILLED.
 Run inside WSL from the workspace root: python3 tools/mutate.py [part of a path]...
-With parts of paths, only the files that contain one of them are taken."""
+With parts of paths, only the files that contain one of them are taken.
+With `4a` as the first word, the files are those stage 4a added."""
 import os
 import re
 import subprocess
@@ -51,6 +52,35 @@ TARGETS = [
     ("xtask/src/script.rs", "xtask", 3, "cfg(test)"),
     ("xtask/src/shell.rs", "xtask", 8, "cfg(test)"),
 ]
+# What stage 4a added: `python3 tools/mutate.py 4a [part of a path]...`
+STAGE_4A = [
+    ("lib/abi/src/keys.rs", "stillkey-abi", 3, None),
+    ("lib/abi/src/launcher.rs", "stillkey-abi", 3, None),
+    ("boot/bootinfo/src/mode.rs", "stillkey-bootinfo", 5, None),
+    ("lib/sk-kcore/src/memory.rs", "sk-kcore", 8, "cfg(test)"),
+    ("lib/sk-kcore/src/ps2.rs", "sk-kcore", 8, "cfg(test)"),
+    ("lib/sk-init/src/lib.rs", "sk-init", 5, None),
+    ("lib/sk-ui/src/lib.rs", "sk-ui", 8, None),
+    ("lib/sk-ui/src/buf.rs", "sk-ui", 3, None),
+    ("lib/sk-ui/src/font.rs", "sk-ui", 3, None),
+    ("lib/sk-ui/src/tokens.rs", "sk-ui", 3, None),
+    ("lib/sk-ui/src/widgets.rs", "sk-ui", 4, None),
+    ("lib/sk-desk/src/bench.rs", "sk-desk", 12, None),
+    ("lib/sk-desk/src/bench_view.rs", "sk-desk", 8, None),
+    ("lib/sk-desk/src/copies.rs", "sk-desk", 4, None),
+    ("lib/sk-desk/src/desk.rs", "sk-desk", 8, None),
+    ("lib/sk-desk/src/keys.rs", "sk-desk", 4, None),
+    ("lib/sk-desk/src/launcher.rs", "sk-desk", 8, None),
+    ("lib/sk-desk/src/layout.rs", "sk-desk", 8, None),
+    ("lib/sk-desk/src/probe.rs", "sk-desk", 3, None),
+    ("lib/sk-desk/src/prompt.rs", "sk-desk", 6, None),
+    ("lib/sk-desk/src/route.rs", "sk-desk", 5, None),
+    ("lib/sk-desk/src/view.rs", "sk-desk", 8, None),
+    ("xtask/src/m4.rs", "xtask", 24, "cfg(test)"),
+    ("xtask/src/monitor.rs", "xtask", 6, "cfg(test)"),
+    ("xtask/src/png.rs", "xtask", 4, "cfg(test)"),
+    ("xtask/src/tests.rs", "xtask", 4, "/// `m4-unit` once, then the boot tests", "/// The crates whose host tests `m4-unit` runs"),
+]
 OPS = [
     (" == ", " != "), (" != ", " == "), (" >= ", " > "), (" <= ", " < "),
     (" < ", " <= "), (" > ", " >= "), (" && ", " || "), (" || ", " && "),
@@ -95,7 +125,10 @@ def run(crate):
     return "KILLED"
 
 
-only = sys.argv[1:] or [""]
+args = sys.argv[1:]
+if args[:1] == ["4a"]:
+    TARGETS, args = STAGE_4A, args[1:]
+only = args or [""]
 TARGETS = [target for target in TARGETS if any(part in target[0] for part in only)]
 for crate in sorted({target[1] for target in TARGETS}):
     verdict = run(crate)
