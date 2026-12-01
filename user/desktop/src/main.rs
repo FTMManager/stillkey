@@ -121,8 +121,6 @@ struct Window {
     pid: u64,
     /// This end of its window channel.
     channel: u32,
-    /// It asked for its surface. A second `CreateSurface` is ignored.
-    asked: bool,
     surface: Option<Surface>,
     /// What the program said is ready and no frame shows yet.
     damage: Option<Rect>,
@@ -280,8 +278,7 @@ impl Desktop {
             (Some(Msg::NewClient { pid, registry_id }), &[channel]) => {
                 match self.windows.iter().position(Option::is_none) {
                     Some(place) if self.desk.client(pid, registry_id) => {
-                        let window =
-                            Window { pid, channel, asked: false, surface: None, damage: None, seq: None, shown: None };
+                        let window = Window { pid, channel, surface: None, damage: None, seq: None, shown: None };
                         self.windows[place] = Some(window);
                     }
                     // No place or no tile for it: the program finds its
@@ -492,7 +489,8 @@ impl Desktop {
         let Some(window) = self.windows[slot].as_mut() else {
             return;
         };
-        if core::mem::replace(&mut window.asked, true) {
+        // A second `CreateSurface` is ignored.
+        if !self.desk.surface_asked(window.pid) {
             return;
         }
         let whole = self.desk.launcher().workbench() == Some(window.pid);
@@ -509,8 +507,8 @@ impl Desktop {
                     window.surface = Some(surface);
                 } else {
                     // Nothing was sent, and the object ends here. The
-                    // program may ask again.
-                    window.asked = false;
+                    // program is made no other.
+                    self.desk.surface_unsent(window.pid);
                 }
             }
             // No memory for it: the program is told that it has no surface,

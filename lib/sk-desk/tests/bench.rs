@@ -2,7 +2,7 @@
 //! 3.2): what it shows of the kernel's and `permd`'s lists, where its keys
 //! go, and the text copies of its frames.
 
-use sk_desk::bench::{Act, Bench, Button, EVENTS, Focus, Sort};
+use sk_desk::bench::{Act, Bench, Button, EVENTS, Focus, GRANT_LINES, GRANTS, Sort};
 use sk_desk::copies::Copies;
 use sk_desk::keys::KeyEvent;
 use stillkey_abi::diag::{
@@ -182,13 +182,15 @@ fn report(bench: &mut Bench, copies: &mut Copies, seq: u32) -> Vec<String> {
 /// The lines of a frame, for a Workbench the kernel gave the registers of the
 /// crash on its sheet, or did not.
 fn told(bench: &mut Bench, copies: &mut Copies, seq: u32, given: bool) -> Vec<String> {
-    bench.report(seq, copies, given);
+    let shown = 0..bench.grants().len().min(GRANT_LINES);
+    bench.report(seq, copies, given, shown);
     lines(copies)
 }
 
 const HEADER: &str = "SK:WORKBENCH:HEADER";
 const VIEW: &str = "SK:WORKBENCH:VIEW";
 const GRANT: &str = "SK:WORKBENCH:GRANT";
+const MORE: &str = "SK:WORKBENCH:MORE";
 
 // ---- The selection --------------------------------------------------------
 
@@ -911,4 +913,112 @@ fn registers_are_shown_only_in_debug_mode_and_never_of_a_system_process() {
     world.show(&mut bench);
     assert_eq!(letter(&mut bench, 'c'), Act::Changed);
     assert!(!bench.registers_shown());
+}
+
+// ---- More grants than the pane has room for -------------------------------
+
+#[test]
+fn a_grant_that_is_active_is_kept_however_many_have_ended_since() {
+    let mut world = World::walk();
+    for id in 2..=9 {
+        world.grants.push(grant(id, NOTES, GRANT_RELEASED, 0, SECOND));
+    }
+    let mut bench = world.opened(NOTES);
+    assert_eq!(bench.grants().len(), 9);
+    assert!(bench.grants().iter().any(|grant| grant.id == 1 && grant.can_revoke()));
+    // `R` in the table: the one grant that can be taken back is asked about.
+    assert_eq!(letter(&mut bench, 'r'), Act::Changed);
+    assert_eq!(where_keys_go(&bench), (Focus::Revoke, Button::Confirm));
+    assert_eq!(press(&mut bench, ENTER), Act::Revoke(1));
+}
+
+#[test]
+fn the_model_has_a_place_for_every_grant_permd_lets_a_process_hold() {
+    assert_eq!(GRANTS, sk_broker::admin::PER_CLIENT_MAX);
+}
+
+#[test]
+fn more_records_than_places_cost_the_oldest_that_ended_and_no_active_one() {
+    let mut world = World::walk();
+    world.grants.clear();
+    world.held.clear();
+    // Seventy records, every seventh of a grant that ended. The kernel gives
+    // them in the order of its places, which is not that of their numbers.
+    let ended = |id: u64| id % 7 == 0;
+    for id in (36..=70).chain(1..=35) {
+        let state = if ended(id) { GRANT_RELEASED } else { GRANT_ACTIVE };
+        world.grants.push(grant(id, NOTES, state, 0, SECOND));
+        world.held.push(id);
+    }
+    let bench = world.opened(NOTES);
+    let kept: Vec<u64> = bench.grants().iter().map(|grant| grant.id).collect();
+    assert_eq!(kept.len(), GRANTS);
+    // Sixty are active. Of the ten that ended, the four newest have a place.
+    let wanted: Vec<u64> = (36..=70).chain(1..=35).filter(|&id| !ended(id) || [49, 56, 63, 70].contains(&id)).collect();
+    assert_eq!(kept, wanted);
+    assert_eq!(bench.grants().iter().filter(|grant| grant.can_revoke()).count(), 60);
+}
+
+#[test]
+fn a_question_stays_with_its_grant_when_the_records_move() {
+    let mut world = World::two();
+    let mut bench = world.opened(NOTES);
+    press(&mut bench, ENTER);
+    press(&mut bench, DOWN);
+    assert_eq!(press(&mut bench, ENTER), Act::Changed);
+    assert_eq!(bench.confirming().map(|grant| grant.id), Some(2));
+    assert_eq!(bench.grant_at(), 1);
+
+    // A record takes a place before the two: the question is about the grant
+    // it was about, and the mark is where that grant is now.
+    world.grants.insert(0, grant(3, NOTES, GRANT_RELEASED, 0, SECOND));
+    world.show(&mut bench);
+    assert_eq!(where_keys_go(&bench), (Focus::Revoke, Button::Confirm));
+    assert_eq!(bench.confirming().map(|grant| grant.id), Some(2));
+    assert_eq!(bench.grant_at(), 2);
+    assert_eq!(press(&mut bench, ENTER), Act::Revoke(2));
+}
+
+#[test]
+fn the_grant_lines_are_those_of_the_grants_the_pane_shows() {
+    let mut world = World::walk();
+    for id in 2..=9 {
+        world.grants.push(grant(id, NOTES, GRANT_ACTIVE, 0, SECOND));
+        world.held.push(id);
+    }
+    let mut bench = world.opened(NOTES);
+    let mut copies = Copies::new("SK:WORKBENCH");
+    // The pane shows the first six of the nine.
+    bench.report(1, &mut copies, true, 0..6);
+    let first = lines(&mut copies);
+    let ids = |lines: &[String]| -> Vec<String> {
+        let grants = lines.iter().filter(|line| line.starts_with(GRANT));
+        grants.map(|line| line.split(' ').find(|word| word.starts_with("grant=")).unwrap().to_string()).collect()
+    };
+    assert_eq!(ids(&first), ["grant=1", "grant=2", "grant=3", "grant=4", "grant=5", "grant=6"]);
+    assert!(first.contains(&format!("{MORE} seq=1 pid=5 grants=3")), "{first:?}");
+
+    // The keys go down the list, and the pane follows: the last six.
+    press(&mut bench, ENTER);
+    for _ in 0..8 {
+        press(&mut bench, DOWN);
+    }
+    bench.report(2, &mut copies, true, 3..9);
+    let second = lines(&mut copies);
+    assert_eq!(ids(&second), ["grant=4", "grant=5", "grant=6", "grant=7", "grant=8", "grant=9"]);
+    assert!(
+        second.iter().any(|line| line.starts_with(GRANT) && line.contains(" grant=9 ") && line.contains("focused=1"))
+    );
+    // As many are not shown as before: that line is not written again.
+    assert!(!second.iter().any(|line| line.starts_with(MORE)), "{second:?}");
+
+    // No more lines than a frame has places for, whatever it is told.
+    bench.report(3, &mut copies, true, 0..64);
+    assert!(ids(&lines(&mut copies)).len() <= GRANT_LINES);
+
+    // All of them fit: the line that counted the rest is not about the screen any more.
+    let world = World::walk();
+    world.show(&mut bench);
+    bench.report(4, &mut copies, true, 0..1);
+    assert!(!lines(&mut copies).iter().any(|line| line.starts_with(MORE)));
 }

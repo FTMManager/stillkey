@@ -1005,3 +1005,25 @@ fn an_app_that_ends_takes_its_sheet_off_the_screen() {
     desk.cancel(1);
     assert_eq!(desk.asking(), 0);
 }
+
+#[test]
+fn a_program_is_made_one_surface_whatever_becomes_of_it() {
+    let mut desk = with_notes();
+    assert!(desk.surface_asked(5));
+    // A second `CreateSurface` is ignored.
+    assert!(!desk.surface_asked(5));
+    // The surface could not be sent, as when the program reads nothing of
+    // its window or has closed it: the strip says that it has none, and it
+    // is made no other, however often it asks.
+    desk.surface_unsent(5);
+    assert!(!desk.surface_asked(5));
+    assert_eq!(desk.strip().map(|strip| (strip.kind, strip.registry)), Some((Kind::Failed, ID_NOTES)));
+    // Each program is asked about by itself, and one without a window is made none.
+    assert!(desk.surface_asked(BENCH));
+    assert!(!desk.surface_asked(77));
+
+    // A program that is started again is another program.
+    desk.gone(5, false);
+    assert!(desk.client(6, ID_NOTES));
+    assert!(desk.surface_asked(6));
+}

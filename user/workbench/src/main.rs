@@ -404,9 +404,9 @@ impl Workbench {
         let Some(mut canvas) = Canvas::new(surface.pixels(), width, height) else {
             return;
         };
-        bench_view::draw(&mut canvas, self.theme, layout, self.bench, registers.as_ref());
+        let grants = bench_view::draw(&mut canvas, self.theme, layout, self.bench, registers.as_ref());
         if let Ok(seq) = self.window.present(0, 0, width, height) {
-            self.bench.report(seq, self.copies, registers.is_some());
+            self.bench.report(seq, self.copies, registers.is_some(), grants);
         }
     }
 
@@ -484,7 +484,7 @@ fn main() -> i32 {
     };
     let State { bench, copies } = state;
     if flags & LAUNCH_DEBUG != 0 {
-        *bench = Bench::new(true);
+        bench.allow_registers();
     }
     let mut workbench = Workbench {
         window: Window::of(handles[0]),

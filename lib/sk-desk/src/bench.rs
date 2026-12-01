@@ -12,6 +12,7 @@
 
 use core::cmp::Ordering;
 use core::fmt::Write;
+use core::ops::Range;
 
 use sk_ui::buf::Buf;
 use stillkey_abi::TICK_NS;
@@ -29,9 +30,15 @@ use crate::keys::KeyEvent;
 
 /// The rows the table has: every process of one boot (D-K-17).
 pub const ROWS: usize = 64;
-/// The grants, the waiting requests and the crashes that are kept of the
-/// selected process: the newest of each.
-pub const GRANTS: usize = 8;
+/// The grants that are kept of the selected process: as many as `permd`
+/// lets one process hold, so that every grant that can be taken back has
+/// its place. Where the kernel has more records of the process, those of
+/// the oldest grants that ended have none.
+pub const GRANTS: usize = 64;
+/// The most grants a frame shows, each with its line of the text copies.
+pub const GRANT_LINES: usize = 8;
+/// The waiting requests and the crashes that are kept of the selected
+/// process: the newest of each.
 pub const ASKS: usize = 4;
 pub const CRASHES: usize = 4;
 /// The events of the strip.
@@ -50,7 +57,9 @@ const SLOT_HEADER: usize = 0;
 const SLOT_VIEW: usize = 1;
 const SLOT_CRASH: usize = 2;
 const SLOT_GRANT: usize = 3;
-const SLOT_ASK: usize = SLOT_GRANT + GRANTS;
+const SLOT_ASK: usize = SLOT_GRANT + GRANT_LINES;
+const SLOT_MORE: usize = SLOT_ASK + ASKS;
+const _: () = assert!(SLOT_MORE < crate::copies::SLOTS);
 
 /// Where the keys go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -366,6 +375,14 @@ impl<T: Copy, const N: usize> List<T, N> {
         self.len += 1;
     }
 
+    /// Takes out what is at `place`; what follows it moves up.
+    fn remove(&mut self, place: usize) {
+        if place < self.len {
+            self.items.copy_within(place + 1..self.len, place);
+            self.len -= 1;
+        }
+    }
+
     /// Puts `item` first. A full list lets its last go.
     fn push_front(&mut self, item: T) {
         self.insert(0, item);
@@ -459,6 +476,10 @@ pub struct Bench {
     asking: u32,
 }
 
+// The Workbench has one `Bench`, in a static of its own. Should one ever be
+// built on a stack, it is well below the 64 KiB a program has there.
+const _: () = assert!(core::mem::size_of::<Bench>() <= 24 << 10);
+
 impl Bench {
     pub const fn new(debug: bool) -> Bench {
         Bench {
@@ -489,6 +510,12 @@ impl Bench {
             active: 0,
             asking: 0,
         }
+    }
+
+    /// Registers may be read (`debug=registers`): said once, before the
+    /// first look.
+    pub fn allow_registers(&mut self) {
+        self.debug = true;
     }
 
     // ---- One look ---------------------------------------------------------
@@ -571,7 +598,7 @@ impl Bench {
             let text = text_of(&record.label);
             let len = text.len().min(TEXT_MAX);
             label[..len].copy_from_slice(&text[..len]);
-            self.grants.push(Grant {
+            self.keep(Grant {
                 id: record.id,
                 state: record.state,
                 created_ms: record.created_ms,
@@ -581,6 +608,25 @@ impl Bench {
                 held: false,
                 label,
             });
+        }
+    }
+
+    /// Keeps one more grant of the selected process. Without a place left,
+    /// the record of the oldest grant that ended goes, which may be the
+    /// new one: a grant that is active is never the one without a place
+    /// while there are no more of them than places, and `permd` lets no
+    /// process hold more.
+    fn keep(&mut self, grant: Grant) {
+        if self.grants.len < GRANTS {
+            return self.grants.push(grant);
+        }
+        let kept = self.grants.as_slice().iter().enumerate();
+        let oldest = kept.filter(|(_, kept)| kept.state != GRANT_ACTIVE).min_by_key(|(_, kept)| kept.id);
+        if let Some((place, ended)) = oldest.map(|(place, kept)| (place, kept.id))
+            && (grant.state == GRANT_ACTIVE || ended < grant.id)
+        {
+            self.grants.remove(place);
+            self.grants.push(grant);
         }
     }
 
@@ -624,6 +670,13 @@ impl Bench {
     pub fn end(&mut self) {
         self.grant_at = self.grant_at.min(self.grants.len.saturating_sub(1));
         self.crash_at = self.crash_at.min(self.crashes.len.saturating_sub(1));
+        // The mark is where the grant of an open question is now: the
+        // records can have moved since it was asked.
+        if self.focus == Focus::Revoke
+            && let Some(place) = self.grants.as_slice().iter().position(|grant| grant.id == self.asked)
+        {
+            self.grant_at = place;
+        }
         let stands = match self.focus {
             Focus::Revoke => self.revocable(self.asked),
             Focus::End => self.endable(self.asked),
@@ -956,8 +1009,10 @@ impl Bench {
     /// Queues the lines of the frame that the `Present` with the number
     /// `seq` shows (docs/12 section 8.7). Covered, the Workbench writes none.
     /// `given` says whether the kernel gave the registers of the crash on
-    /// the sheet, for a sheet that shows them.
-    pub fn report(&mut self, seq: u32, copies: &mut Copies, given: bool) {
+    /// the sheet, for a sheet that shows them. `shown` are the grants the
+    /// frame shows, as the view gave them: each has its line, and one more
+    /// line counts the grants of the process that the frame does not show.
+    pub fn report(&mut self, seq: u32, copies: &mut Copies, given: bool, shown: Range<usize>) {
         if !self.front {
             return;
         }
@@ -992,10 +1047,15 @@ impl Bench {
                 self.button.word()
             ),
         );
-        for (at, grant) in self.grants.as_slice().iter().enumerate() {
+        let grants = self.grants.as_slice();
+        let end = shown.end.min(grants.len());
+        let start = shown.start.min(end);
+        let end = end.min(start + GRANT_LINES);
+        for (place, at) in (start..end).enumerate() {
+            let grant = &grants[at];
             let focused = u32::from(self.focus == Focus::Grants && at == self.grant_at);
             copies.framed(
-                SLOT_GRANT + at,
+                SLOT_GRANT + place,
                 "GRANT",
                 seq,
                 format_args!(
@@ -1007,6 +1067,12 @@ impl Bench {
                     grant.path()
                 ),
             );
+        }
+        // The crash sheet covers the pane: it shows no grant, and none is counted.
+        match grants.len() - (end - start) {
+            _ if self.focus == Focus::Crash => {}
+            0 => copies.forget_slot(SLOT_MORE),
+            rest => copies.framed(SLOT_MORE, "MORE", seq, format_args!("pid={pid} grants={rest}")),
         }
         for (at, ask) in self.asks.as_slice().iter().enumerate() {
             let rest = format_args!("pid={pid} request={} action=read path={}", ask.id, ask.path());
@@ -1084,7 +1150,8 @@ impl Bench {
         self.order[..self.count].iter().position(|&place| usize::from(place) == at)
     }
 
-    /// The grants of the selected process, oldest first.
+    /// The grants of the selected process, in the order of the kernel's
+    /// records.
     pub fn grants(&self) -> &[Grant] {
         self.grants.as_slice()
     }

@@ -3,12 +3,12 @@
 use sk_desk::bench::Bench;
 use sk_desk::bench_view::{self, lasted, since, size};
 use sk_desk::keys::KeyEvent;
-use sk_desk::layout::{BUTTON_ROWS, BUTTON_WIDTH, Layout};
+use sk_desk::layout::{BUTTON_ROWS, BUTTON_WIDTH, Layout, ROW};
 use sk_ui::font::{self, Size};
 use sk_ui::tokens::{Theme, Token};
 use sk_ui::{Canvas, Rect};
 use stillkey_abi::diag::{
-    AUDIT_GRANTED, AuditRecord, CLASS_APP, CLASS_SYSTEM, CRASH_HAS_REGISTERS, CrashRecord, GRANT_ACTIVE,
+    AUDIT_DENIED, AUDIT_GRANTED, AuditRecord, CLASS_APP, CLASS_SYSTEM, CRASH_HAS_REGISTERS, CrashRecord, GRANT_ACTIVE,
     GRANT_RELEASED, GRANT_REVOKED, GrantRecord, ProcessRecord, REGISTERS_SIZE, STATE_ALIVE, STATE_CRASHED, Totals,
     WAIT_INPUT,
 };
@@ -551,7 +551,8 @@ fn the_strip_has_the_last_events_newest_left() {
     let asked = find(&canvas, strip, "+02:10", theme.rgb(Token::Muted)).expect("the one before");
     assert!(granted.0 < asked.0);
     assert!(find(&canvas, strip, "Granted", theme.rgb(Token::Text)).is_some());
-    assert!(find(&canvas, strip, "read /docs/welcome.txt", theme.rgb(Token::Text2)).is_some());
+    // What an event is about is in quotes: it is text an app may have chosen.
+    assert!(find(&canvas, strip, "notes \"read /docs/welcome.txt\"", theme.rgb(Token::Text2)).is_some());
 }
 
 #[test]
@@ -578,4 +579,186 @@ fn the_crash_the_keys_are_on_has_the_bar_and_no_other_line_has() {
         assert_eq!(marked, 1, "{when}");
         press(&mut bench, DOWN);
     }
+}
+
+/// An entry of the audit log about Notes.
+fn audit(seq: u64, time_ms: u64, kind: u32, label: &[u8]) -> AuditRecord {
+    let mut bytes = [0u8; 136];
+    bytes[..label.len()].copy_from_slice(label);
+    AuditRecord {
+        seq,
+        time_ms,
+        pid: NOTES,
+        grant: 0,
+        last_ms: time_ms,
+        kind,
+        actor: stillkey_abi::actor::PROMPT,
+        reason: 0,
+        count: 1,
+        name: field("notes"),
+        label_len: label.len() as u32,
+        label: bytes,
+    }
+}
+
+#[test]
+fn what_an_app_chose_is_in_quotes_on_the_strip_and_cannot_end_them() {
+    let theme = Theme::Normal;
+    let (text, text2) = (theme.rgb(Token::Text), theme.rgb(Token::Text2));
+    let strip = Layout::of(1280, 800).unwrap().bench().events;
+    let shown = |label: &[u8]| {
+        let mut bench = World::walk().opened(NOTES, false);
+        bench.event(&audit(1, 130_000, AUDIT_DENIED, label));
+        drawn(&bench, theme, None).0
+    };
+
+    // A path that is made to read as a second event stays in the quotes of
+    // the first, and no word of it is drawn as the word of an event is.
+    let forged = b"read /a   +02:12 Granted permd read /docs/secret.txt";
+    let mut bytes = shown(forged);
+    assert!(has(&mut bytes, strip, "notes \"read /a   +02:12 Granted permd read /docs/secret.txt\"", text2));
+    assert!(has(&mut bytes, strip, "Denied", text));
+    assert!(!has(&mut bytes, strip, "Granted", text));
+
+    // A quote and a backslash are written as their numbers, and so is a byte
+    // that is no character of the font: the label is there, and ends where
+    // its own quote does.
+    let mut bytes = shown(b"read /a\" notes \"b\\c\xFF");
+    assert!(has(&mut bytes, strip, "notes \"read /a\\x22 notes \\x22b\\x5Cc\\xFF\"", text2));
+
+    // An entry that is about nothing, as that of a crash or of an end, has
+    // the name and no quotes.
+    let mut bytes = shown(b"");
+    assert!(has(&mut bytes, strip, "notes", text2));
+    assert!(!has(&mut bytes, strip, "notes \"", text2));
+}
+
+#[test]
+fn a_label_of_the_greatest_length_ends_in_its_quote_and_leaves_the_event_after_it_whole() {
+    let theme = Theme::Normal;
+    let (muted, text2) = (theme.rgb(Token::Muted), theme.rgb(Token::Text2));
+    for (width, height) in SCREENS {
+        let layout = Layout::of(width, height).expect("a layout");
+        let strip = layout.bench().events;
+        let mut bench = World::walk().opened(NOTES, false);
+        bench.event(&audit(1, 130_000, AUDIT_GRANTED, b"read /docs/welcome.txt"));
+        // The newest: 136 bytes, each of which takes four cells.
+        bench.event(&audit(2, 131_000, AUDIT_DENIED, &[0xFF; 136]));
+        let mut bytes = picture(width, height);
+        let mut canvas = Canvas::new(&mut bytes, width, height).expect("a canvas");
+        bench_view::draw(&mut canvas, theme, &layout, &bench, None);
+        // It is cut where it says so, inside its quotes.
+        let end = find(&canvas, strip, "\\xFF...\"", text2).expect("the end of the label");
+        assert!(end.0 + 8 * 8 <= strip.right(), "{width}x{height}");
+        // The event before it is whole when it is there at all.
+        if let Some(older) = find(&canvas, strip, "+02:10", muted) {
+            assert!(older.0 > end.0);
+            assert!(find(&canvas, strip, "notes \"read /docs/welcome.txt\"", text2).is_some(), "{width}x{height}");
+        }
+    }
+}
+
+/// Notes with twelve grants: every second has a path of the greatest length.
+fn many() -> World {
+    let mut world = World::walk();
+    world.grants.clear();
+    world.held.clear();
+    for id in 1..=12u64 {
+        let path = match id % 2 {
+            0 => format!("/docs/g{id:02}/a-folder-with-a-long-name/a-file-with-a-long-name.txt"),
+            _ => format!("/docs/g{id:02}.txt"),
+        };
+        world.grants.push(grant(id, NOTES, GRANT_ACTIVE, 0, &path));
+        world.held.push(id);
+    }
+    world
+}
+
+#[test]
+fn the_grant_the_keys_are_on_is_drawn_whole_however_many_there_are() {
+    let theme = Theme::Normal;
+    let (text, text2, muted) = (theme.rgb(Token::Text), theme.rgb(Token::Text2), theme.rgb(Token::Muted));
+    let world = many();
+    for (width, height) in SCREENS {
+        let layout = Layout::of(width, height).expect("a layout");
+        let panes = layout.bench();
+        let (detail, cells) = (panes.detail, bench_view::path_cells(&panes));
+        let mut bench = world.opened(NOTES, false);
+        press(&mut bench, TAB);
+        for at in 0..12usize {
+            let mut bytes = picture(width, height);
+            let mut canvas = Canvas::new(&mut bytes, width, height).expect("a canvas");
+            let shown = bench_view::draw(&mut canvas, theme, &layout, &bench, None);
+            let about = format!("{width}x{height} grant {}", at + 1);
+            assert!(shown.contains(&at), "{about}: {shown:?}");
+            // Each grant the view says it shows is there whole, its path on as
+            // many lines as it takes, and no other grant is there.
+            let mut top = None;
+            for (index, grant) in bench.grants().iter().enumerate() {
+                let mut parts = grant.path().as_bytes().chunks(cells).map(|part| core::str::from_utf8(part).unwrap());
+                let first = find(&canvas, detail, parts.next().unwrap(), text);
+                assert_eq!(first.is_some(), shown.contains(&index), "{about}: grant {} of {shown:?}", index + 1);
+                let Some((x, y)) = first else {
+                    continue;
+                };
+                for (below, part) in parts.enumerate() {
+                    assert!(text_at(&canvas, x, y + (below as u32 + 1) * ROW, part, text), "{about}: {part}");
+                }
+                if index == at {
+                    top = Some(y);
+                }
+            }
+            // The bar that marks where the keys go is beside it.
+            let y = top.expect("the grant the keys are on");
+            let line = (0..).map_while(|index| panes.line(index)).find(|line| (line.y..line.bottom()).contains(&y));
+            let line = line.expect("its line");
+            assert!(count_in(&canvas, Rect::new(line.x, line.y, 4, line.h), theme.rgb(Token::Cyan)) > 0, "{about}");
+            // The list moves inside the pane: what is below it stays, and a
+            // line says how many grants are not shown.
+            assert!(find(&canvas, detail, "its own window only", text2).is_some(), "{about}");
+            assert!(find(&canvas, detail, "RECENT CRASHES", muted).is_some(), "{about}");
+            let rest = 12 - shown.len();
+            assert!(rest > 0, "{about}");
+            assert!(find(&canvas, detail, &format!("{rest} more"), muted).is_some(), "{about}");
+            press(&mut bench, DOWN);
+        }
+    }
+}
+
+#[test]
+fn a_question_about_a_grant_far_down_the_list_is_drawn_whole() {
+    let theme = Theme::Normal;
+    let text = theme.rgb(Token::Text);
+    let mut world = many();
+    // Only the last can be taken back: `R` in the table asks about it.
+    world.held.retain(|&id| id == 12);
+    for (width, height) in SCREENS {
+        let layout = Layout::of(width, height).expect("a layout");
+        let detail = layout.bench().detail;
+        let mut bench = world.opened(NOTES, false);
+        press(&mut bench, 'r' as u32);
+        assert_eq!(bench.confirming().map(|grant| grant.id), Some(12));
+        let mut bytes = picture(width, height);
+        let mut canvas = Canvas::new(&mut bytes, width, height).expect("a canvas");
+        let shown = bench_view::draw(&mut canvas, theme, &layout, &bench, None);
+        assert!(shown.contains(&11), "{width}x{height}: {shown:?}");
+        assert!(find(&canvas, detail, "Stop notes reading", text).is_some(), "{width}x{height}");
+        assert!(find(&canvas, detail, "Keep", text).is_some(), "{width}x{height}");
+        assert!(find(&canvas, detail, "notes keeps what it has already read.", theme.rgb(Token::Text2)).is_some());
+    }
+}
+
+#[test]
+fn a_few_grants_are_all_shown_and_no_line_counts_more() {
+    let theme = Theme::Normal;
+    let mut world = many();
+    world.grants.retain(|grant| grant.id % 2 == 1);
+    assert_eq!(world.grants.len(), 6);
+    let bench = world.opened(NOTES, false);
+    let mut bytes = picture(1280, 800);
+    let mut canvas = Canvas::new(&mut bytes, 1280, 800).expect("a canvas");
+    let layout = Layout::of(1280, 800).expect("a layout");
+    // docs/05 section 3.2: six grants whose paths fit one line, without scrolling.
+    assert_eq!(bench_view::draw(&mut canvas, theme, &layout, &bench, None), 0..6);
+    assert!(find(&canvas, layout.bench().detail, "more", theme.rgb(Token::Muted)).is_none());
 }

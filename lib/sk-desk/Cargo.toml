@@ -11,3 +11,6 @@ doctest = false
 [dependencies]
 sk-ui = { workspace = true }
 stillkey-abi = { workspace = true }
+
+[dev-dependencies]
+sk-broker = { workspace = true }

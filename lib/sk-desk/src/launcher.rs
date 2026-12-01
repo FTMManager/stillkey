@@ -73,6 +73,8 @@ pub struct Tile {
     pub asking: u32,
     /// How many files it can read now.
     pub files: u32,
+    /// It asked for its surface (docs/12 section 8.5).
+    pub surface: bool,
 }
 
 /// The last crash of a program.
@@ -116,7 +118,7 @@ struct Entry {
 }
 
 const NO_ENTRY: Entry = Entry { id: 0, row: 0, starting: false, crash: None };
-const NO_TILE: Tile = Tile { pid: 0, id: 0, crashed: false, asking: 0, files: 0 };
+const NO_TILE: Tile = Tile { pid: 0, id: 0, crashed: false, asking: 0, files: 0, surface: false };
 
 /// Whether `name` has `part` in it, whatever the case of the letters.
 fn contains(name: &str, part: &str) -> bool {
@@ -268,6 +270,16 @@ impl Launcher {
         }
         self.touch();
         true
+    }
+
+    /// The program `pid` asks for its surface: `true` the first time, and
+    /// never again, whatever becomes of the surface it is made then.
+    pub fn surface_asked(&mut self, pid: u64) -> bool {
+        let tiles = &mut self.tiles[..self.tile_count];
+        match tiles.iter_mut().find(|tile| tile.pid == pid && !tile.crashed) {
+            Some(tile) => !core::mem::replace(&mut tile.surface, true),
+            None => false,
+        }
     }
 
     /// `init` could not start the program.

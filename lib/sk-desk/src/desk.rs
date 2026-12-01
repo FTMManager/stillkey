@@ -304,6 +304,20 @@ impl Desk {
         self.show_strip(Kind::StartFailed, id, Path::new());
     }
 
+    /// The program `pid` sent `CreateSurface`: whether it is made a surface
+    /// now. It is made one, when it asks first (docs/12 section 8.5).
+    pub fn surface_asked(&mut self, pid: u64) -> bool {
+        self.launcher.surface_asked(pid)
+    }
+
+    /// The surface of the program `pid` was made and could not be sent to
+    /// it: the program reads nothing of its window, or has closed it. It
+    /// has no surface, as when none could be made, and is made no other:
+    /// a program that could ask again could keep `desktop` making surfaces.
+    pub fn surface_unsent(&mut self, pid: u64) {
+        self.surface_failed(pid);
+    }
+
     /// The program `pid` asked for a surface, and none could be made.
     pub fn surface_failed(&mut self, pid: u64) {
         if let Some(id) = self.launcher.tile_of(pid).map(|tile| tile.id) {

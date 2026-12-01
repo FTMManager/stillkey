@@ -6,6 +6,7 @@
 //! where the clip does not let it.
 
 use core::fmt::Write;
+use core::ops::Range;
 
 use sk_ui::buf::Buf;
 use sk_ui::font::Size;
@@ -15,11 +16,11 @@ use sk_ui::{Canvas, Rect, icons};
 use stillkey_abi::actor;
 use stillkey_abi::diag::{
     AUDIT_ASKED, AUDIT_CRASHED, AUDIT_DENIED, AUDIT_ENDED, AUDIT_GRANTED, AUDIT_RELEASED, AUDIT_REVOKED, AuditRecord,
-    CrashRecord, GRANT_ACTIVE, GRANT_REVOKED, NO_IMAGE_OFFSET, REGISTERS_SIZE, WAIT_CHANNEL, WAIT_CONSOLE, WAIT_INPUT,
-    WAIT_PROCESS, WAIT_SLEEP, name_of,
+    CrashRecord, Escaped, GRANT_ACTIVE, GRANT_REVOKED, NO_IMAGE_OFFSET, REGISTERS_SIZE, WAIT_CHANNEL, WAIT_CONSOLE,
+    WAIT_INPUT, WAIT_PROCESS, WAIT_SLEEP, name_of,
 };
 
-use crate::bench::{Bench, Button, Focus, Grant, Life, Row, Sort};
+use crate::bench::{Bench, Button, Focus, GRANT_LINES, Grant, Life, Row, Sort};
 use crate::layout::{BUTTON_ROWS, BUTTON_WIDTH, Bench as Panes, LINE, Layout, ROW};
 use crate::view::{CELL, CRASHED, GAP, RUNS, counted, from_right, within, wrapped};
 
@@ -51,6 +52,10 @@ const REGISTERS: [&str; REGISTERS_SIZE / 8] = [
 ];
 /// The glyph of a process that exited, and of a value that is not there.
 const DASH: &str = "\u{2013}";
+/// The most cells the strip has for what an event is about. The longest
+/// label `permd` makes of a path it accepts, `read /` and 64 characters, is
+/// whole.
+const LABEL_CELLS: usize = 72;
 
 /// A size in the largest unit that leaves a whole number: KiB as it is, MiB
 /// and GiB with one digit after the point below 100.
@@ -143,6 +148,36 @@ fn titled(action: &str) -> &str {
         "read" => "Read",
         other => other,
     }
+}
+
+/// What a question about `grant` asks.
+fn asking(row: &Row, grant: &Grant) -> Buf<192> {
+    let mut asks = Buf::new();
+    let doing = if grant.action() == "read" { "reading" } else { "using" };
+    let _ = write!(asks, "Stop {} {doing} {}?", row.name(), grant.path());
+    asks
+}
+
+/// What an entry of the audit log is about. An app may have chosen every
+/// byte of it, so it stands in quotes, and a byte that is no plain
+/// character, a quote or a backslash is written as its number, as the
+/// kernel's `AUDIT` line has it: a label cannot end its own quotes, and
+/// nothing in them is an event. What is longer than [`LABEL_CELLS`] is cut
+/// after a whole byte, and says so before the closing quote.
+fn quoted(out: &mut impl Write, label: &[u8]) {
+    let _ = out.write_char('"');
+    let mut cells = 0;
+    for byte in label {
+        let mut one = Buf::<4>::new();
+        let _ = write!(one, "{}", Escaped(core::slice::from_ref(byte)));
+        if cells + one.len() > LABEL_CELLS {
+            let _ = out.write_str("...");
+            break;
+        }
+        cells += one.len();
+        let _ = out.write_str(one.as_str());
+    }
+    let _ = out.write_char('"');
 }
 
 /// The word of an event of the audit log.
@@ -534,8 +569,7 @@ impl Pane<'_, '_> {
     /// The question whether to revoke `grant`, in the grant's place.
     fn question(&mut self, row: &Row, grant: &Grant, focus: Button) {
         let (name, read) = (row.name(), grant.action() == "read");
-        let (mut asks, mut keeps) = (Buf::<192>::new(), Buf::<64>::new());
-        let _ = write!(asks, "Stop {name} {} {}?", if read { "reading" } else { "using" }, grant.path());
+        let (asks, mut keeps) = (asking(row, grant), Buf::<64>::new());
         let _ = match read {
             true => write!(keeps, "{name} keeps what it has already read."),
             false => write!(keeps, "{name} keeps what it already has."),
@@ -545,25 +579,82 @@ impl Pane<'_, '_> {
         self.buttons("Revoke", "Keep", focus);
     }
 
+    /// How many lines a grant takes: its path and when it was given, or
+    /// the question about it.
+    fn grant_lines(&self, row: &Row, grant: &Grant, asked: bool) -> u32 {
+        if asked {
+            let mut lines = 0;
+            wrapped(asking(row, grant).as_str(), line_cells(self.panes) as usize, 4, |_, _| lines += 1);
+            // What the process keeps, and the two buttons.
+            return lines + 3;
+        }
+        let path = grant.path().chars().count().div_ceil(path_cells(self.panes)).max(1);
+        path as u32 + 1
+    }
+
+    /// Which grants are drawn. All of them, when they fit between what is
+    /// above them in the pane and what is below. Else as many as fit, from
+    /// the first on or, when the grant the keys are on is not among those,
+    /// ending with that one, and a line counts the rest. What is below the
+    /// grants keeps its lines, and no frame has more than [`GRANT_LINES`]
+    /// grants. The grant the keys are on is drawn whatever else is.
+    fn window(&self, bench: &Bench, row: &Row, asked: Option<u64>) -> Range<usize> {
+        let grants = bench.grants();
+        // Below them: what the process has without a grant, and its
+        // crashes under their heading.
+        let own = match (row.is_app(), row.is_alive()) {
+            (false, _) => 1,
+            (true, true) => 2,
+            (true, false) => 0,
+        };
+        let below = own + 1 + bench.crashes().len().max(1) as u32;
+        let room = self.panes.lines().saturating_sub(self.line).saturating_sub(below);
+        let lines = |index: usize| self.grant_lines(row, &grants[index], asked == Some(grants[index].id));
+        let fits =
+            |range: Range<usize>, room: u32| range.len() <= GRANT_LINES && range.map(&lines).sum::<u32>() <= room;
+        if fits(0..grants.len(), room) {
+            return 0..grants.len();
+        }
+        // One line counts the grants that are not drawn.
+        let room = room.saturating_sub(1);
+        let at = bench.grant_at().min(grants.len() - 1);
+        let mut start = 0;
+        while start < at && !fits(start..at + 1, room) {
+            start += 1;
+        }
+        let mut end = at + 1;
+        while end < grants.len() && fits(start..end + 1, room) {
+            end += 1;
+        }
+        start..end
+    }
+
     /// What the process can reach: the requests that wait, its grants, and
-    /// what every app has without a grant.
-    fn access(&mut self, bench: &Bench, row: &Row) {
+    /// what every app has without a grant. Gives the grants it drew.
+    fn access(&mut self, bench: &Bench, row: &Row) -> Range<usize> {
         let on_grants = bench.focus() == Focus::Grants;
         self.heading("WHAT IT CAN ACCESS", on_grants && bench.grants().is_empty());
         for ask in bench.asks() {
             self.request(ask.path());
         }
         let asked = bench.confirming().map(|grant| grant.id);
-        for (index, grant) in bench.grants().iter().enumerate() {
+        let shown = self.window(bench, row, asked);
+        for (index, grant) in bench.grants().iter().enumerate().take(shown.end).skip(shown.start) {
             if asked == Some(grant.id) {
                 self.question(row, grant, bench.button());
             } else {
                 self.grant(grant, row.is_app(), on_grants && index == bench.grant_at());
             }
         }
+        let rest = bench.grants().len() - shown.len();
+        if rest > 0 {
+            let mut more = Buf::<16>::new();
+            let _ = write!(more, "{rest} more");
+            self.say(WORD_CELL, Token::Muted, more.as_str());
+        }
         if !row.is_app() {
             self.say(0, Token::Text2, "A trusted service: part of the system.");
-            return;
+            return shown;
         }
         if bench.asks().is_empty() && bench.grants().is_empty() {
             self.say(0, Token::Text2, "No files");
@@ -576,6 +667,7 @@ impl Pane<'_, '_> {
                 }
             }
         }
+        shown
     }
 
     /// The crashes the kernel keeps of the process, newest first.
@@ -649,9 +741,16 @@ impl Pane<'_, '_> {
 }
 
 /// The detail pane: the crash sheet when one is open, and else the three
-/// parts about the selected process.
-fn detail(canvas: &mut Canvas, theme: Theme, panes: &Panes, bench: &Bench, registers: Option<&[u8; REGISTERS_SIZE]>) {
+/// parts about the selected process. Gives the grants it drew.
+fn detail(
+    canvas: &mut Canvas,
+    theme: Theme,
+    panes: &Panes,
+    bench: &Bench,
+    registers: Option<&[u8; REGISTERS_SIZE]>,
+) -> Range<usize> {
     let rect = panes.detail;
+    let mut shown = 0..0;
     within(canvas, rect, |canvas| {
         canvas.fill(rect, theme.rgb(Token::Void));
         let mut pane = Pane { canvas, theme, panes, line: 0 };
@@ -663,20 +762,22 @@ fn detail(canvas: &mut Canvas, theme: Theme, panes: &Panes, bench: &Bench, regis
             pane.sheet(bench, crash, registers);
         } else {
             pane.doing(bench, row);
-            pane.access(bench, row);
+            shown = pane.access(bench, row);
             pane.crashes(bench);
         }
     });
+    shown
 }
 
 /// One event of the strip: when, what, and of whom with what. Gives how
 /// many cells it takes.
 fn event(record: &AuditRecord) -> (Buf<16>, &'static str, Buf<176>) {
     let mut about = Buf::new();
-    let label = core::str::from_utf8(record.label()).unwrap_or("");
     let _ = write!(about, "{}", name_of(&record.name));
-    if !label.is_empty() {
-        let _ = write!(about, " {label}");
+    // An entry of a crash or of an end is about nothing.
+    if !record.label().is_empty() {
+        let _ = about.write_char(' ');
+        quoted(&mut about, record.label());
     }
     if record.count > 1 {
         let _ = write!(about, " {CRASHED}{}", record.count);
@@ -751,14 +852,15 @@ fn keys(canvas: &mut Canvas, theme: Theme, rect: Rect, bench: &Bench) {
 
 /// The Workbench on the whole screen. `registers` are those of the crash on
 /// the open sheet, when the program has them; they are drawn only when the
-/// model shows them.
+/// model shows them. Gives the grants of the selected process that the
+/// frame shows, for the text copies.
 pub fn draw(
     canvas: &mut Canvas,
     theme: Theme,
     layout: &Layout,
     bench: &Bench,
     registers: Option<&[u8; REGISTERS_SIZE]>,
-) {
+) -> Range<usize> {
     let panes = layout.bench();
     header(canvas, theme, layout, panes.header, bench);
     heads(canvas, theme, panes.heads, bench.sort());
@@ -768,7 +870,8 @@ pub fn draw(
     let between = Rect::new(left, top, panes.detail.x.saturating_sub(left), panes.table.bottom().saturating_sub(top));
     canvas.fill(between, theme.rgb(Token::Border));
     title(canvas, theme, panes.title, bench);
-    detail(canvas, theme, &panes, bench, registers);
+    let shown = detail(canvas, theme, &panes, bench, registers);
     events(canvas, theme, panes.events, bench);
     keys(canvas, theme, panes.keys, bench);
+    shown
 }
