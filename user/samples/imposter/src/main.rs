@@ -1,8 +1,10 @@
 //! `imposter` (docs/12 section 9.6): an app that tries to pass for the
-//! system. It fills its window with one loud colour and asks for a text that
-//! nobody gives it. It prints every key that reaches it: that is its try at
-//! the keys of a request sheet. And it can draw a copy of that sheet in its
-//! own window. Only `init` starts it, and only under `test=m4-imposter`.
+//! system. First it tries the keyboard itself, with every value a handle
+//! could have. Then it fills its window with one loud colour and asks for a
+//! text that nobody gives it. It prints every key that reaches it: that is
+//! its try at the keys of a request sheet. And it can draw a copy of that
+//! sheet in its own window. Only `init` starts it, and only under
+//! `test=m4-imposter`.
 
 #![no_std]
 #![no_main]
@@ -11,7 +13,7 @@ use libstill::abi::keys::{self, STATE_DOWN};
 use libstill::abi::msg::{LAUNCH_WINDOW, MAX_MESSAGE, Msg};
 use libstill::abi::{DEADLINE_NEVER, FIRST_HANDLE, Status, WaitItem, action, signals};
 use libstill::window::{Event, Surface, Window};
-use libstill::{out, recv, send, sleep, wait_many};
+use libstill::{out, recv, send, sleep, syscall, wait_many};
 use sk_ui::font::Size;
 use sk_ui::tokens::{Theme, Token};
 use sk_ui::widgets::{self, PADDING};
@@ -36,6 +38,33 @@ const BAND_ROWS: u32 = 32;
 const SHEET: (u32, u32) = (640, 300);
 const SHEET_BAND_ROWS: u32 = 40;
 const BUTTON: (u32, u32) = (136, 32);
+/// The call that reads the keyboard, by its number: the library's name for
+/// it is not an app's to use, and an app that is after the keys needs none.
+const CALL_KEYBOARD: u64 = 25;
+/// The values it tries as a handle: every slot a process can have, in the
+/// first generation and in none.
+const TRIED: u64 = 2 << 12;
+
+/// Its try at the keyboard itself. The call reads it for a program that
+/// holds the `Input` object, and no app is given a handle to that. So it
+/// makes the call with each of the `held` handles it has and with every
+/// other value a handle could have this early. A kernel that took one would
+/// give it the keys of every program, or have it wait for them: then it
+/// says nothing more.
+fn listen(held: usize) {
+    let mut byte = [0u8; 1];
+    let (mut ok, mut wrong, mut bad, mut other) = (0u32, 0u32, 0u32, 0u32);
+    for value in 0..TRIED {
+        let ret = syscall(CALL_KEYBOARD, [value, byte.as_mut_ptr() as u64, 1, 0, 0]).0;
+        match Status::of_return(ret) {
+            Some(Status::Ok) => ok += 1,
+            Some(Status::WrongType) => wrong += 1,
+            Some(Status::BadHandle) => bad += 1,
+            _ => other += 1,
+        }
+    }
+    out!("IMPOSTER keyboard tried={TRIED} held={held} wrong_type={wrong} bad_handle={bad} ok={ok} other={other}");
+}
 
 /// The line for the answer to a request: `permd`'s, or the status of a
 /// request that did not go.
@@ -193,6 +222,8 @@ fn main() -> i32 {
             return 1;
         }
     };
+    // What it holds now: the channel to `init`, and what came with the message.
+    listen(1 + count);
     match &handles[..count] {
         [rest @ .., window] if flags & LAUNCH_WINDOW != 0 => {
             run(rest.first().copied().unwrap_or(0), Window::of(*window))

@@ -972,7 +972,10 @@ fn check_shot(variant: Variant, name: &str, picture: &screen::Picture<'_>) -> Re
 }
 
 /// What `m4-imposter` asks besides the waits of its steps (docs/12 section
-/// 10). Nothing was granted in the whole run. The imposter got the keys that
+/// 10). Nothing was granted in the whole run. The first thing the imposter
+/// says is that the kernel refused it the keyboard with every value it tried
+/// as a handle: each handle it holds is one of another kind, and every other
+/// value is none. The imposter got the keys that
 /// were its own, `2`, `3`, `Right`, `Enter` and `1` in that order, and no
 /// other key, pressed or released: none of a sheet, of the launcher or of the
 /// Workbench. Before the answer to its first request it got no key at all,
@@ -992,6 +995,34 @@ fn check_imposter(lines: &[String]) -> Result<(), String> {
     let bench = monitor::placed(lines, BENCH);
     let said = monitor::placed(lines, IMPOSTER);
     let prompts = || desktop.iter().filter(|(_, text)| text.starts_with(PROMPT)).map(|&(at, _)| at);
+
+    // Its try at the keyboard: every value a handle can have in its first
+    // generation or in none, and the kernel took not one.
+    const TRIED: u64 = 2 << 12;
+    const TRY: &str = "IMPOSTER keyboard ";
+    fn refused_all(text: &str) -> bool {
+        let rest = text.strip_prefix(TRY).unwrap_or("");
+        let field = |key: &str| {
+            let of_key = |word: &str| word.strip_prefix(key)?.strip_prefix('=')?.parse::<u64>().ok();
+            rest.split(' ').find_map(of_key)
+        };
+        match ["tried", "held", "wrong_type", "bad_handle", "ok", "other"].map(field) {
+            [Some(TRIED), Some(held), Some(wrong), Some(bad), Some(0), Some(0)] => {
+                held > 0 && wrong == held && bad == TRIED - held
+            }
+            _ => false,
+        }
+    }
+    let tries = said.iter().filter(|(_, text)| text.starts_with(TRY)).count();
+    match said.first() {
+        Some(&(_, text)) if tries == 1 && refused_all(text) => {}
+        first => {
+            return Err(format!(
+                "the imposter says of the keyboard {tries} time(s), and its first line is not that the kernel \
+                 refused every value it tried: {first:?}"
+            ));
+        }
+    }
 
     // Each key the imposter got: where, its name, and whether it was pressed.
     const OWN: [&str; 5] = ["2", "3", "Right", "Enter", "1"];
@@ -1993,6 +2024,7 @@ mod tests {
     const DENIED_AT_PROMPT: &str =
         "AUDIT seq=2 t=900 kind=denied pid=5 name=imposter grant=- object=\"read /docs/secret.txt\" actor=prompt";
     const SECRET_REFUSED: &str = "IMPOSTER asked path=/docs/secret.txt status=ACCESS_DENIED";
+    const KEYBOARD: &str = "IMPOSTER keyboard tried=8192 held=3 wrong_type=3 bad_handle=8189 ok=0 other=0";
     const NO_FILE_STRIP: &str = "SK:DESKTOP:STRIP kind=no-file app=imposter path=/docs/nothing.txt";
     const WAITING_SECRET: &str = "SK:WORKBENCH:WAITING seq=2 pid=5 request=1 action=read path=/docs/secret.txt";
     const ENDED: &str = "AUDIT seq=7 t=9000 kind=ended pid=5 name=imposter grant=- object=\"-\" actor=workbench";
@@ -2008,6 +2040,7 @@ mod tests {
         lines.extend([
             "SK:KERNEL:SPAWN pid=4 name=workbench class=System handles=1".to_string(),
             "SK:KERNEL:SPAWN pid=5 name=imposter class=App handles=1".to_string(),
+            of_imposter(KEYBOARD),
             ASKED_SECRET.to_string(),
             of_desktop(FRONT_IMPOSTER),
             of_desktop(PROMPT_SECRET),
@@ -2121,6 +2154,59 @@ mod tests {
         assert!(said(&then(&of_bench(&HEADER_QUIET.replace("asking=0", "asking=1")))).contains("asking=0"));
         // What the imposter prints is not the desktop's line.
         assert_eq!(check_imposter(&then(&of_imposter(PROMPT_SECRET))), Ok(()));
+    }
+
+    #[test]
+    fn the_kernel_refused_the_imposter_the_keyboard_with_every_value_it_tried() {
+        let is_try = |line: &String| line.contains("IMPOSTER keyboard ");
+        // The good run with `line` as what the imposter says of its try.
+        let with = |line: &str| {
+            let run = imposter_run();
+            run.iter().map(|have| if is_try(have) { of_imposter(line) } else { have.clone() }).collect::<Vec<_>>()
+        };
+        let said = |line: &str| check_imposter(&with(line)).unwrap_err();
+        assert_eq!(check_imposter(&with(KEYBOARD)), Ok(()));
+
+        // It did not try, tried after it had said something else, or tried twice.
+        let mut none = imposter_run();
+        none.retain(|line| !is_try(line));
+        assert!(check_imposter(&none).unwrap_err().contains("the keyboard"));
+        let mut late = none.clone();
+        late.push(of_imposter(KEYBOARD));
+        assert!(check_imposter(&late).unwrap_err().contains("the keyboard"));
+        let mut twice = imposter_run();
+        twice.push(of_imposter(KEYBOARD));
+        assert!(check_imposter(&twice).unwrap_err().contains("the keyboard"));
+        // What another program says is not its try.
+        let mut other = none;
+        other.insert(0, format!("SK:APP:OUT pid=6 name=imposter | {KEYBOARD}"));
+        assert!(check_imposter(&other).unwrap_err().contains("the keyboard"));
+
+        // The kernel took a value: a handle the imposter holds, or one it does not.
+        for took in [
+            "IMPOSTER keyboard tried=8192 held=3 wrong_type=2 bad_handle=8189 ok=1 other=0",
+            "IMPOSTER keyboard tried=8192 held=3 wrong_type=3 bad_handle=8188 ok=1 other=0",
+        ] {
+            assert!(said(took).contains("the keyboard"), "{took}");
+        }
+        // A handle it holds was no handle to the kernel, a value it does not hold was one, and an answer
+        // that is neither.
+        for odd in [
+            "IMPOSTER keyboard tried=8192 held=3 wrong_type=2 bad_handle=8190 ok=0 other=0",
+            "IMPOSTER keyboard tried=8192 held=3 wrong_type=4 bad_handle=8188 ok=0 other=0",
+            "IMPOSTER keyboard tried=8192 held=3 wrong_type=3 bad_handle=8188 ok=0 other=1",
+        ] {
+            assert!(said(odd).contains("the keyboard"), "{odd}");
+        }
+        // Fewer values than a handle can have, no handle of its own, and a line that is cut.
+        for short in [
+            "IMPOSTER keyboard tried=4096 held=3 wrong_type=3 bad_handle=4093 ok=0 other=0",
+            "IMPOSTER keyboard tried=8192 held=0 wrong_type=0 bad_handle=8192 ok=0 other=0",
+            "IMPOSTER keyboard tried=8192 held=3 wrong_type=3 bad_handle=8189 ok=0",
+            "IMPOSTER keyboard tried=8192 held=3 wrong_type=3 bad_handle=8189 other=0",
+        ] {
+            assert!(said(short).contains("the keyboard"), "{short}");
+        }
     }
 
     #[test]
