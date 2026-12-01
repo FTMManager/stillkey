@@ -34,7 +34,8 @@ usage: cargo xtask <command>
   run    [--release] [--accel kvm|tcg] [--cmdline \"<boot options>\"] [--gui] [--gdb] [--monitor] [--trace]
   test   <m1-unit|m1-repro|m1-screen|m1-boot|m1-panic|m1-pge|m1-reject|m1-serial|m1-stalekey|m1|m2-unit|m2-repro|m2-screen|m2-hello|m2-crash|m2-preempt|m2-prober|m2-kwrite|m2-kexec|m2-badfs|m2|
           m3-unit|m3-grant|m3-dup|m3-prober|m3-brokerkill|m3-brokerloop|m3-table|m3-initexit|m3-shell|m3-frames|m3|
-          m4-nokbd|m4-walk|m4-contrast|m4-debug|m4-twogrants|m4-imposter|m4-wbprobe|m4-desktopkill|m4-mode|m4|all>
+          m4-unit|m4-nokbd|m4-walk|m4-contrast|m4-debug|m4-twogrants|m4-imposter|m4-wbprobe|m4-desktopkill|
+          m4-mode|m4|all>
          [--release] [--repeat N] [--accel kvm|tcg] [--timeout SECONDS]
   clean";
 

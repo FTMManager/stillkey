@@ -8,6 +8,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use sk_bootfs::{CLASS_APP, CLASS_SYSTEM};
+use stillkey_abi::launcher::REGISTRY;
+
 use crate::build::{self, Artifacts};
 use crate::inspect::{self, Corruption};
 use crate::qemu::{self, Accel, Serial, Vm};
@@ -18,8 +21,8 @@ pub const NAMES: &str =
     "m1-unit, m1-repro, m1-screen, m1-boot, m1-panic, m1-pge, m1-reject, m1-serial, m1-stalekey, m1, \
      m2-unit, m2-repro, m2-screen, m2-hello, m2-crash, m2-preempt, m2-prober, m2-kwrite, m2-kexec, m2-badfs, \
      m2, m3-unit, m3-grant, m3-dup, m3-prober, m3-brokerkill, m3-brokerloop, m3-table, m3-initexit, m3-shell, \
-     m3-frames, m3, m4-nokbd, m4-walk, m4-contrast, m4-debug, m4-twogrants, m4-imposter, m4-wbprobe, \
-     m4-desktopkill, m4-mode, m4 or \
+     m3-frames, m3, m4-unit, m4-nokbd, m4-walk, m4-contrast, m4-debug, m4-twogrants, m4-imposter, \
+     m4-wbprobe, m4-desktopkill, m4-mode, m4 or \
      all";
 
 pub struct TestOpts {
@@ -84,6 +87,7 @@ pub fn run(name: &str, o: &TestOpts) -> Result<(), String> {
         "m3-initexit" => boots(&[initexit_boot]),
         "m3-shell" => boots(&[shell::shell_boot]),
         "m3-frames" => boots(&[frames_boot]),
+        "m4-unit" => m4_unit(o).map(|_| ()),
         "m4-nokbd" => boots(&[nokbd_boot]),
         "m4-walk" => boots(&[m4::walk_boot]),
         "m4-contrast" => boots(&[m4::contrast_boot]),
@@ -108,7 +112,7 @@ pub fn run(name: &str, o: &TestOpts) -> Result<(), String> {
     // tests start a VM.
     let profile = if matches!(name, "m1-repro" | "m2-repro") { "release" } else { o.profile() };
     let accel = match name {
-        "m1-unit" | "m1-repro" | "m2-unit" | "m2-repro" | "m3-unit" => "none",
+        "m1-unit" | "m1-repro" | "m2-unit" | "m2-repro" | "m3-unit" | "m4-unit" => "none",
         // Software emulation is the only accelerator this user can use.
         _ if o.accel == Accel::Tcg && !check::kvm_usable() => "tcg only",
         _ => o.accel.as_str(),
@@ -290,6 +294,12 @@ const MAY_NAME_HANDLE_TYPES: [&str; 3] = ["user/init/", "user/permd/", "user/lib
 /// [`HANDLE_TYPES`] as a whole word, and that word. This is a check by text:
 /// a comment counts like code.
 fn names_handle_type(source: &str) -> Option<(usize, &'static str)> {
+    names_word(source, &HANDLE_TYPES)
+}
+
+/// The first line of `source`, counted from 1, that has one of `words` as a
+/// whole word, and that word. A comment counts like code.
+fn names_word(source: &str, words: &[&'static str]) -> Option<(usize, &'static str)> {
     let in_a_name = |c: char| c.is_alphanumeric() || c == '_';
     let whole = |line: &str, word: &str| {
         line.match_indices(word).any(|(start, _)| {
@@ -299,7 +309,7 @@ fn names_handle_type(source: &str) -> Option<(usize, &'static str)> {
         })
     };
     source.lines().enumerate().find_map(|(at, line)| {
-        let word = HANDLE_TYPES.into_iter().find(|word| whole(line, *word))?;
+        let word = words.iter().copied().find(|word| whole(line, word))?;
         Some((at + 1, word))
     })
 }
@@ -378,6 +388,121 @@ fn m3_unit(o: &TestOpts) -> Result<Artifacts, String> {
     Ok(art)
 }
 
+// ---- m4-unit ---------------------------------------------------------------
+
+/// The crates whose host tests `m4-unit` runs: every crate of the workspace
+/// that has any (docs/12 section 10).
+const M4_CRATES: [&str; 10] = [
+    "stillkey-abi",
+    "sk-bootfs",
+    "sk-kcore",
+    "sk-broker",
+    "sk-elf",
+    "stillkey-bootinfo",
+    "sk-init",
+    "sk-ui",
+    "sk-desk",
+    "xtask",
+];
+
+/// Names of `libstill` that only some programs may have in their sources.
+struct Kept {
+    /// What the result line calls the check.
+    check: &'static str,
+    words: &'static [&'static str],
+    /// The directories whose sources may have the words.
+    may: &'static [&'static str],
+}
+
+/// What makes and maps shared memory is for `desktop`, for the library that
+/// maps a window's surface, and for the prober of shared memory. What reads
+/// the keyboard is for `desktop` (docs/12 sections 8.2 and 8.4).
+const KEPT: [Kept; 2] = [
+    Kept {
+        check: "memory-calls",
+        words: &["Memory", "Mapping", "memory_create", "memory_map", "memory_unmap"],
+        may: &["user/libstill/", "user/desktop/", "user/probers/memshare/"],
+    },
+    Kept { check: "input-calls", words: &["input_read"], may: &["user/libstill/", "user/desktop/"] },
+];
+
+/// Each set of [`KEPT`] against the sources under `user/`: how many sources
+/// were read for it. This is a check by text, as that of the handle types.
+fn check_kept(sources: &[(String, String)]) -> Result<[usize; 2], String> {
+    let mut read = [0; 2];
+    for (kept, read) in KEPT.iter().zip(&mut read) {
+        for (path, text) in sources {
+            if kept.may.iter().any(|dir| path.starts_with(dir)) {
+                continue;
+            }
+            *read += 1;
+            if let Some((line, word)) = names_word(text, kept.words) {
+                return Err(format!("{path}:{line} names `{word}`, which is for {}", kept.may.join(", ")));
+            }
+        }
+        if *read == 0 {
+            return Err(format!("{}: no source of a user program was read", kept.check));
+        }
+    }
+    Ok(read)
+}
+
+/// Every row of the launcher registry has its line in the manifest: a
+/// program, whole, with the registry's process name, display name and class
+/// (docs/12 section 5). Returns how many rows were held to it.
+fn check_registry(manifest: &[bootfs::Row]) -> Result<usize, String> {
+    for row in &REGISTRY {
+        let Some(line) = manifest.iter().find(|line| line.path == row.image) else {
+            return Err(format!("the manifest has no `{}`, which the launcher registry names", row.image));
+        };
+        let (class, word) = if row.system { (CLASS_SYSTEM, "system") } else { (CLASS_APP, "app") };
+        let whole = matches!(line.from, bootfs::From::Program(_)) && !line.corrupt_wx;
+        if !whole || line.name != row.process || line.display_name != row.name || line.class != class {
+            return Err(format!(
+                "`{}` in the manifest is not what the launcher registry says: a program, whole, with the name \
+                 `{}`, the display name `{}` and the class {word}",
+                row.image, row.process, row.name
+            ));
+        }
+    }
+    Ok(REGISTRY.len())
+}
+
+/// Parts 2 and 3 of `m4-unit`, each with its result line.
+fn source_checks() -> Result<(), String> {
+    let said = |check: &str, result: Result<String, String>| match result {
+        Ok(what) => {
+            println!("RESULT test=m4-unit check={check} {what} result=pass");
+            Ok(())
+        }
+        Err(why) => {
+            println!("RESULT test=m4-unit check={check} result=fail");
+            println!("  FAILED: {why}");
+            Err(why)
+        }
+    };
+    let root = workspace_root();
+    let mut sources = Vec::new();
+    rust_sources(&root, &root.join("user"), &mut sources)?;
+    sources.sort();
+    let read = check_kept(&sources);
+    for (index, kept) in KEPT.iter().enumerate() {
+        said(kept.check, read.clone().map(|read| format!("sources={}", read[index])))?;
+    }
+    let rows = bootfs::read_manifest().and_then(|manifest| check_registry(&manifest));
+    said("launcher-registry", rows.map(|rows| format!("rows={rows}")))
+}
+
+/// `m4-unit`: the host tests of every crate, the checks of the sources and
+/// of the manifest, and the image.
+fn m4_unit(o: &TestOpts) -> Result<Artifacts, String> {
+    host_tests("m4-unit", &M4_CRATES)?;
+    source_checks()?;
+    let art = build::build(o.release)?;
+    bootfs_artifact("m4-unit", &art, Some(M3_ENTRIES))?;
+    Ok(art)
+}
+
 // ---- The suites ------------------------------------------------------------
 
 /// `m1`: every test of Milestone 1 (docs/08 section 9).
@@ -426,9 +551,10 @@ fn m3_suite(o: &TestOpts) -> Result<(), String> {
     )
 }
 
-/// `m4`: the tests of stage 4a that exist so far (docs/12 section 10).
+/// `m4`: every test of stage 4a in the order of docs/12 section 10:
+/// `m4-unit` once, then the boot tests `--repeat` times.
 fn m4_suite(o: &TestOpts) -> Result<(), String> {
-    let art = build::build(o.release)?;
+    let art = m4_unit(o)?;
     let boots: [BootTest; 10] = [
         nokbd_boot,
         m4::walk_boot,
@@ -1861,6 +1987,107 @@ mod m3_run_tests {
             "SK:APP:OUT pid=4 name=ticker | system service lost: init",
         ] {
             refused(&lines(&["SK:KERNEL:PANIC_BEGIN", wrong]), init_lost, "no PANIC line with");
+        }
+    }
+}
+
+#[cfg(test)]
+mod m4_unit_tests {
+    use super::*;
+
+    const NOTES: &str = "user/samples/notes/src/main.rs";
+    const MEMSHARE: &str = "user/probers/memshare/src/main.rs";
+
+    fn sources(files: &[(&str, &str)]) -> Vec<(String, String)> {
+        files.iter().map(|(path, text)| (path.to_string(), text.to_string())).collect()
+    }
+
+    #[test]
+    fn what_makes_shared_memory_and_reads_the_keyboard_is_named_only_where_it_may_be() {
+        let good = [
+            ("user/desktop/src/main.rs", "let memory = Memory::create(len)?;\ninput_read(input, &mut bytes);\n"),
+            ("user/libstill/src/window.rs", "let mapping: Mapping = memory.map(true)?;\n"),
+            (MEMSHARE, "memory_create(4096);\nmemory_map(handle, 0);\nmemory_unmap(at, 4096);\n"),
+            (NOTES, "// NoMemory, memory_mapped and Mappings are other words\nStatus::NoMemory\n"),
+        ];
+        // For the memory: Notes. For the keyboard: Notes and the prober.
+        assert_eq!(check_kept(&sources(&good)), Ok([1, 2]));
+
+        let bad = [
+            (NOTES, "use libstill::Memory;\n", 1, "Memory"),
+            ("user/shell/src/main.rs", "\n\nlet at: Mapping = it;\n", 3, "Mapping"),
+            ("user/workbench/src/main.rs", "// it maps with memory_map\n", 1, "memory_map"),
+            ("user/init/src/main.rs", "memory_create(1)", 1, "memory_create"),
+            ("user/permd/src/main.rs", "memory_unmap(at, 1)", 1, "memory_unmap"),
+            (MEMSHARE, "\ninput_read(input, &mut b)", 2, "input_read"),
+            ("user/desktopx/src/main.rs", "Memory", 1, "Memory"),
+        ];
+        for (path, text, line, word) in bad {
+            let mut files = good.to_vec();
+            files.retain(|(have, _)| *have != path);
+            files.push((path, text));
+            let why = check_kept(&sources(&files)).unwrap_err();
+            assert!(why.starts_with(&format!("{path}:{line} names `{word}`")), "{why}");
+        }
+        // The error names who may.
+        let why = check_kept(&sources(&[("user/shell/src/main.rs", "input_read")])).unwrap_err();
+        assert_eq!(why, "user/shell/src/main.rs:1 names `input_read`, which is for user/libstill/, user/desktop/");
+        // No source to read is no check.
+        assert!(check_kept(&sources(&[("user/desktop/src/main.rs", "")])).unwrap_err().contains("no source"));
+    }
+
+    #[test]
+    fn the_sources_of_the_programs_keep_to_it_and_every_program_that_may_does() {
+        let root = workspace_root();
+        let mut found = Vec::new();
+        rust_sources(&root, &root.join("user"), &mut found).unwrap();
+        let read = check_kept(&found).unwrap();
+        assert!(read[0] >= 10 && read[1] >= 10, "{read:?}");
+        // A directory that is allowed a word and has none is a rule nobody needs.
+        for kept in &KEPT {
+            for dir in kept.may {
+                let names = |text: &str| names_word(text, kept.words).is_some();
+                let named = found.iter().any(|(path, text)| path.starts_with(dir) && names(text));
+                assert!(named, "{}: nothing under {dir} names a word of it", kept.check);
+            }
+        }
+    }
+
+    #[test]
+    fn the_manifest_must_agree_with_the_launcher_registry() {
+        let text = fs::read_to_string(workspace_root().join("bootfs").join("MANIFEST")).unwrap();
+        assert_eq!(check_registry(&bootfs::parse_manifest(&text).unwrap()), Ok(5));
+        let changed = |from: &str, to: &str, names: &str| {
+            assert_eq!(text.matches(from).count(), 1, "{from}");
+            let why = check_registry(&bootfs::parse_manifest(&text.replace(from, to)).unwrap()).unwrap_err();
+            assert!(why.contains(names), "{why}");
+        };
+        // The display name, the class either way, the name of the process.
+        changed("| notes | Notes | app |", "| notes | Note | app |", "`bin/notes`");
+        changed("| ticker | Ticker | app |", "| ticker | Ticker | system |", "`bin/ticker`");
+        changed("| workbench | Workbench | system |", "| workbench | Workbench | app |", "`bin/workbench`");
+        changed("| faulter | Faulter |", "| fault | Faulter |", "`bin/faulter`");
+        // A row without a line, a row that is no program, and one the build corrupts.
+        changed("bin/imposter | program:imposter", "bin/imposter2 | program:imposter", "no `bin/imposter`");
+        changed("bin/notes | program:notes", "bin/notes | file:bootfs/docs/welcome.txt", "`bin/notes`");
+        changed("| Faulter | app | 0 | -", "| Faulter | app | 0 | corrupt:wx", "`bin/faulter`");
+    }
+
+    #[test]
+    fn m4_unit_runs_the_host_tests_of_every_crate_that_has_any() {
+        let root = workspace_root();
+        let manifest = fs::read_to_string(root.join("Cargo.toml")).unwrap();
+        let members = manifest.split_once("members = [").unwrap().1.split_once(']').unwrap().0;
+        let dirs: Vec<&str> = members.split('"').skip(1).step_by(2).collect();
+        assert!(dirs.len() >= 28, "{dirs:?}");
+        for dir in dirs {
+            let of_crate = fs::read_to_string(root.join(dir).join("Cargo.toml")).unwrap();
+            let named = |line: &str| Some(line.strip_prefix("name = \"")?.strip_suffix('"')?.to_string());
+            let name = of_crate.lines().find_map(named).unwrap();
+            let mut found = Vec::new();
+            rust_sources(&root, &root.join(dir), &mut found).unwrap();
+            let tested = found.iter().any(|(_, text)| text.contains("#[test]"));
+            assert_eq!(M4_CRATES.contains(&name.as_str()), tested, "{name} ({dir})");
         }
     }
 }
