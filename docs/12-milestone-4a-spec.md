@@ -470,7 +470,7 @@ Documents that change with this one, in both editions: 01 §3 (the decisions); 0
 | A-27 | A full frame, drawn and copied by `desktop` under TCG, takes well under a second | Step C: three fills and the copy of 1280×800 took 30 ms under TCG and less than one tick of 10 ms under KVM |
 | A-28 | `screendump` taken after a guest line shows the framebuffer as the guest left it | Step C: the screenshot of `m4` after `READY` is the three bands, pixel for pixel, under KVM and TCG |
 | A-29 | Several `sendkey` commands written to the monitor in one go reach the guest in that order, none lost, spaced by their hold times on the guest's clock | Step C: `up`, `down`, `down` in one write move the launcher's selection to 0, 1 and 2, in that order, in every run (10 under KVM and 5 under TCG). The spacing on the guest's clock was not measured. From step G on, `dropped=2` in every repeat of `m4`, under KVM and TCG |
-| A-30 | OVMF offers 1024×768 at 32 bits on QEMU's `VGA` device, and `SetMode` to it works before `ExitBootServices` | Step J |
+| A-30 | OVMF offers 1024×768 at 32 bits on QEMU's `VGA` device, and `SetMode` to it works before `ExitBootServices` | Step J: the firmware offers 30 modes, 1024×768 and 800×600 among them, all blue first with a scan line of the width, and starts in 1280×800. After `SetMode` the loader's line reads `mode=1024x768 stride=1024`, and the kernel's console and the desktop's first frame are of that size, under KVM and TCG. The same holds at 800×600 |
 | A-31 | QEMU's `q35` machine takes `i8042=off`, OVMF boots without the controller, and the two ports then read as a bus with nothing on it | Step B: `m4-nokbd`, 5 runs under KVM and 5 under TCG, each with `state=absent` |
 
 ## 15. Not in this stage
