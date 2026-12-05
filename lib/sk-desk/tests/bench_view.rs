@@ -403,6 +403,26 @@ fn a_request_that_waits_is_shown_first_with_where_to_answer_it() {
 }
 
 #[test]
+fn no_files_is_said_only_of_an_app_with_no_grant_and_no_request() {
+    let theme = Theme::Normal;
+    let text2 = theme.rgb(Token::Text2);
+    let said = |world: &World| {
+        let (mut bytes, layout) = drawn(&world.opened(NOTES, false), theme, None);
+        has(&mut bytes, layout.bench().detail, "No files", text2)
+    };
+    // A grant and no request.
+    let mut world = World::walk();
+    assert!(!said(&world));
+    // Neither.
+    world.grants.clear();
+    world.held.clear();
+    assert!(said(&world));
+    // A request and no grant.
+    world.waiting.push((7, NOTES, "/docs/second.txt"));
+    assert!(!said(&world));
+}
+
+#[test]
 fn a_question_has_its_acting_button_on_the_left_and_marks_the_one_in_focus() {
     let world = World::walk();
     for theme in THEMES {

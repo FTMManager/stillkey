@@ -915,6 +915,24 @@ fn registers_are_shown_only_in_debug_mode_and_never_of_a_system_process() {
     assert!(!bench.registers_shown());
 }
 
+#[test]
+fn a_workbench_made_without_the_registers_shows_them_once_it_is_allowed_to() {
+    let mut world = World::walk();
+    world.of(NOTES).state = STATE_CRASHED;
+    world.grants[0] = grant(1, NOTES, GRANT_RELEASED, 0, WELCOME);
+    world.held.clear();
+    world.crashes.push(crash(1, NOTES, "notes"));
+    let mut bench = Bench::new(false);
+    bench.front(NOTES);
+    world.show(&mut bench);
+    letter(&mut bench, 'c');
+    assert!(!bench.debug());
+    assert!(!bench.registers_shown());
+    bench.allow_registers();
+    assert!(bench.debug());
+    assert!(bench.registers_shown());
+}
+
 // ---- More grants than the pane has room for -------------------------------
 
 #[test]
