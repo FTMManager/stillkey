@@ -20,7 +20,7 @@ use libstill::abi::diag::{
 use libstill::abi::keys::FLAG_INJECTED;
 use libstill::abi::launcher::{row as registry_row, row_of_process};
 use libstill::abi::msg::{LAUNCH_CONTRAST, LAUNCH_DEBUG, MAX_MESSAGE, Msg, SURFACE_RGBX};
-use libstill::abi::rights::{MAP, READ, WRITE};
+use libstill::abi::rights::{GRANT, MAP, READ, WRITE};
 use libstill::abi::signals::{PEER_CLOSED, READABLE};
 use libstill::abi::{
     DEADLINE_NOW, FIRST_HANDLE, GRANT_RECORDS, HandleItem, MESSAGE_MAX_BYTES, Status, WAIT_MANY_MAX, WaitItem, action,
@@ -29,7 +29,7 @@ use libstill::{
     Mapping, Memory, Message, StaticCell, alloc_bytes, channel_create, channel_read, clock, debug_write, diag_read,
     handle_close, input_read, out, recv, recv_large, send, send_assist, wait, wait_many,
 };
-use sk_desk::control::{CONTROLS_MAX, Control, Controls, Counts, Do, decide};
+use sk_desk::control::{CONTROLS_MAX, Control, Controls, Counts, Do};
 use sk_desk::copies::Copies;
 use sk_desk::desk::{Bar, Desk, Effect};
 use sk_desk::launcher::{Crash, Front};
@@ -71,6 +71,10 @@ const SECOND_NS: u64 = 1_000_000_000;
 /// place after the last slot.
 const INIT: usize = usize::MAX;
 const PROMPT: usize = usize::MAX - 1;
+/// The rights the far end of a control channel goes to `permd` with: those
+/// of the grant that will hold it, and `GRANT`, without which the kernel
+/// wraps no end (docs/13 section 8.2).
+const FAR_END: u32 = READ | WRITE | GRANT;
 
 /// Where a start went wrong, and how.
 type Failed = (&'static str, Status);
@@ -560,7 +564,7 @@ impl Desktop {
                 };
                 match self.control_for(holder, holder_row, action, app) {
                     Some((place, far)) => {
-                        (made[count], items[count]) = ((place, far), HandleItem { handle: far, rights: READ | WRITE });
+                        (made[count], items[count]) = ((place, far), HandleItem { handle: far, rights: FAR_END });
                         count += 1;
                     }
                     None => unserved |= 1 << at,
@@ -621,7 +625,7 @@ impl Desktop {
     fn send_give(&mut self, pid: u64, lines: &LinesBuf, made: &[(usize, u32)]) -> bool {
         let mut items = [HandleItem::default(); LINES_MAX];
         for (item, &(_, far)) in items.iter_mut().zip(made) {
-            *item = HandleItem { handle: far, rights: READ | WRITE };
+            *item = HandleItem { handle: far, rights: FAR_END };
         }
         let give = Assist::Give { pid, lines: lines.lines() };
         let sent = self.prompt.is_some_and(|prompt| send_assist(prompt, &give, &items[..made.len()]) == Status::Ok);
@@ -806,8 +810,16 @@ impl Desktop {
             handles[..came].iter().for_each(|&handle| _ = handle_close(handle));
             // A message that brought something is none of the service's.
             let msg = Assist::decode(&self.scratch[..len]).filter(|_| came == 0);
-            let what = decide(control.action, msg, self.desk.seen(control.target));
+            // The key of the message, kept past the buffer it was read from.
+            let keyed = match msg {
+                Some(Assist::ControlKey { key, state, .. }) => Some((key, state)),
+                _ => None,
+            };
+            let what = self.controls.decide(place, msg, self.desk.seen(control.target));
             let result = self.carry_out(&control, what);
+            if let Some((key, state)) = keyed {
+                self.controls.keyed(place, key, state, result);
+            }
             self.stale = true;
             if let Some(counts) = self.controls.counted(place, result, clock() / MS_NS) {
                 self.control_line(&control, counts);

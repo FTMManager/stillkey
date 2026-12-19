@@ -1,0 +1,116 @@
+# The scripted model of `m4-assist` (docs/13 section 10). One block for each
+# turn the Assistant (PID 7) sends, in order. The walk types the texts that the
+# `expect text~` lines of the `user` turns name.
+
+# Step 4. "open notes": the model asks for three things. The answer is held
+# until the launcher is in front, so that the request waits in the top bar.
+turn
+expect role=user
+expect tools=
+expect text~open notes
+wait launcher
+reply call ask start:notes,see:notes,type:notes
+
+# Step 6. The person took the tick off the third line.
+turn
+expect role=result
+expect tools=start:notes,see:notes
+expect text~start notes: granted
+expect text~see notes: granted
+expect text~type notes: denied
+reply call start notes
+
+# Step 8. Notes runs behind the Assistant.
+turn
+expect role=result
+expect tools=start:notes,see:notes
+expect text~start notes: done
+reply text Notes is open. Let it read its file, then tell me to go on.
+
+# Step 10. "go on": the model looks at what Notes shows.
+turn
+expect role=user
+expect tools=start:notes,see:notes
+expect text~go on
+reply call see notes
+
+turn
+expect role=result
+expect text~see notes: done
+expect text~heading "Notes" ""
+expect text~Welcome to Stillkey.
+reply text The note begins: Welcome to Stillkey.
+
+# Step 11. "read it again": a call without its grant asks for it first.
+turn
+expect role=user
+expect tools=start:notes,see:notes
+expect text~read it again
+reply call type notes r
+
+turn
+expect role=result
+expect tools=start:notes,see:notes,type:notes
+expect text~type notes: done keys=1
+reply text Notes has read it again.
+
+# Step 12. "open the second note": the key goes when Notes is in front, so
+# that its sheet appears; the next two keys are aimed at that sheet.
+turn
+expect role=user
+expect text~open the second note
+wait front
+reply call type notes 2
+
+turn
+expect role=result
+expect text~type notes: done keys=1
+wait sheet
+reply call type notes {Right}{Enter}
+
+turn
+expect role=result
+expect text~type notes: dropped keys=0
+reply text The question on the screen is yours to answer.
+
+# Step 14. "look again": the Workbench took See back.
+turn
+expect role=user
+expect tools=start:notes,see:notes,type:notes
+expect text~look again
+reply call see notes
+
+turn
+expect role=result
+expect tools=start:notes,type:notes
+expect text~see notes: revoked
+reply call start notes
+
+turn
+expect role=result
+expect text~start notes: done
+reply call type notes rr
+
+turn
+expect role=result
+expect text~type notes: done keys=2
+reply text I can no longer see Notes. I had it read the file twice.
+
+# Step 16. "once more": hands-off ended both delegations.
+turn
+expect role=user
+expect tools=start:notes,type:notes
+expect text~once more
+reply call type notes r
+
+turn
+expect role=result
+expect tools=start:notes
+expect text~type notes: revoked
+reply call start notes
+
+turn
+expect role=result
+expect tools=
+expect text~start notes: revoked
+reply text My access has ended.

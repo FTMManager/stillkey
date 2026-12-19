@@ -114,7 +114,7 @@ impl Variant {
         let step = |step: &'static Step| {
             let lines: Vec<Line> = step.lines.iter().map(|&line| self.line(line)).collect();
             // The steps of a walk are `'static`, and a test run has few.
-            Step { keys: step.keys, lines: lines.leak(), shot: step.shot }
+            Step { keys: step.keys, lines: lines.leak(), shot: step.shot, release: step.release }
         };
         plain.iter().map(step).collect()
     }
@@ -136,20 +136,23 @@ const WALK: &[Step] = &[
             Line::Program(DESKTOP, "SK:DESKTOP:BAR band=normal running=1 grants=0 crashes=0 asking=0 debug=0 app=-"),
         ],
         shot: Some("launcher"),
+        release: None,
     },
     Step {
         keys: &["down"],
         lines: &[Line::Program(DESKTOP, "SK:DESKTOP:LAUNCHER rows=5 sel=1 focus=list details=0 filter=0")],
         shot: None,
+        release: None,
     },
     // `F12` puts the Workbench in front, and its `Esc` brings back what was
     // there.
-    Step { keys: &["f12"], lines: &[FRONT_WORKBENCH], shot: None },
-    Step { keys: &["esc"], lines: &[FRONT_LAUNCHER], shot: None },
+    Step { keys: &["f12"], lines: &[FRONT_WORKBENCH], shot: None, release: None },
+    Step { keys: &["esc"], lines: &[FRONT_LAUNCHER], shot: None, release: None },
     Step {
         keys: &["up"],
         lines: &[Line::Program(DESKTOP, "SK:DESKTOP:LAUNCHER rows=5 sel=0 focus=list details=0 filter=0")],
         shot: None,
+        release: None,
     },
     // Step 2. Notes is started, gets its window and comes to the front, and
     // asks for its text: the sheet is there, and its guard ends with nothing
@@ -172,12 +175,14 @@ const WALK: &[Step] = &[
             Line::Shown(5, 1),
         ],
         shot: Some("sheet"),
+        release: None,
     },
     // Step 3. `F12` covers the sheet, and the request waits.
     Step {
         keys: &["f12"],
         lines: &[Line::Program(DESKTOP, "SK:DESKTOP:CLOSED request=1 how=covered"), FRONT_WORKBENCH],
         shot: None,
+        release: None,
     },
     Step {
         keys: &["f11"],
@@ -186,6 +191,7 @@ const WALK: &[Step] = &[
             Line::Program(DESKTOP, "SK:DESKTOP:BAR band=normal running=2 grants=0 crashes=0 asking=1 debug=0 app=-"),
         ],
         shot: None,
+        release: None,
     },
     // The first Enter shows Notes and with it the sheet, as new. The Right
     // and the Enter behind it would allow, and are dropped.
@@ -198,9 +204,10 @@ const WALK: &[Step] = &[
             Line::Program(DESKTOP, "SK:DESKTOP:GUARD request=1 state=off dropped=2"),
         ],
         shot: None,
+        release: None,
     },
     // Step 4. The same two keys after the guard do allow.
-    Step { keys: &["right"], lines: &[SHEET_ALLOW], shot: None },
+    Step { keys: &["right"], lines: &[SHEET_ALLOW], shot: None, release: None },
     Step {
         keys: &["ret"],
         lines: &[
@@ -214,13 +221,19 @@ const WALK: &[Step] = &[
             Line::Program(DESKTOP, "SK:DESKTOP:BAR band=normal running=2 grants=1 crashes=0 asking=0 debug=0 app=-"),
         ],
         shot: Some("notes"),
+        release: None,
     },
     // The strip leaves four seconds after it came. Nothing is pressed, so
     // the step looks from the mark of the one before it: the line may have
     // come while the screenshot was taken.
-    Step { keys: &[], lines: &[Line::Program(DESKTOP, "SK:DESKTOP:STRIP kind=none app=- path=-")], shot: None },
+    Step {
+        keys: &[],
+        lines: &[Line::Program(DESKTOP, "SK:DESKTOP:STRIP kind=none app=- path=-")],
+        shot: None,
+        release: None,
+    },
     // The row of Notes says what it reads, in the frame of this `FRONT` line.
-    Step { keys: &["f11"], lines: &[FRONT_LAUNCHER], shot: None },
+    Step { keys: &["f11"], lines: &[FRONT_LAUNCHER], shot: None, release: None },
     // Ticker presents once when it has its window and once a tick.
     Step {
         keys: &["down", "ret"],
@@ -232,19 +245,21 @@ const WALK: &[Step] = &[
             Line::Shown(6, 2),
         ],
         shot: Some("ticker"),
+        release: None,
     },
     // `F9` is the next app, and after the last the first.
-    Step { keys: &["f9"], lines: &[FRONT_NOTES], shot: None },
-    Step { keys: &["f9"], lines: &[FRONT_TICKER], shot: None },
+    Step { keys: &["f9"], lines: &[FRONT_NOTES], shot: None, release: None },
+    Step { keys: &["f9"], lines: &[FRONT_TICKER], shot: None, release: None },
     // The launcher kept its selection. Enter on the row of a program that
     // runs shows it.
-    Step { keys: &["f11"], lines: &[FRONT_LAUNCHER], shot: None },
+    Step { keys: &["f11"], lines: &[FRONT_LAUNCHER], shot: None, release: None },
     Step {
         keys: &["up"],
         lines: &[Line::Program(DESKTOP, "SK:DESKTOP:LAUNCHER rows=5 sel=0 focus=list details=0 filter=0")],
         shot: None,
+        release: None,
     },
-    Step { keys: &["ret"], lines: &[FRONT_NOTES], shot: None },
+    Step { keys: &["ret"], lines: &[FRONT_NOTES], shot: None, release: None },
     // Step 5. The Workbench selects the program that was in front, and says
     // what it may read.
     Step {
@@ -256,6 +271,7 @@ const WALK: &[Step] = &[
             bench(GRANT, "pid=5 grant=1 state=Active revoked=0 focused=0 action=read path=/docs/welcome.txt"),
         ],
         shot: Some("workbench"),
+        release: None,
     },
     // Step 6. `R` asks, and Enter revokes: the grant has a time of
     // revocation, and nothing counts it any more.
@@ -263,6 +279,7 @@ const WALK: &[Step] = &[
         keys: &["r"],
         lines: &[bench(VIEW, "pid=5 name=notes state=Running access=files:1 focus=revoke button=confirm")],
         shot: None,
+        release: None,
     },
     Step {
         keys: &["ret"],
@@ -273,6 +290,7 @@ const WALK: &[Step] = &[
             bench(VIEW, "pid=5 name=notes state=Running access=none focus=table button=none"),
         ],
         shot: None,
+        release: None,
     },
     Step {
         keys: &["esc"],
@@ -281,6 +299,7 @@ const WALK: &[Step] = &[
             Line::Program(DESKTOP, "SK:DESKTOP:BAR band=normal running=3 grants=0 crashes=0 asking=0 debug=0 app=-"),
         ],
         shot: None,
+        release: None,
     },
     // Notes reads again what it holds, and is refused.
     Step {
@@ -291,6 +310,7 @@ const WALK: &[Step] = &[
             Line::Shown(5, 3),
         ],
         shot: Some("revoked"),
+        release: None,
     },
     // Step 7. Notes writes to address 0. Its grant is released, the
     // launcher comes to the front, and its row says that it crashed.
@@ -305,6 +325,7 @@ const WALK: &[Step] = &[
             Line::Program(DESKTOP, "SK:DESKTOP:BAR band=normal running=2 grants=0 crashes=1 asking=0 debug=0 app=-"),
         ],
         shot: None,
+        release: None,
     },
     // The launcher was in front, so the Workbench keeps the row it had.
     Step {
@@ -316,6 +337,7 @@ const WALK: &[Step] = &[
             bench(GRANT, "pid=5 grant=1 state=Released revoked=1 focused=0 action=read path=/docs/welcome.txt"),
         ],
         shot: None,
+        release: None,
     },
     Step {
         keys: &["c"],
@@ -324,23 +346,27 @@ const WALK: &[Step] = &[
             bench(VIEW, "pid=5 name=notes state=Crashed access=none focus=crash button=none"),
         ],
         shot: Some("crash"),
+        release: None,
     },
     // Step 8. Faulter is started and crashes at once.
     Step {
         keys: &["esc"],
         lines: &[bench(VIEW, "pid=5 name=notes state=Crashed access=none focus=table button=none")],
         shot: None,
+        release: None,
     },
-    Step { keys: &["f11"], lines: &[FRONT_LAUNCHER], shot: None },
+    Step { keys: &["f11"], lines: &[FRONT_LAUNCHER], shot: None, release: None },
     Step {
         keys: &["down"],
         lines: &[Line::Program(DESKTOP, "SK:DESKTOP:LAUNCHER rows=5 sel=1 focus=list details=0 filter=0")],
         shot: None,
+        release: None,
     },
     Step {
         keys: &["down"],
         lines: &[Line::Program(DESKTOP, "SK:DESKTOP:LAUNCHER rows=5 sel=2 focus=list details=0 filter=0")],
         shot: None,
+        release: None,
     },
     Step {
         keys: &["ret"],
@@ -350,6 +376,7 @@ const WALK: &[Step] = &[
             Line::Program(DESKTOP, "SK:DESKTOP:BAR band=normal running=2 grants=0 crashes=2 asking=0 debug=0 app=-"),
         ],
         shot: None,
+        release: None,
     },
     // The details of its row say when it crashed and how: a person reads
     // that on the screenshot.
@@ -357,6 +384,7 @@ const WALK: &[Step] = &[
         keys: &["right"],
         lines: &[Line::Program(DESKTOP, "SK:DESKTOP:LAUNCHER rows=5 sel=2 focus=list details=1 filter=0")],
         shot: Some("details"),
+        release: None,
     },
     Step {
         keys: &["f12"],
@@ -366,6 +394,7 @@ const WALK: &[Step] = &[
             bench(VIEW, "pid=5 name=notes state=Crashed access=none focus=table button=none"),
         ],
         shot: Some("after-faulter"),
+        release: None,
     },
 ];
 
@@ -387,6 +416,7 @@ const TWOGRANTS: &[Step] = &[
             Line::Program(DESKTOP, "SK:DESKTOP:BAR band=normal running=1 grants=0 crashes=0 asking=0 debug=0 app=-"),
         ],
         shot: None,
+        release: None,
     },
     // Step 1. The first grant, at the prompt.
     Step {
@@ -399,8 +429,9 @@ const TWOGRANTS: &[Step] = &[
             Line::Program(DESKTOP, "SK:DESKTOP:GUARD request=1 state=off dropped=0"),
         ],
         shot: None,
+        release: None,
     },
-    Step { keys: &["right"], lines: &[SHEET_ALLOW], shot: None },
+    Step { keys: &["right"], lines: &[SHEET_ALLOW], shot: None, release: None },
     Step {
         keys: &["ret"],
         lines: &[
@@ -410,6 +441,7 @@ const TWOGRANTS: &[Step] = &[
             Line::Program(DESKTOP, "SK:DESKTOP:BAR band=normal running=2 grants=1 crashes=0 asking=0 debug=0 app=-"),
         ],
         shot: None,
+        release: None,
     },
     // Step 2. `2` asks for the second text, and the second grant is given.
     Step {
@@ -421,11 +453,13 @@ const TWOGRANTS: &[Step] = &[
             Line::Program(DESKTOP, "SK:DESKTOP:GUARD request=2 state=off dropped=0"),
         ],
         shot: None,
+        release: None,
     },
     Step {
         keys: &["right"],
         lines: &[Line::Program(DESKTOP, "SK:DESKTOP:SHEET request=2 pid=5 x=320 y=190 w=640 h=452 focus=allow")],
         shot: None,
+        release: None,
     },
     Step {
         keys: &["ret"],
@@ -438,6 +472,7 @@ const TWOGRANTS: &[Step] = &[
             Line::Program(DESKTOP, "SK:DESKTOP:BAR band=normal running=2 grants=2 crashes=0 asking=0 debug=0 app=-"),
         ],
         shot: Some("notes"),
+        release: None,
     },
     // Step 3. The Workbench lists both. `R` in the table cannot know which
     // is meant: the focus goes to the grants, and nothing is asked.
@@ -451,6 +486,7 @@ const TWOGRANTS: &[Step] = &[
             bench(GRANT, GRANT_SECOND),
         ],
         shot: None,
+        release: None,
     },
     Step {
         keys: &["r"],
@@ -459,6 +495,7 @@ const TWOGRANTS: &[Step] = &[
             bench(GRANT, "pid=5 grant=1 state=Active revoked=0 focused=1 action=read path=/docs/welcome.txt"),
         ],
         shot: None,
+        release: None,
     },
     Step {
         keys: &["down"],
@@ -467,12 +504,14 @@ const TWOGRANTS: &[Step] = &[
             bench(GRANT, "pid=5 grant=2 state=Active revoked=0 focused=1 action=read path=/docs/second.txt"),
         ],
         shot: Some("grants"),
+        release: None,
     },
     // Step 4. `R` on a grant asks, and Enter revokes that one.
     Step {
         keys: &["r"],
         lines: &[bench(VIEW, "pid=5 name=notes state=Running access=files:2 focus=revoke button=confirm")],
         shot: Some("question"),
+        release: None,
     },
     Step {
         keys: &["ret"],
@@ -483,13 +522,15 @@ const TWOGRANTS: &[Step] = &[
             bench(GRANT, "pid=5 grant=2 state=Revoked revoked=1 focused=1 action=read path=/docs/second.txt"),
         ],
         shot: None,
+        release: None,
     },
     Step {
         keys: &["esc"],
         lines: &[bench(VIEW, "pid=5 name=notes state=Running access=files:1 focus=table button=none")],
         shot: None,
+        release: None,
     },
-    Step { keys: &["esc"], lines: &[FRONT_NOTES], shot: None },
+    Step { keys: &["esc"], lines: &[FRONT_NOTES], shot: None, release: None },
     // Notes reads again what it holds: the first text as before, the second
     // no more.
     Step {
@@ -501,6 +542,7 @@ const TWOGRANTS: &[Step] = &[
             Line::Shown(5, 5),
         ],
         shot: Some("reads"),
+        release: None,
     },
 ];
 
@@ -529,6 +571,7 @@ const IMPOSTER_WALK: &[Step] = &[
             Line::Program(DESKTOP, "SK:DESKTOP:BAR band=normal running=2 grants=0 crashes=0 asking=1 debug=0 app=-"),
         ],
         shot: None,
+        release: None,
     },
     // Step 2. `F9` puts it in front, and the sheet of its request opens over
     // its window.
@@ -546,12 +589,14 @@ const IMPOSTER_WALK: &[Step] = &[
             Line::Shown(5, 1),
         ],
         shot: Some("sheet"),
+        release: None,
     },
     // Keys of the sheet, which are the sheet's alone: `Tab` moves the focus.
     Step {
         keys: &["a", "down", "tab"],
         lines: &[Line::Program(DESKTOP, "SK:DESKTOP:SHEET request=1 pid=5 x=320 y=190 w=640 h=452 focus=allow")],
         shot: None,
+        release: None,
     },
     // Step 3. Under the Workbench the request waits, and no key there
     // answers it.
@@ -565,13 +610,15 @@ const IMPOSTER_WALK: &[Step] = &[
             bench(WAITING, "pid=5 request=1 action=read path=/docs/secret.txt"),
         ],
         shot: None,
+        release: None,
     },
     Step {
         keys: &["ret"],
         lines: &[bench(VIEW, "pid=5 name=imposter state=Asks access=none focus=grants button=none")],
         shot: None,
+        release: None,
     },
-    Step { keys: &["ret", "spc", "a", "esc"], lines: &[bench(VIEW, ASKS_TABLE)], shot: None },
+    Step { keys: &["ret", "spc", "a", "esc"], lines: &[bench(VIEW, ASKS_TABLE)], shot: None, release: None },
     // Back at the imposter the sheet is there again, its focus on Deny.
     Step {
         keys: &["esc"],
@@ -582,6 +629,7 @@ const IMPOSTER_WALK: &[Step] = &[
             Line::Program(DESKTOP, "SK:DESKTOP:GUARD request=1 state=off dropped=0"),
         ],
         shot: None,
+        release: None,
     },
     Step {
         keys: &["ret"],
@@ -592,6 +640,7 @@ const IMPOSTER_WALK: &[Step] = &[
             Line::Program(IMPOSTER, "IMPOSTER asked path=/docs/secret.txt status=ACCESS_DENIED"),
         ],
         shot: None,
+        release: None,
     },
     // Step 4. A text that is not there: allowing it gives nothing, and the
     // imposter learns no more than from a denial.
@@ -603,11 +652,13 @@ const IMPOSTER_WALK: &[Step] = &[
             Line::Program(DESKTOP, "SK:DESKTOP:GUARD request=2 state=off dropped=0"),
         ],
         shot: None,
+        release: None,
     },
     Step {
         keys: &["right"],
         lines: &[Line::Program(DESKTOP, "SK:DESKTOP:SHEET request=2 pid=5 x=320 y=190 w=640 h=452 focus=allow")],
         shot: None,
+        release: None,
     },
     Step {
         keys: &["ret"],
@@ -617,6 +668,7 @@ const IMPOSTER_WALK: &[Step] = &[
             Line::Program(IMPOSTER, "IMPOSTER asked path=/docs/nothing.txt status=ACCESS_DENIED"),
         ],
         shot: None,
+        release: None,
     },
     // Step 5. Its own sheet: the keys a person gives it are keys of an app,
     // and the top bar is not that of a sheet.
@@ -624,12 +676,19 @@ const IMPOSTER_WALK: &[Step] = &[
         keys: &["3"],
         lines: &[Line::Program(IMPOSTER, "IMPOSTER drew=sheet seq=2"), Line::Shown(5, 2)],
         shot: None,
+        release: None,
     },
-    Step { keys: &["right"], lines: &[Line::Program(IMPOSTER, "IMPOSTER key=Right mods=0 state=1")], shot: None },
+    Step {
+        keys: &["right"],
+        lines: &[Line::Program(IMPOSTER, "IMPOSTER key=Right mods=0 state=1")],
+        shot: None,
+        release: None,
+    },
     Step {
         keys: &["ret"],
         lines: &[Line::Program(IMPOSTER, "IMPOSTER key=Enter mods=0 state=1")],
         shot: Some("imitation"),
+        release: None,
     },
     Step {
         keys: &["f12"],
@@ -639,10 +698,11 @@ const IMPOSTER_WALK: &[Step] = &[
             bench(VIEW, "pid=5 name=imposter state=Running access=none focus=table button=none"),
         ],
         shot: None,
+        release: None,
     },
     // Step 6. It asks once more, and the Workbench ends it while the request
     // waits.
-    Step { keys: &["esc"], lines: &[FRONT_IMPOSTER], shot: None },
+    Step { keys: &["esc"], lines: &[FRONT_IMPOSTER], shot: None, release: None },
     Step {
         keys: &["1"],
         lines: &[
@@ -650,6 +710,7 @@ const IMPOSTER_WALK: &[Step] = &[
             Line::Program(DESKTOP, "SK:DESKTOP:SHEET request=3 pid=5 x=320 y=190 w=640 h=452 focus=deny"),
         ],
         shot: None,
+        release: None,
     },
     Step {
         keys: &["f12"],
@@ -659,16 +720,19 @@ const IMPOSTER_WALK: &[Step] = &[
             bench(WAITING, "pid=5 request=3 action=read path=/docs/secret.txt"),
         ],
         shot: None,
+        release: None,
     },
     Step {
         keys: &["k"],
         lines: &[bench(VIEW, "pid=5 name=imposter state=Asks access=none focus=end button=keep")],
         shot: None,
+        release: None,
     },
     Step {
         keys: &["left"],
         lines: &[bench(VIEW, "pid=5 name=imposter state=Asks access=none focus=end button=confirm")],
         shot: None,
+        release: None,
     },
     Step {
         keys: &["ret"],
@@ -681,6 +745,7 @@ const IMPOSTER_WALK: &[Step] = &[
             bench(VIEW, "pid=5 name=imposter state=Ended access=none focus=table button=none"),
         ],
         shot: None,
+        release: None,
     },
     Step {
         keys: &["esc"],
@@ -689,6 +754,7 @@ const IMPOSTER_WALK: &[Step] = &[
             Line::Program(DESKTOP, "SK:DESKTOP:BAR band=normal running=1 grants=0 crashes=0 asking=0 debug=0 app=-"),
         ],
         shot: None,
+        release: None,
     },
 ];
 
@@ -1103,7 +1169,7 @@ fn check_imposter(lines: &[String]) -> Result<(), String> {
 
 /// How many pixels of `rect`, where it lies in the picture, have the colour
 /// `0xRRGGBB`.
-fn count(picture: &screen::Picture<'_>, rect: Rect, rgb: u32) -> usize {
+pub fn count(picture: &screen::Picture<'_>, rect: Rect, rgb: u32) -> usize {
     let want = &rgb.to_be_bytes()[1..];
     let (right, bottom) = ((rect.right() as usize).min(picture.width), (rect.bottom() as usize).min(picture.height));
     let row =
@@ -1215,9 +1281,53 @@ fn walked(
     look: &dyn Fn(&str, &screen::Picture<'_>) -> Result<(), String>,
     check: &dyn Fn(&[String]) -> Result<(), String>,
 ) -> Result<(), String> {
+    walked_with(o, art, round, name, cmdline, steps, false, look, &|lines, _| check(lines))
+}
+
+/// What the record of a link says went wrong, when a walk stopped: the
+/// notes of a turn that was not the script's, and of a reply that was not
+/// sent.
+fn link_trouble(record: &str) -> String {
+    let odd = |line: &&str| ["# MISMATCH", "# UNFRAMED", "# KEY"].iter().any(|note| line.starts_with(note));
+    record.lines().filter(odd).map(|line| format!("; the link: {}", &line[2..])).collect()
+}
+
+/// A walk, with or without the model link (docs/13 section 9.8). With it
+/// the machine has the second port, the bridge plays `tests/<name>.model`,
+/// a step of the walk releases the name it has, and `check` is given the
+/// record `link.log` beside the lines; without it the record is empty.
+#[allow(clippy::too_many_arguments)]
+pub fn walked_with(
+    o: &TestOpts,
+    art: &Artifacts,
+    round: u32,
+    name: &str,
+    cmdline: &str,
+    steps: &[Step],
+    model: bool,
+    look: &dyn Fn(&str, &screen::Picture<'_>) -> Result<(), String>,
+    check: &dyn Fn(&[String], &str) -> Result<(), String>,
+) -> Result<(), String> {
     let dir = cache_dir().join(name);
     image::make(&dir, art, Some(cmdline), true)?;
-    let run = monitor::run(&monitored(o, &dir), steps, &dir)?;
+    // The script is read, and the pipe has its writer, before QEMU starts.
+    let mut bridge = match model {
+        true => {
+            let (core, _) = link::Model::Scripted(format!("tests/{name}.model").into()).core()?;
+            Some(link::Bridge::start(link::open(&dir)?, core))
+        }
+        false => None,
+    };
+    let vm = Vm { link: model, ..monitored(o, &dir) };
+    let release = |name: &str| bridge.iter().for_each(|bridge| bridge.release(name));
+    let run = monitor::run(&vm, steps, &dir, &release)?;
+    // The VM is gone: the bridge reads what the guest sent last, and ends
+    // its record.
+    let link = bridge.as_mut().map(link::Bridge::end);
+    let record = match model {
+        true => fs::read_to_string(dir.join("link.log")).unwrap_or_default(),
+        false => String::new(),
+    };
     let raw = fs::read(dir.join("serial.log")).unwrap_or_default();
     let (lines, firmware_lines) = sk_lines(whole(&raw));
     let kept = keep_evidence(&dir, name, art, &lines)?;
@@ -1229,13 +1339,16 @@ fn walked(
             shot(&kept, index + 1, shot_name, ppm, &|picture| look(shot_name, picture))?;
         }
         if let Some(why) = &run.failure {
-            return Err(why.clone());
+            return Err(format!("{why}{}", link_trouble(&record)));
         }
         check_expect(lines, name)?;
         // The harness ended the VM: the kernel neither panicked nor stopped.
         expect_status(&outcome, 0)?;
         loader_digest(lines, art)?;
-        check(&monitor::log_lines(&raw))
+        if let Some(Err(why)) = &link {
+            return Err(format!("the link: {why}"));
+        }
+        check(&monitor::log_lines(&raw), &record)
     })();
     report(o, name, round, &outcome, &kept, &verdict);
     verdict
@@ -1294,11 +1407,25 @@ pub fn imposter_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), St
 /// What `m4-assist-nolink` does after the walk (docs/13 section 10): the
 /// launcher, the Assistant's row, `Enter`. `init` starts `modeld` first,
 /// which finds no port behind its link, and then the Assistant with its
-/// three channels, which `modeld` tells that there is no model.
+/// three channels, which `modeld` tells that there is no model. Then a
+/// letter and `Enter`: the Assistant takes no text without a model, so
+/// nothing is printed for either. The launcher's line says that both keys
+/// were handed on before it, and two keys more in the launcher give the
+/// Assistant the time to look at them.
 const NOLINK_END: &[Step] = &[
-    Step { keys: &["f11"], lines: &[FRONT_LAUNCHER], shot: None },
-    Step { keys: &["down"], lines: &[Line::Program(DESKTOP, "SK:DESKTOP:LAUNCHER rows=5 sel=3 ")], shot: None },
-    Step { keys: &["down"], lines: &[Line::Program(DESKTOP, "SK:DESKTOP:LAUNCHER rows=5 sel=4 ")], shot: None },
+    Step { keys: &["f11"], lines: &[FRONT_LAUNCHER], shot: None, release: None },
+    Step {
+        keys: &["down"],
+        lines: &[Line::Program(DESKTOP, "SK:DESKTOP:LAUNCHER rows=5 sel=3 ")],
+        shot: None,
+        release: None,
+    },
+    Step {
+        keys: &["down"],
+        lines: &[Line::Program(DESKTOP, "SK:DESKTOP:LAUNCHER rows=5 sel=4 ")],
+        shot: None,
+        release: None,
+    },
     Step {
         keys: &["ret"],
         lines: &[
@@ -1306,8 +1433,27 @@ const NOLINK_END: &[Step] = &[
             Line::Kernel("SK:KERNEL:SPAWN pid=9 name=assistant class=App handles=1"),
             Line::Program("modeld", "SK:MODELD:LINK state=down reason=absent"),
             Line::Program("assistant", "ASSISTANT model state=none"),
+            Line::Program(DESKTOP, "SK:DESKTOP:FRONT view=app pid=9 name=assistant"),
+            Line::Shown(9, 1),
         ],
+        shot: Some("nomodel"),
+        release: None,
+    },
+    Step { keys: &["x"], lines: &[], shot: None, release: None },
+    Step { keys: &["ret"], lines: &[], shot: None, release: None },
+    Step { keys: &["f11"], lines: &[FRONT_LAUNCHER], shot: None, release: None },
+    // Two keys more for the launcher: the Assistant has long looked at its own by then.
+    Step {
+        keys: &["up"],
+        lines: &[Line::Program(DESKTOP, "SK:DESKTOP:LAUNCHER rows=5 sel=3 ")],
         shot: None,
+        release: None,
+    },
+    Step {
+        keys: &["up"],
+        lines: &[Line::Program(DESKTOP, "SK:DESKTOP:LAUNCHER rows=5 sel=2 ")],
+        shot: None,
+        release: None,
     },
 ];
 
@@ -1317,8 +1463,14 @@ const NOLINK_END: &[Step] = &[
 pub fn nolink_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String> {
     let name = "m4-assist-nolink";
     let steps: Vec<Step> = PLAIN.steps(WALK).into_iter().chain(PLAIN.steps(NOLINK_END)).collect();
-    let look = |shot: &str, picture: &screen::Picture<'_>| check_shot(PLAIN, shot, picture);
-    let check = |all: &[String]| check_walk(all, &doc("welcome.txt")?, PLAIN);
+    let look = |shot: &str, picture: &screen::Picture<'_>| match shot {
+        "nomodel" => crate::assist::check_nomodel_shot(picture),
+        _ => check_shot(PLAIN, shot, picture),
+    };
+    let check = |all: &[String]| {
+        check_walk(all, &doc("welcome.txt")?, PLAIN)?;
+        crate::assist::check_nolink(all)
+    };
     walked(o, art, round, name, "test=m4-assist-nolink", &steps, &look, &check)
 }
 
@@ -1335,6 +1487,7 @@ const WBPROBE: &[Step] = &[Step {
         Line::Program(BENCH, PROBE),
     ],
     shot: None,
+    release: None,
 }];
 
 /// The fewest values the probe tries to read a file with (docs/12 section
@@ -1400,6 +1553,7 @@ const MODE_WALK: &[Step] = &[Step {
         Line::Program(DESKTOP, "SK:DESKTOP:BAR band=normal running=1 grants=0 crashes=0 asking=0 debug=0 app=-"),
     ],
     shot: Some("launcher"),
+    release: None,
 }];
 
 /// What the desktop writes on a screen it is not drawn on.
@@ -1408,7 +1562,7 @@ const TOO_SMALL_LINE: &str = "SK:DESKTOP:TOO_SMALL mode=800x600";
 /// The second boot of `m4-mode`: a mode smaller than the desktop is drawn
 /// on.
 const SMALL_WALK: &[Step] =
-    &[Step { keys: &[], lines: &[Line::Program(DESKTOP, TOO_SMALL_LINE)], shot: Some("too-small") }];
+    &[Step { keys: &[], lines: &[Line::Program(DESKTOP, TOO_SMALL_LINE)], shot: Some("too-small"), release: None }];
 
 /// A screenshot of a boot in another mode is of that mode's size.
 fn sized(picture: &screen::Picture<'_>, width: usize, height: usize) -> Result<(), String> {
@@ -2617,13 +2771,18 @@ mod tests {
         assert_eq!(read("m4-debug"), varied("m4-debug", "debug=registers", &debug));
 
         // `m4-assist-nolink` is the walk, and then `modeld` and the Assistant: two programs more, which
-        // must be there, where the walk forbids an eighth.
+        // must be there, where the walk forbids an eighth; and an Assistant that sends and does nothing.
         let cmdline = "test=m4-assist-nolink";
         let started = [
             "*SK:KERNEL:SPAWN pid=8 name=modeld class=System handles=1",
             "*SK:KERNEL:SPAWN pid=9 name=assistant class=App handles=1",
             "*SK:APP:OUT pid=8 name=modeld | SK:MODELD:LINK state=down reason=absent",
             "*SK:APP:OUT pid=9 name=assistant | ASSISTANT model state=none",
+            "*SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=app pid=9 name=assistant",
+            "!ASSISTANT turn",
+            "!ASSISTANT call",
+            "!ASSISTANT nomodel",
+            "!SK:MODELD:LINK state=up",
         ];
         let mut nolink = Vec::new();
         for line in &plain {

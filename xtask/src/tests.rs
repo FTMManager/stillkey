@@ -15,15 +15,15 @@ use crate::build::{self, Artifacts};
 use crate::inspect::{self, Corruption};
 use crate::qemu::{self, Accel, Serial, Vm};
 use crate::util::{cache_dir, sha256_hex, workspace_root};
-use crate::{bootfs, check, image, m2, m3, m4, screen, shell};
+use crate::{assist, bootfs, check, image, m2, m3, m4, screen, shell};
 
 pub const NAMES: &str =
     "m1-unit, m1-repro, m1-screen, m1-boot, m1-panic, m1-pge, m1-reject, m1-serial, m1-stalekey, m1, \
      m2-unit, m2-repro, m2-screen, m2-hello, m2-crash, m2-preempt, m2-prober, m2-kwrite, m2-kexec, m2-badfs, \
      m2, m3-unit, m3-grant, m3-dup, m3-prober, m3-brokerkill, m3-brokerloop, m3-table, m3-initexit, m3-shell, \
      m3-frames, m3, m4-unit, m4-nokbd, m4-walk, m4-contrast, m4-debug, m4-twogrants, m4-imposter, \
-     m4-wbprobe, m4-desktopkill, m4-mode, m4-chgrant, m4-link, m4-assist-nolink, m4 or \
-     all";
+     m4-wbprobe, m4-desktopkill, m4-mode, m4-chgrant, m4-link, m4-assist, m4-assist-hostile, \
+     m4-assist-nolink, m4 or all";
 
 pub struct TestOpts {
     pub release: bool,
@@ -99,6 +99,8 @@ pub fn run(name: &str, o: &TestOpts) -> Result<(), String> {
         "m4-mode" => boots(&[m4::mode_boot, m4::small_boot]),
         "m4-chgrant" => boots(&[m4::chgrant_boot]),
         "m4-link" => boots(&[m4::link_boot]),
+        "m4-assist" => boots(&[assist::assist_boot]),
+        "m4-assist-hostile" => boots(&[assist::hostile_boot]),
         "m4-assist-nolink" => boots(&[m4::nolink_boot]),
         "m1" => check::require_present().and_then(|_| m1_suite(o)),
         "m2" => check::require_present().and_then(|_| m2_suite(o)),
@@ -564,7 +566,7 @@ fn m3_suite(o: &TestOpts) -> Result<(), String> {
 /// tests `--repeat` times.
 fn m4_suite(o: &TestOpts) -> Result<(), String> {
     let art = m4_unit(o)?;
-    let boots: [BootTest; 13] = [
+    let boots: [BootTest; 15] = [
         nokbd_boot,
         m4::walk_boot,
         m4::contrast_boot,
@@ -577,6 +579,8 @@ fn m4_suite(o: &TestOpts) -> Result<(), String> {
         m4::small_boot,
         m4::chgrant_boot,
         m4::link_boot,
+        assist::assist_boot,
+        assist::hostile_boot,
         m4::nolink_boot,
     ];
     repeated(o, &art, &boots)

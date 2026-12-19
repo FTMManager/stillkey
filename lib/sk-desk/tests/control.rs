@@ -18,10 +18,13 @@
 //!   Controls::counted(place, result: u32, now_ms: u64) -> Option<Counts>   // a line to write now
 //!   Controls::overdue(now_ms: u64) -> Option<(usize, Counts)>              // a line that waited its 500 ms
 //!   Controls::next_line_ms() -> Option<u64>
+//!   pub const KEYS_DOWN: usize = 16;
+//!   Controls::decide(place, msg, seen) -> Do     // `decide`, and a release follows its press
+//!   Controls::keyed(place, key: u32, state: u32, result: u32)   // after each key message's answer
 //!   Controls::mark() -> Mark;   pub struct Mark { pub rows: [u32; 2], pub shown: usize, pub more: usize }
 //!   Mark::any() -> bool
 
-use sk_desk::control::{CONTROLS_MAX, Control, Controls, Counts, Do, LINE_MS, Mark, Seen, decide};
+use sk_desk::control::{CONTROLS_MAX, Control, Controls, Counts, Do, KEYS_DOWN, LINE_MS, Mark, Seen, decide};
 use sk_desk::keys::KeyEvent;
 use stillkey_abi::assist::{Assist, CONTROL_DONE, CONTROL_DROPPED, CONTROL_NOT_ALLOWED, CONTROL_NOT_RUNNING};
 use stillkey_abi::keys::{
@@ -292,4 +295,143 @@ fn hands_off_takes_every_channel() {
         places.into_iter().filter_map(|place| controls.remove(place)).map(|(c, _)| c.channel).collect();
     assert_eq!(closed, [0x2000, 0x2001, 0x2002, 0x2003, 0x2004]);
     assert_eq!((controls.len(), controls.mark().any(), controls.next_line_ms()), (0, false, None));
+}
+
+// ---- A release follows its press ---------------------------------------------------
+
+const R: u32 = b'r' as u32;
+
+fn release(code: u32) -> Assist<'static> {
+    key(code, 0, STATE_UP)
+}
+
+fn sent(code: u32, state: u32) -> Do {
+    Do::Key(KeyEvent { key: code, mods: 0, state })
+}
+
+/// One channel to type in Notes, at place 0.
+fn typing() -> Controls {
+    let mut controls = Controls::new();
+    assert_eq!(controls.add(control(0x2000, action::TYPE, launcher::NOTES)), Some(0));
+    controls
+}
+
+/// A key message as `desktop` takes it: what is decided, and the answer noted.
+fn take(controls: &mut Controls, msg: Assist<'static>, seen: Seen) -> Do {
+    let what = controls.decide(0, Some(msg), seen);
+    if let Assist::ControlKey { key, state, .. } = msg {
+        controls.keyed(0, key, state, what.result());
+    }
+    what
+}
+
+#[test]
+fn the_release_of_a_key_that_went_to_the_app_follows_it_under_a_sheet() {
+    let mut controls = typing();
+    // The press makes the app ask, and the sheet is open before the release comes.
+    assert_eq!(take(&mut controls, press(R), QUIET), sent(R, STATE_DOWN));
+    assert_eq!(take(&mut controls, release(R), SHEET), sent(R, STATE_UP));
+    // Once: the key is up, and its next release is a key like any other.
+    assert_eq!(take(&mut controls, release(R), SHEET), DROPPED);
+    // And a press is dropped under the sheet whatever went before it.
+    assert_eq!(take(&mut controls, press(R), SHEET), DROPPED);
+    assert_eq!(take(&mut controls, release(R), SHEET), DROPPED);
+}
+
+#[test]
+fn a_key_that_never_went_to_the_app_has_no_release_that_does() {
+    let mut controls = typing();
+    // Dropped under the sheet, press and release: the keys of an answer.
+    for code in [RIGHT, ENTER] {
+        assert_eq!(take(&mut controls, press(code), SHEET), DROPPED);
+        assert_eq!(take(&mut controls, release(code), SHEET), DROPPED);
+    }
+    // A press the app's queue had no room for was answered `DROPPED` by `desktop`.
+    assert_eq!(controls.decide(0, Some(press(R)), QUIET), sent(R, STATE_DOWN));
+    controls.keyed(0, R, STATE_DOWN, CONTROL_DROPPED);
+    assert_eq!(take(&mut controls, release(R), SHEET), DROPPED);
+    // A press for an app without a window went nowhere.
+    assert_eq!(take(&mut controls, press(R), STOPPED), NOT_RUNNING);
+    assert_eq!(take(&mut controls, release(R), SHEET), DROPPED);
+    // Another key's press does not carry this key's release.
+    assert_eq!(take(&mut controls, press(R), QUIET), sent(R, STATE_DOWN));
+    assert_eq!(take(&mut controls, release(u32::from(b'x')), SHEET), DROPPED);
+    assert_eq!(take(&mut controls, release(R), SHEET), sent(R, STATE_UP));
+}
+
+#[test]
+fn a_release_that_follows_its_press_is_still_checked_as_a_key() {
+    let mut controls = typing();
+    assert_eq!(take(&mut controls, press(R), QUIET), sent(R, STATE_DOWN));
+    // The app's window is gone: there is nothing to follow the press to, and the key is forgotten.
+    let gone = Seen { sheet: true, running: true, window: false };
+    assert_eq!(take(&mut controls, release(R), gone), NOT_RUNNING);
+    assert_eq!(take(&mut controls, release(R), SHEET), DROPPED);
+    // A modifier that is none makes it no key at all, and the key stays down.
+    assert_eq!(take(&mut controls, press(R), QUIET), sent(R, STATE_DOWN));
+    assert_eq!(take(&mut controls, key(R, 0x80, STATE_UP), SHEET), NOT_ALLOWED);
+    // The modifiers of the release are its own.
+    let up = KeyEvent { key: R, mods: SHIFT, state: STATE_UP };
+    assert_eq!(take(&mut controls, key(R, SHIFT, STATE_UP), SHEET), Do::Key(up));
+    // A reserved key never goes to the app, so none is ever down.
+    for state in [STATE_DOWN, STATE_UP] {
+        assert_eq!(take(&mut controls, key(F12, 0, state), QUIET), NOT_ALLOWED);
+        assert_eq!(take(&mut controls, key(F12, 0, state), SHEET), NOT_ALLOWED);
+    }
+}
+
+#[test]
+fn the_keys_that_are_down_are_those_of_one_channel() {
+    let mut controls = typing();
+    assert_eq!(controls.add(control(0x2001, action::TYPE, launcher::NOTES)), Some(1));
+    assert_eq!(take(&mut controls, press(R), QUIET), sent(R, STATE_DOWN));
+    // The other channel to the same app pressed nothing.
+    assert_eq!(controls.decide(1, Some(release(R)), SHEET), DROPPED);
+    // A channel that is given up takes its keys with it: the place is new.
+    controls.remove(0);
+    assert_eq!(controls.add(control(0x2002, action::TYPE, launcher::NOTES)), Some(0));
+    assert_eq!(controls.decide(0, Some(release(R)), SHEET), DROPPED);
+    // A place that is none serves nothing.
+    assert_eq!(controls.decide(9, Some(press(R)), QUIET), NOT_ALLOWED);
+    controls.keyed(9, R, STATE_DOWN, CONTROL_DONE);
+}
+
+#[test]
+fn every_other_message_is_decided_as_before() {
+    let mut controls = Controls::new();
+    let actions = [action::START, action::SEE, action::TYPE, action::END];
+    for (place, own) in actions.into_iter().enumerate() {
+        assert_eq!(controls.add(control(0x2000 + place as u32, own, launcher::NOTES)), Some(place));
+    }
+    let messages =
+        [Assist::ControlStart, Assist::ControlOutline, press(R), release(R), Assist::ControlEnd, Assist::HandsOff];
+    for (place, own) in actions.into_iter().enumerate() {
+        for msg in messages {
+            for seen in [QUIET, STOPPED, SHEET] {
+                assert_eq!(controls.decide(place, Some(msg), seen), decide(own, Some(msg), seen), "{own} {msg:?}");
+            }
+        }
+        assert_eq!(controls.decide(place, None, QUIET), NOT_ALLOWED);
+    }
+}
+
+#[test]
+fn sixteen_keys_of_a_channel_can_be_down_and_one_more_is_not_followed() {
+    assert_eq!(KEYS_DOWN, 16);
+    let mut controls = typing();
+    let codes: Vec<u32> = (0..=KEYS_DOWN as u32).map(|n| u32::from(b'a') + n).collect();
+    for &code in &codes {
+        assert_eq!(take(&mut controls, press(code), QUIET), sent(code, STATE_DOWN));
+    }
+    // A key pressed twice is down once.
+    assert_eq!(take(&mut controls, press(codes[0]), QUIET), sent(codes[0], STATE_DOWN));
+    let (last, rest) = codes.split_last().unwrap();
+    assert_eq!(take(&mut controls, release(*last), SHEET), DROPPED);
+    for &code in rest {
+        assert_eq!(take(&mut controls, release(code), SHEET), sent(code, STATE_UP));
+        assert_eq!(take(&mut controls, release(code), SHEET), DROPPED);
+    }
+    // With those up there is room again.
+    assert_eq!(take(&mut controls, press(*last), QUIET), sent(*last, STATE_DOWN));
+    assert_eq!(take(&mut controls, release(*last), SHEET), sent(*last, STATE_UP));
 }

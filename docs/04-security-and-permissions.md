@@ -303,7 +303,7 @@ Two rows join the table of what is protected. The decision to grant stays with t
 
 **Invariants added.**
 
-- **I10 Delegated control stays outside the trusted path.** No delegation covers a sheet, the top bar, the shelf, the launcher, the Workbench or a reserved key. An injected key event reaches only the App-class surface its grant names, marked as injected, and is dropped while a sheet is open. Every request, the assistant's own included, is answered by keys from the `Input` object and by nothing else.
+- **I10 Delegated control stays outside the trusted path.** No delegation covers a sheet, the top bar, the shelf, the launcher, the Workbench or a reserved key. An injected key event reaches only the App-class surface its grant names, marked as injected, and is dropped while a sheet is open; the release of a key the app was sent before the sheet opened goes to the app, never to the sheet. Every request, the assistant's own included, is answered by keys from the `Input` object and by nothing else.
 - **I11 A delegate holds what was granted and nothing else.** An assistant starts like any app (I1). Each delegation is a grant with an id, one target and one right. It is listed under the assistant in the Workbench with a count of uses, revoked there (I6), revoked together with all others by the hands-off key, and released when the assistant ends. Nothing is remembered across a restart.
 - **I12 One way out.** Only `init` and `modeld` hold the `Link`, and `init` never reads or writes it (D-A-11). `init` gives a channel to `modeld` only to a program whose registry entry declares it Outside, and such a program carries the Outside mark wherever its name is shown for a decision.
 

@@ -8,6 +8,7 @@ publish = false
 [dependencies]
 sha2 = { workspace = true }
 sk-bootfs = { workspace = true, features = ["std"] }
+sk-assist = { workspace = true }
 sk-desk = { workspace = true }
 sk-elf = { workspace = true }
 sk-kcore = { workspace = true }

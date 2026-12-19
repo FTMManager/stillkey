@@ -96,6 +96,11 @@ SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=workbench pid=4 name=workb
 *SK:KERNEL:SPAWN pid=9 name=assistant class=App handles=1
 *SK:APP:OUT pid=8 name=modeld | SK:MODELD:LINK state=down reason=absent
 *SK:APP:OUT pid=9 name=assistant | ASSISTANT model state=none
+*SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=app pid=9 name=assistant
+!ASSISTANT turn
+!ASSISTANT call
+!ASSISTANT nomodel
+!SK:MODELD:LINK state=up
 !PANIC
 !SK:PERMD:POLICY
 !SK:APP:DROPPED

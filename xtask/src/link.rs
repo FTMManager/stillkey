@@ -772,7 +772,6 @@ pub fn note(text: &str) -> String {
 
 /// The bytes of one direction, read back from a record. A line that is
 /// neither a note nor a chunk is refused with its number.
-#[cfg(test)]
 pub fn bytes_of(record: &str, mark: char) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     for (index, line) in record.lines().enumerate() {

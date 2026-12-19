@@ -47,6 +47,10 @@ pub struct Step {
     pub lines: &'static [Line],
     /// The name of a screenshot taken once the lines are there.
     pub shot: Option<&'static str>,
+    /// A name the scripted model waits for (docs/13 section 9.8), released
+    /// once the lines are there: the screen is then in the state the reply
+    /// must not come before.
+    pub release: Option<&'static str>,
 }
 
 /// The monitor commands that press and release each key, in order.
@@ -177,7 +181,8 @@ pub struct Run {
 ///
 /// `vm` must have a time limit, the serial port in a file and the monitor
 /// on. The screenshots are written into `shots`, numbered in their order.
-pub fn run(vm: &Vm, steps: &[Step], shots: &Path) -> Result<Run, String> {
+/// `release` is told the name a step releases, when its lines are there.
+pub fn run(vm: &Vm, steps: &[Step], shots: &Path, release: &dyn Fn(&str)) -> Result<Run, String> {
     let mut child = qemu::spawn_monitored(vm)?;
     let mut monitor = child.stdin.take().ok_or("QEMU has no standard input")?;
     let serial_log = vm.dir.join("serial.log");
@@ -205,6 +210,9 @@ pub fn run(vm: &Vm, steps: &[Step], shots: &Path) -> Result<Run, String> {
                 break 'script;
             }
             std::thread::sleep(LOOK);
+        }
+        if let Some(name) = step.release {
+            release(name);
         }
         if let Some(name) = step.shot {
             let ppm = shots.join(format!("{:02}-{name}.ppm", run.shots.len() + 1));

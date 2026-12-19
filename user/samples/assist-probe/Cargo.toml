@@ -15,3 +15,5 @@ bench = false
 
 [dependencies]
 libstill = { workspace = true }
+sk-assist = { workspace = true }
+sk-ui = { workspace = true }

@@ -5,7 +5,14 @@
 //! A channel is for one action over one app. What it carries is decided
 //! here and nowhere else: a message of another action, a key the desktop
 //! keeps for the person, a key while a sheet is open. `desktop` does what
-//! [`decide`] says and answers with [`Do::result`].
+//! [`Controls::decide`] says and answers with [`Do::result`].
+//!
+//! The release of a key follows its press: when the press went to the app,
+//! the release goes there too, whatever has opened since. An app whose key
+//! made it ask would else be left with that key down, or not, as the two
+//! programs happened to run. The keys of the keyboard have the same rule
+//! (`route`). A release reaches the app and nothing else: no sheet takes a
+//! key from here.
 
 use stillkey_abi::action;
 use stillkey_abi::assist::{Assist, CONTROL_DONE, CONTROL_DROPPED, CONTROL_NOT_ALLOWED, CONTROL_NOT_RUNNING};
@@ -17,6 +24,9 @@ use crate::keys::KeyEvent;
 pub const CONTROLS_MAX: usize = 16;
 /// The least time between two lines about one channel.
 pub const LINE_MS: u64 = 500;
+/// How many keys of one channel can be down in the app at once and have
+/// their release follow them.
+pub const KEYS_DOWN: usize = 16;
 
 /// How often each answer was given on one channel.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -75,7 +85,8 @@ const fn reserved(key: u32, mods: u32) -> bool {
 /// Each of the four messages is served on a channel of its own action and
 /// refused on every other. A key that is none, or one the desktop keeps, is
 /// refused before anything else is looked at; then a sheet that is open
-/// drops every key, press and release.
+/// drops every key, press and release. [`Controls::decide`] is this with
+/// what a channel knows of its keys.
 pub fn decide(action: u32, msg: Option<Assist<'_>>, seen: Seen) -> Do {
     let not_running = Do::Answer(CONTROL_NOT_RUNNING);
     match (action, msg) {
@@ -123,6 +134,15 @@ struct Place {
     line_ms: Option<u64>,
     /// Whether answers were counted since that line.
     waits: bool,
+    /// The keys whose press went to the app through this channel and
+    /// whose release has not come. A key of 0 is a free place.
+    down: [u32; KEYS_DOWN],
+}
+
+impl Place {
+    fn is_down(&self, key: u32) -> bool {
+        key != 0 && self.down.contains(&key)
+    }
 }
 
 /// The apps the top bar names (docs/05 section 3.4).
@@ -161,7 +181,8 @@ impl Controls {
     /// Takes the lowest free place for `control`; `None` when all are taken.
     pub fn add(&mut self, control: Control) -> Option<usize> {
         let place = self.places.iter().position(Option::is_none)?;
-        self.places[place] = Some(Place { control, counts: Counts::default(), line_ms: None, waits: false });
+        let counts = Counts::default();
+        self.places[place] = Some(Place { control, counts, line_ms: None, waits: false, down: [0; KEYS_DOWN] });
         Some(place)
     }
 
@@ -192,6 +213,38 @@ impl Controls {
     /// The places that are taken, from the lowest.
     pub fn places(&self) -> impl Iterator<Item = usize> + '_ {
         self.places.iter().enumerate().filter(|(_, place)| place.is_some()).map(|(at, _)| at)
+    }
+
+    /// What to do about a message on the channel at `place`: what
+    /// [`decide`] says for the channel's action, except that the release
+    /// of a key that is down in the app is not the sheet's to drop. It is
+    /// still a key like any other: one the desktop does not know is
+    /// refused, and an app without a window gets none.
+    pub fn decide(&self, place: usize, msg: Option<Assist<'_>>, seen: Seen) -> Do {
+        let Some(at) = self.places.get(place).and_then(Option::as_ref) else {
+            return Do::Answer(CONTROL_NOT_ALLOWED);
+        };
+        let follows = matches!(msg, Some(Assist::ControlKey { key, state: STATE_UP, .. }) if at.is_down(key));
+        decide(at.control.action, msg, Seen { sheet: seen.sheet && !follows, ..seen })
+    }
+
+    /// Notes the answer to a key message on the channel at `place`: a
+    /// press that went to the app is down there, and a release ends that
+    /// whatever its answer was, unless it was no key at all.
+    pub fn keyed(&mut self, place: usize, key: u32, state: u32, result: u32) {
+        let Some(at) = self.places.get_mut(place).and_then(Option::as_mut) else {
+            return;
+        };
+        match (state, result) {
+            (_, CONTROL_NOT_ALLOWED) => {}
+            (STATE_DOWN, CONTROL_DONE) if !at.is_down(key) => {
+                if let Some(free) = at.down.iter_mut().find(|down| **down == 0) {
+                    *free = key;
+                }
+            }
+            (STATE_UP, _) => at.down.iter_mut().filter(|down| **down == key).for_each(|down| *down = 0),
+            _ => {}
+        }
     }
 
     /// Counts one answer on the channel at `place`. The counts are returned

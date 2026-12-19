@@ -7,6 +7,8 @@ name = "assist-probe"
 version = "0.1.0"
 dependencies = [
  "libstill",
+ "sk-assist",
+ "sk-ui",
 ]
 
 [[package]]
@@ -440,6 +442,7 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "sha2",
+ "sk-assist",
  "sk-bootfs",
  "sk-desk",
  "sk-elf",
