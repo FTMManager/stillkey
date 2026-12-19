@@ -1,13 +1,15 @@
 //! Channels and waiting as system calls (docs/11 sections 8.2 to 8.4).
 //! `sk_kcore::ipc` decides what a write or a read does; this module checks
 //! the caller's handle, copies from and to the program, and wakes whoever
-//! waits.
+//! waits. A handle to a grant over a channel end stands for the end in
+//! these calls, for as long as the grant is Active (docs/13 section 8.2).
 
 use alloc::vec::Vec;
 
+use sk_bootfs::CLASS_SYSTEM;
 use sk_kcore::ipc as rules;
-use sk_kcore::objects::{End, Object};
-use stillkey_abi::rights::{READ, TRANSFER, WRITE};
+use sk_kcore::objects::{End, GrantRef, Object};
+use stillkey_abi::rights::{GRANT, READ, TRANSFER, WRITE};
 use stillkey_abi::{
     CHARGE_CHANNEL, DEADLINE_NOW, HandleItem, MESSAGE_MAX_BYTES, MESSAGE_MAX_HANDLES, Status, WAIT_MANY_MAX, WaitItem,
     diag, signals,
@@ -16,8 +18,10 @@ use stillkey_abi::{
 use crate::syscall::{self, Ret, held};
 use crate::{grant, object, proc, timer};
 
-/// Call 11: both ends carry `READ`, `WRITE` and `TRANSFER`; the first is
-/// returned in `RAX`, the second in `RDX`.
+/// Call 11: both ends carry `READ`, `WRITE` and `TRANSFER`, and `GRANT`
+/// besides when the caller's image is of class System, and never else
+/// (docs/13 section 8.2); the first is returned in `RAX`, the second in
+/// `RDX`.
 pub fn channel_create(pid: u32) -> Ret {
     let process = proc::process(pid);
     if proc::reserve(process, 2, CHARGE_CHANNEL).is_err() {
@@ -27,25 +31,32 @@ pub fn channel_create(pid: u32) -> Ret {
         return Ret::status(Status::NoMemory);
     };
     process.account.charge_bytes(CHARGE_CHANNEL).expect("a charge that was checked");
+    let grant = if process.class == CLASS_SYSTEM { GRANT } else { 0 };
     let mut insert = |end: End| {
-        let rights = READ | WRITE | TRANSFER;
+        let rights = READ | WRITE | TRANSFER | grant;
         process.handles.insert(Object::Channel(end), rights).expect("a slot that was reserved")
     };
     let (first, second) = (insert(first), insert(second));
     Ret::pair(u64::from(first), u64::from(second))
 }
 
-/// The checks on the handle of a channel call: it is in the table, it is a
-/// channel end, it carries `right`.
-fn end_of(pid: u32, handle: u64, right: u32) -> Result<End, Status> {
+/// The checks on the handle of a channel call: it is in the table; it is a
+/// channel end, or a grant, which can stand for one; it carries `right`;
+/// and a grant is Active (`REVOKED`) and over an end (`WRONG_TYPE`). Gives
+/// the end, and the grant when the handle is one to a grant.
+fn end_of(pid: u32, handle: u64, right: u32) -> Result<(End, Option<GrantRef>), Status> {
     let (object, held_rights) = held(pid, handle)?;
-    let Object::Channel(end) = object else {
+    if !matches!(object, Object::Channel(_) | Object::Grant(_)) {
         return Err(Status::WrongType);
-    };
+    }
     if held_rights & right == 0 {
         return Err(Status::AccessDenied);
     }
-    Ok(end)
+    match object {
+        Object::Channel(end) => Ok((end, None)),
+        Object::Grant(through) => Ok((grant::end_of(through)?, Some(through))),
+        _ => Err(Status::WrongType),
+    }
 }
 
 /// Call 12.
@@ -57,8 +68,10 @@ pub fn channel_write(pid: u32, handle: u64, addr: u64, len: u64, items_addr: u64
 }
 
 fn write(pid: u32, handle: u64, addr: u64, len: u64, items_addr: u64, count: u64) -> Result<(), Status> {
-    let end = end_of(pid, handle, WRITE)?;
-    if len > MESSAGE_MAX_BYTES || count > MESSAGE_MAX_HANDLES {
+    let (end, through) = end_of(pid, handle, WRITE)?;
+    // What goes through a grant is bytes: a handle would hand on what the
+    // grant does not say.
+    if len > MESSAGE_MAX_BYTES || count > MESSAGE_MAX_HANDLES || (through.is_some() && count > 0) {
         return Err(Status::InvalidArgs);
     }
     let process = proc::process(pid);
@@ -85,6 +98,9 @@ fn write(pid: u32, handle: u64, addr: u64, len: u64, items_addr: u64, count: u64
 
     let sender = u64::from(pid);
     let peer = rules::write(object::channels(), &mut process.handles, &mut process.account, end, sender, bytes, items)?;
+    if let Some(through) = through {
+        grant::used(through);
+    }
     object::changed(Object::Channel(peer));
     Ok(())
 }
@@ -97,7 +113,7 @@ pub fn channel_read(pid: u32, handle: u64, buf: u64, cap: u64, handles_addr: u64
     // Each time the call runs again it starts here (D-K-26).
     loop {
         let end = match end_of(pid, handle, READ) {
-            Ok(end) => end,
+            Ok((end, _)) => end,
             Err(status) => return failed(status),
         };
         let (bytes, count) = match object::channels().head(end) {
@@ -144,7 +160,8 @@ pub fn channel_read(pid: u32, handle: u64, buf: u64, cap: u64, handles_addr: u64
 }
 
 /// The checks on one waited handle, in the order of docs/11 sections 8.1
-/// and 8.4. Gives the object and the signals asked for.
+/// and 8.4. Gives the object and the signals asked for. A grant over a
+/// channel end is waited for as the end: the object given is the end.
 fn waited(pid: u32, handle: u64, asked: u64) -> Result<(Object, u32), Status> {
     let (object, held_rights) = held(pid, handle)?;
     let possible = object::waitable(object);
@@ -154,6 +171,10 @@ fn waited(pid: u32, handle: u64, asked: u64) -> Result<(Object, u32), Status> {
     if held_rights & READ == 0 {
         return Err(Status::AccessDenied);
     }
+    let object = match object {
+        Object::Grant(through) => Object::Channel(grant::end_of(through)?),
+        other => other,
+    };
     match u32::try_from(asked) {
         Ok(asked) if asked != 0 && asked & !possible == 0 => Ok((object, asked)),
         _ => Err(Status::InvalidArgs),

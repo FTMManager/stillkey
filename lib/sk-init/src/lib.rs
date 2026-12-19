@@ -40,6 +40,9 @@ pub enum Role {
     /// Its end of a window channel, a `Diag` to read, the other end of the
     /// grant-admin channel and its end of a process-control channel.
     Workbench,
+    /// A System program of the tests (docs/13 section 9.9): no handle, and
+    /// after its launch message the image entries it cannot look up itself.
+    Probe,
 }
 
 /// A program `init` started and listens to.

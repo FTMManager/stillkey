@@ -316,6 +316,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "sysprobe"
+version = "0.1.0"
+dependencies = [
+ "libstill",
+]
+
+[[package]]
 name = "ticker"
 version = "0.1.0"
 dependencies = [

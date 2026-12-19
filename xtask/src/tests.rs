@@ -22,7 +22,7 @@ pub const NAMES: &str =
      m2-unit, m2-repro, m2-screen, m2-hello, m2-crash, m2-preempt, m2-prober, m2-kwrite, m2-kexec, m2-badfs, \
      m2, m3-unit, m3-grant, m3-dup, m3-prober, m3-brokerkill, m3-brokerloop, m3-table, m3-initexit, m3-shell, \
      m3-frames, m3, m4-unit, m4-nokbd, m4-walk, m4-contrast, m4-debug, m4-twogrants, m4-imposter, \
-     m4-wbprobe, m4-desktopkill, m4-mode, m4 or \
+     m4-wbprobe, m4-desktopkill, m4-mode, m4-chgrant, m4 or \
      all";
 
 pub struct TestOpts {
@@ -97,6 +97,7 @@ pub fn run(name: &str, o: &TestOpts) -> Result<(), String> {
         "m4-wbprobe" => boots(&[m4::wbprobe_boot]),
         "m4-desktopkill" => boots(&[m4::desktopkill_boot]),
         "m4-mode" => boots(&[m4::mode_boot, m4::small_boot]),
+        "m4-chgrant" => boots(&[m4::chgrant_boot]),
         "m1" => check::require_present().and_then(|_| m1_suite(o)),
         "m2" => check::require_present().and_then(|_| m2_suite(o)),
         "m3" => check::require_present().and_then(|_| m3_suite(o)),
@@ -279,9 +280,10 @@ fn bootfs_artifact(test: &str, art: &Artifacts, pinned: Option<usize>) -> Result
 const M3_CRATES: [&str; 7] =
     ["stillkey-abi", "sk-bootfs", "sk-kcore", "sk-broker", "sk-elf", "stillkey-bootinfo", "xtask"];
 
-/// The entries of `BOOTFS.IMG`: those of Milestone 3 (docs/11 section 7)
-/// and what stage 4a has added so far (docs/12 section 5).
-const M3_ENTRIES: usize = 39;
+/// The entries of `BOOTFS.IMG`: those of Milestone 3 (docs/11 section 7),
+/// what stage 4a added (docs/12 section 5) and what stage 4b has added so
+/// far (docs/13 section 4): `bin/sysprobe`.
+const M3_ENTRIES: usize = 40;
 
 /// The types `libstill` has for the handle of a file and of a directory.
 const HANDLE_TYPES: [&str; 2] = ["File", "Dir"];
@@ -565,11 +567,12 @@ fn m3_suite(o: &TestOpts) -> Result<(), String> {
     )
 }
 
-/// `m4`: every test of stage 4a in the order of docs/12 section 10:
-/// `m4-unit` once, then the boot tests `--repeat` times.
+/// `m4`: every test of stage 4a in the order of docs/12 section 10, then
+/// those of stage 4b (docs/13 section 10): `m4-unit` once, then the boot
+/// tests `--repeat` times.
 fn m4_suite(o: &TestOpts) -> Result<(), String> {
     let art = m4_unit(o)?;
-    let boots: [BootTest; 10] = [
+    let boots: [BootTest; 11] = [
         nokbd_boot,
         m4::walk_boot,
         m4::contrast_boot,
@@ -580,6 +583,7 @@ fn m4_suite(o: &TestOpts) -> Result<(), String> {
         m4::desktopkill_boot,
         m4::mode_boot,
         m4::small_boot,
+        m4::chgrant_boot,
     ];
     repeated(o, &art, &boots)
 }

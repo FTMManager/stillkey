@@ -310,6 +310,22 @@ pub mod actor {
     pub const fn is_policy(code: u32) -> bool {
         code >= POLICY_M3 && code <= POLICY_M3_BROKERKILL
     }
+
+    /// In whose name `process_kill` ends a process (docs/13 section 8.2).
+    pub const fn ends(code: u32) -> bool {
+        matches!(code, INIT | SHELL | WORKBENCH | ASSISTANT)
+    }
+
+    /// In whose name `grant_revoke` revokes a grant.
+    pub const fn revokes(code: u32) -> bool {
+        matches!(code, PROMPT | SHELL | WORKBENCH | DESKTOP) || is_policy(code)
+    }
+
+    /// The reason the entry of a revocation in this name carries: the
+    /// desktop revokes for the person's hands-off, and nobody else says why.
+    pub const fn revoke_reason(code: u32) -> u32 {
+        if code == DESKTOP { super::reason::HANDS_OFF } else { super::reason::NONE }
+    }
 }
 
 /// What a request or a grant is for.
@@ -340,6 +356,23 @@ pub mod action {
     /// Whether the target of the action is an app: `read` is over a file.
     pub const fn over_app(code: u32) -> bool {
         code >= START && code <= END
+    }
+
+    /// The fifth argument of `grant_create` for a channel end (docs/13
+    /// section 8.2): the action in bits 0 to 7, and in bits 32 to 63 the
+    /// image entry of the program it is over.
+    pub const fn what(code: u32, entry: u32) -> u64 {
+        (code & 0xFF) as u64 | (entry as u64) << 32
+    }
+
+    /// The action and the entry of a `what`: `None` unless the action is one
+    /// over an app and the bits between the two are clear.
+    pub const fn of_what(what: u64) -> Option<(u32, u32)> {
+        let code = (what & 0xFF) as u32;
+        if what & 0xFFFF_FF00 != 0 || !over_app(code) {
+            return None;
+        }
+        Some((code, (what >> 32) as u32))
     }
 }
 

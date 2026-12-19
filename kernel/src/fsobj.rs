@@ -82,9 +82,10 @@ fn open(pid: u32, dir: u64, name: u64, len: u64, asked: u64) -> Result<u32, Stat
 }
 
 /// The checks on the handle of calls 16 and 17, in the order of docs/11
-/// section 8.1: it is in the table; it is a `File`, or a `Grant`, which
-/// stands for one; it carries `READ`; a grant is Active. Gives the place of
-/// the entry and the entry.
+/// section 8.1: it is in the table; it is a `File`, or a `Grant`, which can
+/// stand for one; it carries `READ`; a grant is Active (`REVOKED`) and over
+/// a file (`WRONG_TYPE`, docs/13 section 8.2). Gives the place of the entry
+/// and the entry.
 fn readable(pid: u32, handle: u64) -> Result<(u32, Entry<'static>), Status> {
     let (object, held_rights) = held(pid, handle)?;
     if !matches!(object, Object::File(_) | Object::Grant(_)) {
@@ -96,7 +97,7 @@ fn readable(pid: u32, handle: u64) -> Result<(u32, Entry<'static>), Status> {
     let index = match object {
         // Revoked or released, the handle stays in the table and reads
         // nothing.
-        Object::Grant(grant) => grant::file_of(grant).ok_or(Status::Revoked)?,
+        Object::Grant(grant) => grant::file_of(grant)?,
         Object::File(index) => index,
         _ => return Err(Status::WrongType),
     };

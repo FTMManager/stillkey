@@ -1,7 +1,7 @@
 //! The tests of the desktop (docs/12 section 10): `m4`, the walkthrough,
 //! which `m4-contrast` and `m4-debug` run in the other theme and in debug
 //! mode, `m4-twogrants`, `m4-imposter`, `m4-wbprobe`, `m4-desktopkill` and
-//! `m4-mode`.
+//! `m4-mode`; and of stage 4b (docs/13 section 9.9): `m4-chgrant`.
 
 use std::fs;
 use std::path::Path;
@@ -19,7 +19,7 @@ use crate::tests::{
     Outcome, TestOpts, boot_image, check_expect, expect_status, keep_evidence, loader_digest, report, sk_lines,
 };
 use crate::util::{cache_dir, sha256_hex, workspace_root};
-use crate::{image, png, screen};
+use crate::{image, m2, m3, png, screen};
 
 const DESKTOP: &str = "desktop";
 const NOTES: &str = "notes";
@@ -1429,6 +1429,34 @@ pub fn small_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), Strin
     walked(o, art, round, "m4-mode-small", "test=m4-mode mode=800x600", SMALL_WALK, &check_small_shot, &check_small)
 }
 
+/// What the audit log of `m4-chgrant` must hold (docs/13 section 8.2): the
+/// two revocations the probe asked for, the second in the desktop's name
+/// with its reason, and nothing else. The grant whose handle the probe
+/// closed never had a grantee, so it is forgotten without an entry.
+fn check_chgrant_audit(log: &str) -> Result<(), String> {
+    let entries = m3::audit_lines(log)?;
+    let got: Vec<[&str; 4]> = entries
+        .iter()
+        .map(|entry| [&entry.kind[..], &entry.object[..], &entry.actor[..], entry.reason.as_deref().unwrap_or("-")])
+        .collect();
+    let want = [["revoked", "type app:notes", "prompt", "-"], ["revoked", "see app:notes", "desktop", "hands-off"]];
+    if got == want { Ok(()) } else { Err(format!("the audit log holds {got:?}, expected {want:?}")) }
+}
+
+/// `m4-chgrant` (docs/13 section 9.9): `sysprobe` alone, which puts grants
+/// over channel ends and prints one line a check; the lines are in
+/// `tests/m4-chgrant.expect`. The harness ends the VM when the probe has
+/// ended and the kernel has taken back what it held.
+pub fn chgrant_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String> {
+    let reaped = |lines: &[String]| lines.iter().any(|line| line.starts_with("SK:KERNEL:REAPED pid=2 "));
+    let check = |lines: &[String], strays: &[String]| match strays.first() {
+        Some(line) => Err(format!("a line of the log does not start with `SK:`: `{line}`")),
+        None if reaped(lines) => Ok(()),
+        None => Err("the probe did not end".to_string()),
+    };
+    m2::scenario(o, art, round, "m4-chgrant", &reaped, &check, &|_, log| check_chgrant_audit(log))
+}
+
 /// The lines of the kernel's banner: from `PANIC_BEGIN` to `PANIC_END`.
 fn banner(lines: &[String]) -> Result<&[String], String> {
     let begin = lines.iter().position(|line| line.starts_with("SK:KERNEL:PANIC_BEGIN"));
@@ -1482,6 +1510,34 @@ pub fn desktopkill_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(),
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_audit_log_of_the_grant_probe_is_its_two_revocations() {
+        let first = "AUDIT seq=1 t=40 kind=revoked pid=0 name=- grant=1 object=\"type app:notes\" actor=prompt";
+        let second = "AUDIT seq=2 t=50 kind=revoked pid=0 name=- grant=3 object=\"see app:notes\" actor=desktop";
+        let second = format!("{second} reason=hands-off");
+        let second = second.as_str();
+        let log = |lines: &[&str]| format!("SK:KERNEL:INIT pid=1\n{}\n", lines.join("\n"));
+        assert_eq!(
+            check_chgrant_audit(&log(&[first, "SK:APP:OUT pid=2 name=sysprobe | CHGRANT peer=2", second])),
+            Ok(())
+        );
+
+        // The desktop's revocation without its reason, or in another name.
+        let plain = second.replace(" reason=hands-off", "");
+        let why = check_chgrant_audit(&log(&[first, &plain])).unwrap_err();
+        assert!(why.contains("hands-off"), "{why}");
+        let why = check_chgrant_audit(&log(&[first, &second.replace("actor=desktop", "actor=workbench")])).unwrap_err();
+        assert!(why.contains("workbench"), "{why}");
+        // One entry too few, and one too many: the grant whose handle was
+        // closed had no grantee, and is forgotten without an entry.
+        assert!(check_chgrant_audit(&log(&[first])).is_err());
+        let third = "AUDIT seq=3 t=60 kind=released pid=0 name=- grant=2 object=\"start app:notes\" actor=kernel";
+        let why = check_chgrant_audit(&log(&[first, second, third])).unwrap_err();
+        assert!(why.contains("released"), "{why}");
+        // A line that is no audit line.
+        assert!(check_chgrant_audit(&log(&[first, "AUDIT seq=2 forged"])).is_err());
+    }
 
     const READY_LINE: &str = "SK:DESKTOP:READY mode=1280x800 theme=normal debug=0";
     const LAUNCHER_LINE: &str = "SK:DESKTOP:LAUNCHER rows=4 sel=0 focus=list details=0 filter=0";

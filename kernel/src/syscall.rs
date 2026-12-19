@@ -80,7 +80,7 @@ pub fn syscall(frame: &mut TrapFrame) {
         SYS_DIR_OPEN => fsobj::dir_open(pid, a, b, c, d),
         SYS_FILE_READ => fsobj::file_read(pid, a, b, c, d),
         SYS_FILE_STAT => fsobj::file_stat(pid, a, b),
-        SYS_GRANT_CREATE => grant::grant_create(pid, a, b, c, d),
+        SYS_GRANT_CREATE => grant::grant_create(pid, a, b, c, d, e),
         SYS_GRANT_REVOKE => grant::grant_revoke(pid, a, b),
         SYS_PROCESS_SPAWN => process_spawn(pid, a, b),
         SYS_PROCESS_KILL => Ret::status(process_kill(pid, a, b)),
@@ -247,7 +247,7 @@ fn process_kill(pid: u32, handle: u64, by: u64) -> Status {
     if held_rights & rights::KILL == 0 {
         return Status::AccessDenied;
     }
-    let Ok(by @ (actor::INIT | actor::SHELL | actor::WORKBENCH)) = u32::try_from(by) else {
+    let Some(by) = u32::try_from(by).ok().filter(|&by| actor::ends(by)) else {
         return Status::InvalidArgs;
     };
     proc::kill(target, by);

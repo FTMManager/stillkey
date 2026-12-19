@@ -65,6 +65,8 @@ pub enum Event {
     /// bytes back, if it still runs.
     Credit { pid: u64, bytes: u64 },
     /// A handle in a discarded message was closed; it is no channel end.
+    /// The sink of `release_with` may answer with an end that this took
+    /// the last reference from.
     Dropped(Item),
     /// The signals of this end changed: whoever waits on it looks again.
     Signal(End),
@@ -192,6 +194,19 @@ impl Channels {
     /// neither the stack nor the heap is asked for more, whatever a program
     /// built (docs/11 section 8.3).
     pub fn release(&mut self, end: End, sink: &mut dyn FnMut(Event)) {
+        self.release_with(end, &mut |event| {
+            sink(event);
+            None
+        });
+    }
+
+    /// [`Channels::release`] for a kernel where a closed handle can itself
+    /// hold a channel end: a grant over one (docs/13 section 8.2). The sink
+    /// answers a `Dropped` item with the end that lost its only reference
+    /// with it, and that end joins the list; so the sink never has to call
+    /// in here. An answer that names an end already gone changes nothing,
+    /// and the answer to any other event is not looked at.
+    pub fn release_with(&mut self, end: End, sink: &mut dyn FnMut(Event) -> Option<End>) {
         let mut pending = self.drop_ref(end, None);
         while let Some(gone) = pending {
             let Some(channel) = self.slab.get_mut(gone.channel) else {
@@ -202,15 +217,18 @@ impl Channels {
             state.queued_bytes = 0;
             let mut queue = core::mem::take(&mut state.queue);
             while let Some(message) = queue.pop_front() {
-                sink(Event::Credit { pid: message.sender, bytes: message.charge });
+                let _ = sink(Event::Credit { pid: message.sender, bytes: message.charge });
                 for item in message.items {
-                    match item.object {
-                        Object::Channel(carried) => pending = self.drop_ref(carried, pending),
+                    let freed = match item.object {
+                        Object::Channel(carried) => Some(carried),
                         _ => sink(Event::Dropped(item)),
+                    };
+                    if let Some(freed) = freed {
+                        pending = self.drop_ref(freed, pending);
                     }
                 }
             }
-            sink(Event::Signal(gone.peer()));
+            let _ = sink(Event::Signal(gone.peer()));
             // The channel itself goes when both its ends have had their turn.
             let Some(channel) = self.slab.get_mut(gone.channel) else {
                 continue;
@@ -219,7 +237,7 @@ impl Channels {
             if channel.ends.iter().all(|state| state.done) {
                 let creator = channel.creator;
                 self.slab.remove(gone.channel);
-                sink(Event::Credit { pid: creator, bytes: CHARGE_CHANNEL });
+                let _ = sink(Event::Credit { pid: creator, bytes: CHARGE_CHANNEL });
             }
         }
     }
@@ -858,5 +876,105 @@ mod tests {
         assert_eq!(channels.create(1), Err(NoMemory));
         assert_eq!(channels.len(), 1);
         assert_eq!(channels.signals(a), 0);
+    }
+
+    #[test]
+    fn an_end_that_a_dropped_handle_gave_up_is_closed_in_the_same_pass_at_any_depth() {
+        let mut channels = Channels::new();
+        let mut side = Side::new(4096);
+        // A chain, 200 deep: grant `i` holds the far end of a channel, and its
+        // only handle lies in the queue of the far end of the channel before.
+        let (_, first_b, first_a, first_end_b) = side.channel(&mut channels);
+        let mut write_end = first_a;
+        let (mut held, mut near) = (Vec::new(), Vec::new());
+        for slot in 0..200 {
+            let (ha, hb, a, b) = side.channel(&mut channels);
+            // The grant takes the end out of the table and keeps its one reference.
+            side.table.remove(hb).unwrap();
+            held.push(b);
+            let grant = side.hold(Object::Grant(GrantRef { slot, serial: 1 }), ALL);
+            send(&mut channels, &mut side, write_end, b"next", &[item(grant, READ | WRITE)]).unwrap();
+            // The near end is closed once the next message went through it.
+            side.table.remove(ha).unwrap();
+            near.push(a);
+            write_end = a;
+        }
+        for end in near {
+            events(&mut channels, end);
+        }
+        events(&mut channels, first_a);
+        assert_eq!(channels.len(), 201, "every far end is held, by a grant or by the table");
+
+        side.table.remove(first_b).unwrap();
+        let (mut dropped, mut credited) = (Vec::new(), 0);
+        channels.release_with(first_end_b, &mut |event| match event {
+            Event::Dropped(Item { object: Object::Grant(grant), .. }) => {
+                dropped.push(grant.slot);
+                Some(held[usize::from(grant.slot)])
+            }
+            Event::Credit { bytes, .. } => {
+                credited += bytes;
+                None
+            }
+            _ => None,
+        });
+        assert_eq!(dropped, (0..200).collect::<Vec<u16>>(), "each grant's handle once, in the order of the chain");
+        assert_eq!(channels.len(), 0);
+        assert_eq!(credited, 200 * 92 + 201 * 512);
+    }
+
+    #[test]
+    fn an_answer_that_names_an_end_already_gone_changes_nothing() {
+        let mut channels = Channels::new();
+        let mut side = Side::new(64);
+        let (_, hb, a, b) = side.channel(&mut channels);
+        let (_, _, c, d) = side.channel(&mut channels);
+        events(&mut channels, c);
+        events(&mut channels, d);
+        assert_eq!(channels.len(), 1);
+        let file = side.hold(FILE, READ | TRANSFER);
+        send(&mut channels, &mut side, a, b"", &[item(file, READ)]).unwrap();
+        side.table.remove(hb).unwrap();
+        let mut seen = Vec::new();
+        // The sink names an end of a channel that was freed, then the end being closed itself.
+        channels.release_with(b, &mut |event| {
+            seen.push(event);
+            if matches!(event, Event::Dropped(_)) { Some(d) } else { Some(b) }
+        });
+        let dropped = Event::Dropped(Item { object: FILE, rights: READ });
+        assert_eq!(seen, [Event::Credit { pid: PID, bytes: 88 }, dropped, Event::Signal(a)]);
+        assert_eq!((channels.len(), channels.signals(a)), (1, signals::PEER_CLOSED));
+    }
+
+    #[test]
+    fn the_end_a_sink_names_has_its_own_queue_discarded_and_its_peer_told() {
+        let mut channels = Channels::new();
+        let mut side = Side::new(64);
+        let (_, hb, a, b) = side.channel(&mut channels);
+        let (_, hd, c, d) = side.channel(&mut channels);
+        // A grant holds `d`; a message waits for `d`; the grant's handle waits for `b`.
+        side.table.remove(hd).unwrap();
+        send(&mut channels, &mut side, c, b"for the grantee", &[]).unwrap();
+        let grant = side.hold(GRANT, ALL);
+        send(&mut channels, &mut side, a, b"", &[item(grant, READ)]).unwrap();
+        side.table.remove(hb).unwrap();
+        let mut seen = Vec::new();
+        channels.release_with(b, &mut |event| {
+            seen.push(event);
+            matches!(event, Event::Dropped(Item { object: GRANT, .. })).then_some(d)
+        });
+        assert_eq!(
+            seen,
+            [
+                Event::Credit { pid: PID, bytes: 88 },
+                Event::Dropped(Item { object: GRANT, rights: READ }),
+                Event::Signal(a),
+                // The end the grant held: its message is discarded, and `c` sees its peer closed.
+                Event::Credit { pid: PID, bytes: 64 + 15 },
+                Event::Signal(c),
+            ]
+        );
+        assert_eq!(channels.signals(c), signals::PEER_CLOSED);
+        assert_eq!(channels.len(), 2, "each channel keeps the end a handle still names");
     }
 }

@@ -169,7 +169,7 @@ fn wrongtype_line(label: &str, held: &Held) {
         Ok(_) => Status::Ok,
         Err(status) => status,
     }));
-    let granted = agreed(handles().map(|handle| match grant_create(handle, READ, actor::PROMPT) {
+    let granted = agreed(handles().map(|handle| match grant_create(handle, READ, actor::PROMPT, 0) {
         Ok(_) => Status::Ok,
         Err(status) => status,
     }));

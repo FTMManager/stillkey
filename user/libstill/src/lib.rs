@@ -188,7 +188,7 @@ pub fn wait(handle: u32, signals: u32, deadline: u64) -> Result<u32, Status> {
     value(syscall(SYS_WAIT, [u64::from(handle), u64::from(signals), deadline, 0, 0]).0).map(|set| set as u32)
 }
 
-/// [`wait`] on up to 16 objects at once. Returns the index of the first item
+/// [`wait`] on up to 32 objects at once. Returns the index of the first item
 /// with a signal set, and writes what was seen into every item's `observed`.
 pub fn wait_many(items: &mut [WaitItem], deadline: u64) -> Result<usize, Status> {
     let mut raw = [0u8; WAIT_MANY_MAX as usize * WaitItem::SIZE];
@@ -244,12 +244,15 @@ pub fn process_kill(process: u32, actor: u32) -> Status {
     status(syscall(SYS_PROCESS_KILL, [u64::from(process), u64::from(actor), 0, 0, 0]).0)
 }
 
-/// A grant to read `file`, decided by `actor` (`abi::actor`). `rights` is
-/// `READ`, or `READ` and `DUPLICATE`. Returns the handle to pass on, the
-/// control handle that revokes the grant, and the grant's id.
-pub fn grant_create(file: u32, rights: u32, actor: u32) -> Result<(u32, u32, u64), Status> {
+/// A grant over `target`, decided by `actor` (`abi::actor`). Over a file it
+/// is to read it: `rights` is `READ`, or `READ` and `DUPLICATE`, and `what`
+/// is 0. Over a channel end, which then leaves the caller's table, `rights`
+/// is `READ` and `WRITE` and `what` is `abi::action::what` of an action and
+/// the image entry of an app (docs/13 section 8.2). Returns the handle to
+/// pass on, the control handle that revokes the grant, and the grant's id.
+pub fn grant_create(target: u32, rights: u32, actor: u32, what: u64) -> Result<(u32, u32, u64), Status> {
     let mut id = [0u8; 8];
-    let args = [u64::from(file), u64::from(rights), u64::from(actor), id.as_mut_ptr() as u64, 0];
+    let args = [u64::from(target), u64::from(rights), u64::from(actor), id.as_mut_ptr() as u64, what];
     let (first, second) = syscall(SYS_GRANT_CREATE, args);
     value(first).map(|grant| (grant as u32, second as u32, u64::from_le_bytes(id)))
 }

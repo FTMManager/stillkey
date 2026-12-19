@@ -223,7 +223,9 @@ impl Files {
 
 /// What `notes` prints under its self-test (docs/11 section 9), line by line.
 fn notes_lines(v: &Variant, files: &Files) -> Vec<String> {
-    let wrongtype = "dir_open=WRONG_TYPE process_spawn=WRONG_TYPE grant_create=WRONG_TYPE";
+    // A channel end is something a grant can be over, but only a System
+    // program's ends carry the right (docs/13 section 8.2).
+    let wrongtype = "dir_open=WRONG_TYPE process_spawn=WRONG_TYPE grant_create=ACCESS_DENIED";
     let (delegate, revoked) = if v.duplicate {
         (
             "N08 duplicate wide=INVALID_ARGS narrow=OK read=OK send=ACCESS_DENIED spare=OK closed=OK after=OK",

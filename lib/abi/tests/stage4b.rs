@@ -68,6 +68,42 @@ fn the_new_actions_actors_and_reasons_have_their_codes_and_words() {
 }
 
 #[test]
+fn the_names_a_process_is_ended_in_and_a_grant_is_revoked_in() {
+    // Call 17 gains the assistant; a person at the prompt ends nothing.
+    let ends: Vec<u32> = (0..=20).filter(|&code| actor::ends(code)).collect();
+    assert_eq!(ends, [actor::SHELL, actor::WORKBENCH, actor::INIT, actor::ASSISTANT]);
+    // Call 19 gains the desktop, and keeps the test policies.
+    let revokes: Vec<u32> = (0..=20).filter(|&code| actor::revokes(code)).collect();
+    assert_eq!(revokes, [actor::PROMPT, actor::SHELL, actor::WORKBENCH, actor::DESKTOP, 16, 17, 18, 19]);
+    // Only the desktop's revocation says why: it is the person's hands-off.
+    for code in 0..=20 {
+        let why = if code == actor::DESKTOP { reason::HANDS_OFF } else { reason::NONE };
+        assert_eq!(actor::revoke_reason(code), why, "{code}");
+    }
+}
+
+#[test]
+fn the_what_of_a_grant_over_an_app_holds_the_action_and_the_image_entry() {
+    assert_eq!(action::what(action::TYPE, 9), 4 | 9 << 32);
+    assert_eq!(action::of_what(4 | 9 << 32), Some((action::TYPE, 9)));
+    for code in [action::START, action::SEE, action::TYPE, action::END] {
+        for entry in [0, 3, u32::MAX] {
+            assert_eq!(action::of_what(action::what(code, entry)), Some((code, entry)));
+        }
+    }
+    // `read` is over a file, and the others are no action: none of them is a `what`.
+    for code in [0, action::READ, 6, 0x10, 0xFF] {
+        assert_eq!(action::of_what(u64::from(code) | 3 << 32), None, "{code}");
+    }
+    // The bits between the action and the entry say nothing, and must be clear.
+    for bit in 8..32 {
+        assert_eq!(action::of_what(action::what(action::TYPE, 3) | 1 << bit), None, "bit {bit}");
+    }
+    // The 0 of a file's grant is no `what` either.
+    assert_eq!(action::of_what(0), None);
+}
+
+#[test]
 fn the_scenarios_the_launch_flag_and_the_test_event_of_stage_4b() {
     let scenarios = [
         SCENARIO_M4_ASSIST,

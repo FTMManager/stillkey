@@ -3,7 +3,7 @@
 //! and what a change sets off: threads made ready, processes credited.
 
 use sk_kcore::ipc::{Channels, Event};
-use sk_kcore::objects::Object;
+use sk_kcore::objects::{End, Object};
 use sk_kcore::sched::Tid;
 use sk_kcore::waits::Waits;
 use stillkey_abi::{diag, signals};
@@ -27,10 +27,11 @@ fn waits() -> &'static mut Waits<{ sched::MAX_THREADS }> {
 }
 
 /// The signals an object of this type can have; 0 if it cannot be waited
-/// for.
+/// for. A grant has those of a channel end, which it may be over
+/// (docs/13 section 8.2); what is waited for is then the end.
 pub fn waitable(object: Object) -> u32 {
     match object {
-        Object::Channel(_) => signals::READABLE | signals::PEER_CLOSED,
+        Object::Channel(_) | Object::Grant(_) => signals::READABLE | signals::PEER_CLOSED,
         Object::Process(_) => signals::EXITED,
         Object::Console | Object::Input => signals::READABLE,
         _ => 0,
@@ -93,17 +94,31 @@ pub fn forget(tid: Tid) {
 /// One reference to `object` is gone: a handle was closed ([`close`]), or a
 /// message that carried it was discarded. For a channel end that can be its last,
 /// which discards the messages waiting for it and so closes the handles in
-/// those; `Channels::release` works through that without calling itself.
+/// those; `Channels::release_with` works through that without calling
+/// itself. The last handle to a grant can be such a reference too: the
+/// grant then gives back the end it held (docs/13 section 8.2), which is
+/// released like any other.
 pub fn drop_object(object: Object) {
-    let Object::Channel(end) = object else {
-        return dropped(object);
+    let end = match object {
+        Object::Channel(end) => end,
+        other => match dropped(other) {
+            Some(end) => end,
+            None => return,
+        },
     };
-    // The sink runs inside `release`: it touches accounts, wait records and
-    // the scheduler, never the channels.
-    channels().release(end, &mut |event| match event {
-        Event::Credit { pid, bytes } => proc::credit(pid, bytes),
+    // The sink runs inside the release: it touches accounts, wait records,
+    // grants and the scheduler, never the channels. An end that a grant
+    // gives back there is released in the same run.
+    channels().release_with(end, &mut |event| match event {
+        Event::Credit { pid, bytes } => {
+            proc::credit(pid, bytes);
+            None
+        }
         Event::Dropped(item) => dropped(item.object),
-        Event::Signal(end) => changed(Object::Channel(end)),
+        Event::Signal(end) => {
+            changed(Object::Channel(end));
+            None
+        }
     });
 }
 
@@ -119,11 +134,13 @@ pub fn close(pid: u32, object: Object) {
 
 /// A reference to an object that is no channel end is gone. A grant and a
 /// `Memory` object count theirs; the other kinds are not freed with their
-/// last one.
-fn dropped(object: Object) {
+/// last one. Gives the channel end that lost its one reference with this:
+/// the end of a grant whose last handle it was.
+fn dropped(object: Object) -> Option<End> {
     match object {
-        Object::Grant(grant) => grant::closed(grant),
+        Object::Grant(grant) => return grant::closed(grant),
         Object::Memory(at) => memory::released(at),
         _ => {}
     }
+    None
 }

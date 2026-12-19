@@ -142,7 +142,7 @@ impl Broker {
             Room::Evict(grant_id) => self.give_up(grant_id),
             Room::Full => return Err(reason::BUSY),
         }
-        match grant_create(file.value(), rights, who) {
+        match grant_create(file.value(), rights, who, 0) {
             Ok((grant, control, grant_id)) => {
                 self.issued.add(Issued { grant_id, pid, control, path: *path });
                 Ok((grant, grant_id))

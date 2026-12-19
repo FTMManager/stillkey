@@ -11,9 +11,9 @@ use libstill::abi::launcher::{self, REGISTRY};
 use libstill::abi::msg::{
     EVENT_FLOOD_IN_PLACE, EVENT_KILL_BROKER, EVENT_REVOKE_WELCOME, LAUNCH_CONTRAST, LAUNCH_DEBUG, LAUNCH_DESKTOP,
     LAUNCH_PROBE, LAUNCH_SELF_TEST, LAUNCH_WINDOW, MAX_MESSAGE, Msg, SCENARIO_M3, SCENARIO_M3_BROKERKILL,
-    SCENARIO_M3_BROKERLOOP, SCENARIO_M3_DUP, SCENARIO_M3_PROBER, SCENARIO_M4, SCENARIO_M4_CONTRAST, SCENARIO_M4_DEBUG,
-    SCENARIO_M4_DESKTOPKILL, SCENARIO_M4_IMPOSTER, SCENARIO_M4_MODE, SCENARIO_M4_TWOGRANTS, SCENARIO_M4_WBPROBE,
-    SCENARIO_NONE,
+    SCENARIO_M3_BROKERLOOP, SCENARIO_M3_DUP, SCENARIO_M3_PROBER, SCENARIO_M4, SCENARIO_M4_CHGRANT,
+    SCENARIO_M4_CONTRAST, SCENARIO_M4_DEBUG, SCENARIO_M4_DESKTOPKILL, SCENARIO_M4_IMPOSTER, SCENARIO_M4_MODE,
+    SCENARIO_M4_TWOGRANTS, SCENARIO_M4_WBPROBE, SCENARIO_NONE,
 };
 use libstill::abi::rights::{EXECUTE, GRANT, INSPECT, INSPECT_REGISTERS, LOOKUP, MAP, READ, TRANSFER, WRITE};
 use libstill::abi::signals::{EXITED, PEER_CLOSED, READABLE};
@@ -133,6 +133,13 @@ const ROWS: &[Row] = &[
     Row { name: "m4-desktopkill", scenario: SCENARIO_M4_DESKTOPKILL, programs: DESKTOP_RUN, later: &[] },
     // The desktop in the mode that `mode=` asks the loader for (docs/12 section 10).
     Row { name: "m4-mode", scenario: SCENARIO_M4_MODE, programs: DESKTOP_RUN, later: &[] },
+    // The probe alone: it puts grants over channel ends (docs/13 section 9.9).
+    Row {
+        name: "m4-chgrant",
+        scenario: SCENARIO_M4_CHGRANT,
+        programs: &[program("bin/sysprobe", Role::Probe)],
+        later: &[],
+    },
     SHELL_RUN,
     Row { name: "m3", scenario: SCENARIO_M3, programs: GRANT_RUN, later: &[] },
     Row { name: "m3-dup", scenario: SCENARIO_M3_DUP, programs: GRANT_RUN, later: &[] },
@@ -309,6 +316,7 @@ impl Init {
                 items[0] = HandleItem { handle: self.diag_with(INSPECT)?, rights: INSPECT };
                 Ok(1)
             }
+            Role::Probe => Ok(0),
             Role::Permd => {
                 let for_permd = LOOKUP | READ | GRANT;
                 let root = self.root.duplicate(for_permd | TRANSFER).map_err(|status| ("duplicate", status))?;
@@ -422,6 +430,19 @@ impl Init {
         }
     }
 
+    /// Tells the probe, on its channel, two entries of the image that it
+    /// cannot look up itself (docs/13 section 9.9): Notes, which is an app,
+    /// and a text that is no program.
+    fn name_entries(&self, probe: u32) {
+        let named = [(REGISTRY[launcher::NOTES as usize].image, launcher::NOTES), ("docs/welcome.txt", u32::MAX)];
+        for (path, row) in named {
+            let stat = self.root.file(path.as_bytes(), READ).and_then(|file| file_stat(file.value()));
+            if let Ok(stat) = stat {
+                let _ = send(probe, &Msg::Entry { registry_id: stat.entry, row }, &[]);
+            }
+        }
+    }
+
     /// Keeps the end of a new grant-admin channel for the Workbench, in the
     /// place of the last.
     fn keep_for_workbench(&mut self, admin: u32) {
@@ -493,6 +514,7 @@ impl Init {
                         (self.screen, self.input) = (0, 0);
                         self.name_rows(mine);
                     }
+                    Role::Probe => self.name_entries(mine),
                     _ => {}
                 }
                 Ok(())

@@ -1,4 +1,4 @@
-//! Who waits for what (D-K-26). A thread that blocks records up to 16
+//! Who waits for what (D-K-26). A thread that blocks records up to 32
 //! objects with the signals it waits for, and a deadline. When a signal of
 //! one of those objects changes, or the deadline passes, the kernel makes
 //! the thread ready and its system call runs again from the first check, so
@@ -46,7 +46,7 @@ impl<const N: usize> Waits<N> {
     /// Records that `tid` blocks on `items` until `deadline`.
     ///
     /// # Panics
-    /// With more than 16 items, or a thread number the table does not hold.
+    /// With more than 32 items, or a thread number the table does not hold.
     pub fn block(&mut self, tid: Tid, items: &[(Object, u32)], deadline: u64) {
         assert!(items.len() <= ITEMS, "a thread waits on more than {ITEMS} objects");
         let mut record = Wait { items: [(Object::Diag, 0); ITEMS], count: items.len(), deadline };
@@ -179,5 +179,23 @@ mod tests {
         waits.block(Tid(1), &[(Object::Process(2), EXITED)], 20);
         assert_eq!(woken(&mut waits, Object::Console), []);
         assert_eq!(waits.of(Tid(1)).unwrap().deadline, 20);
+    }
+
+    #[test]
+    fn a_thread_waits_on_32_objects_and_each_of_them_wakes_it() {
+        let items: Vec<(Object, u32)> = (0..32).map(|index| (end(index, 0), READABLE)).collect();
+        for at in [0, 15, 16, 31] {
+            let mut waits = Waits::<8>::new();
+            waits.block(Tid(1), &items, u64::MAX);
+            assert_eq!(waits.of(Tid(1)).unwrap().items(), &items[..]);
+            assert_eq!(woken(&mut waits, end(32, 0)), []);
+            assert_eq!(woken(&mut waits, end(at, 0)), [1], "{at}");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "more than 32 objects")]
+    fn a_33rd_object_is_refused_before_it_reaches_the_table() {
+        Waits::<8>::new().block(Tid(1), &[(Object::Console, READABLE); 33], u64::MAX);
     }
 }
