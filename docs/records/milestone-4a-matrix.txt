@@ -1,0 +1,11 @@
+NOTE The script's own output file was in a temporary folder that the host cleared before this record was written. These lines are rebuilt from the four logs of the run (build/acceptance/*.log, written 2026-12-05): the counts and the SUMMARY lines are read from the logs; the seconds of the two dev rows were read from the script's output while it ran; the seconds of the two release rows are the time between the last write of one log and of the next, which for the dev-tcg row gives the script's own 3336.
+COMMIT 0392e562aa346779a019c3039307a54f574c7b46 changed_files=0
+ROW dev-kvm status=0 results=780 fails=0 seconds=3136 log=build/acceptance/dev-kvm.log
+SUMMARY test=all profile=dev repeat=20 result=pass accel=kvm
+ROW dev-tcg status=0 results=780 fails=0 seconds=3336 log=build/acceptance/dev-tcg.log
+SUMMARY test=all profile=dev repeat=20 result=pass accel=tcg
+ROW release-kvm status=0 results=780 fails=0 seconds=3077 log=build/acceptance/release-kvm.log
+SUMMARY test=all profile=release repeat=20 result=pass accel=kvm
+ROW release-tcg status=0 results=780 fails=0 seconds=3211 log=build/acceptance/release-tcg.log
+SUMMARY test=all profile=release repeat=20 result=pass accel=tcg
+MATRIX repeat=20 result=pass

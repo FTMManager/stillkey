@@ -1,6 +1,6 @@
 # 12 · Milestone 4, stage 4a specification: the desktop demo
 
-Status: **specified; not started.** Written on 2026-11-27 from [03](03-kernel-and-interfaces.md), [04](04-security-and-permissions.md), [05](05-ui-design.md) and the Milestone 4 section of [06](06-milestones.md). It has had the author's own check against those documents (section 13) and one independent review before any code (step 0 of section 11; what it found is in [records/milestone-4a-spec-review.md](records/milestone-4a-spec-review.md)). Choices this document adds are marked **D-K-30 … D-K-35**, **D-S-11**, **D-S-12**, **D-UI-9 … D-UI-12** and **D-W-11 … D-W-14** and are listed in [01 §3](01-overview-and-architecture.md#3-design-decisions). Section 16 lists the ones most open to question. Stage 4b, the assistant, has its own specification later and is not started by anything here.
+Status: **built; passes its tests** ([11.1](#111-result-2026-12-05)). No person has reviewed it. Written on 2026-11-27 from [03](03-kernel-and-interfaces.md), [04](04-security-and-permissions.md), [05](05-ui-design.md) and the Milestone 4 section of [06](06-milestones.md). It has had the author's own check against those documents (section 13) and one independent review before any code (step 0 of section 11; what it found is in [records/milestone-4a-spec-review.md](records/milestone-4a-spec-review.md)). Choices this document adds are marked **D-K-30 … D-K-35**, **D-S-11**, **D-S-12**, **D-UI-9 … D-UI-12** and **D-W-11 … D-W-14** and are listed in [01 §3](01-overview-and-architecture.md#3-design-decisions). Section 16 lists the ones most open to question. Stage 4b, the assistant, has its own specification later and is not started by anything here.
 
 > **For whoever implements this:** work the steps of section 11 in order, test first. Each step names what it builds, its tests and the command that shows it done. Never run two `cargo xtask test` commands at once. Everything stays in the VM: no physical disk, firmware setting, Secure Boot, BitLocker or Windows boot configuration is touched.
 
@@ -437,6 +437,25 @@ Each step ends with its command passing and a commit. "RED" names the failure th
 | I | `imposter` | `m4-imposter` |
 | J | The probe; `m4-wbprobe`; `m4-debug`; `m4-contrast`; the loader's choice of mode, `mode=` and `m4-mode` | Those tests; `m1` still passes |
 | K | `m4-unit`; the suites; the mutation pass; one fresh review; the matrix; the documents | `test all`, then the matrix |
+
+### 11.1 Result (2026-12-05)
+
+Every step of section 11 is built, with one commit or more for each on the branch `milestone-4a`. Step K made faults on purpose, in the kernel and the programs by hand and in the pure modules and the checkers with `tools/mutate.py`, and had four reviewers with a fresh context read the branch. What they found, what was fixed with a test that failed first, and what was left with its reason is in [records/milestone-4a-review.md](records/milestone-4a-review.md).
+
+**Acceptance.** `cargo xtask test all --repeat 20` on commit `0392e56`, in the four rows of D-W-5 ([records/milestone-4a-matrix.txt](records/milestone-4a-matrix.txt)):
+
+| Row | Results | Failed | Seconds |
+|---|---|---|---|
+| `dev-kvm` | 780 | 0 | 3136 |
+| `dev-tcg` | 780 | 0 | 3336 |
+| `release-kvm` | 780 | 0 | 3077 |
+| `release-tcg` | 780 | 0 | 3211 |
+
+Each row has 780 results, and the script's last line is `MATRIX repeat=20 result=pass`.
+
+**Not done by a person.** The criteria that [06](06-milestones.md#milestone-4-pass-criteria) marks "review" ask a person to look at the screenshots a run leaves in `build/<scenario>/`: criteria 1, 2, 4 to 7, 9, 13, 15, 18 and 21, the readability checklist of criterion 9 among them. The project's owner wrote on 2026-11-27: "for now just finish all the milestones we had and auto approve everything, present me the final product when everything's done and let me know at the end if there's anything you want my judgement on", and on 2026-12-05: "Resume and push towards finishing all milestones until you get paused". The build therefore did not stop at a checkpoint. No person has looked at them, and nothing here says the stage was accepted.
+
+**Left for the owner's judgement.** The questions of section 16, and what section 3 of the review record leaves as it is.
 
 ## 12. What to review hardest
 
