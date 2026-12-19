@@ -23,6 +23,7 @@ use stillkey_abi::assist::{
 };
 use stillkey_abi::link::{FRAME_MAX, Frame, Scan, VERSION, scan};
 
+use crate::provider;
 use crate::qemu;
 use crate::util::workspace_root;
 
@@ -568,10 +569,16 @@ enum Heard {
     Other(u8),
 }
 
+/// What answers the turns: a script, or the provider.
+enum Answers {
+    Script(Script),
+    Provider(provider::Back),
+}
+
 /// The bridge without its files: the bytes of the guest go in, and what
 /// comes out is the frames for the guest and the notes of the record.
 pub struct Core {
-    script: Script,
+    answers: Answers,
     /// The key of the back end. No frame that holds it goes to the guest.
     key: Vec<u8>,
     /// What the guest sent and no frame has used yet.
@@ -597,6 +604,11 @@ fn framed(client: u32, reply: &Reply, out: &mut [u8]) -> Option<usize> {
     }
 }
 
+/// Whether the link carries a reply as one frame.
+pub fn fits(reply: &Reply) -> bool {
+    framed(0, reply, &mut [0u8; FRAME_MAX]).is_some()
+}
+
 /// `NO_MODEL {refused}` for a client.
 fn refused(client: u32) -> Out {
     let mut bytes = [0u8; FRAME_MAX];
@@ -607,13 +619,32 @@ fn refused(client: u32) -> Out {
 impl Core {
     /// The bridge with the scripted back end.
     pub fn scripted(blocks: Vec<Block>) -> Core {
+        Core::with(Answers::Script(Script::new(blocks)), SCRIPT_KEY)
+    }
+
+    /// The bridge with the provider back end. `post` is how a request
+    /// leaves: `provider::curl`, or what a test puts in its place.
+    pub fn provider(key: String, post: provider::Post) -> Core {
+        let frames = key.clone();
+        Core::with(Answers::Provider(provider::Back::new(key, post)), &frames)
+    }
+
+    fn with(answers: Answers, key: &str) -> Core {
         Core {
-            script: Script::new(blocks),
-            key: SCRIPT_KEY.as_bytes().to_vec(),
+            answers,
+            key: key.as_bytes().to_vec(),
             stream: Vec::new(),
             noise: 0,
             held: Vec::new(),
             released: Vec::new(),
+        }
+    }
+
+    /// The turns taken so far.
+    fn turns(&self) -> usize {
+        match &self.answers {
+            Answers::Script(script) => script.turns(),
+            Answers::Provider(back) => back.turns(),
         }
     }
 
@@ -669,16 +700,27 @@ impl Core {
     }
 
     fn turn(&mut self, turn: &Turn, out: &mut Vec<Out>) {
-        let (number, client) = (self.script.turns() + 1, turn.client);
+        let (number, client) = (self.turns() + 1, turn.client);
         let role = named(role_name(turn.role), turn.role);
         let (tools, text) = (turn.tools.len(), turn.text.len());
         out.push(Out::Note(format!("TURN turn={number} client={client} role={role} tools={tools} text={text}")));
-        let (reply, wait) = match self.script.play(turn) {
-            Ok(block) => (block.reply.clone(), block.wait.clone()),
+        let played = match &mut self.answers {
             // The walk may never release the name of a block that took the
             // wrong turn: the mismatch is answered at once.
-            Err(why) => {
-                out.push(Out::Note(format!("MISMATCH {why}")));
+            Answers::Script(script) => match script.play(turn) {
+                Ok(block) => Ok((block.reply.clone(), block.wait.clone())),
+                Err(why) => Err(format!("MISMATCH {why}")),
+            },
+            // The reason is made of fixed words: no text of the provider.
+            Answers::Provider(back) => match back.reply(turn) {
+                Ok(reply) => Ok((reply, None)),
+                Err(why) => Err(format!("REFUSED turn={number} client={client}: {why}")),
+            },
+        };
+        let (reply, wait) = match played {
+            Ok(played) => played,
+            Err(note) => {
+                out.push(Out::Note(note));
                 out.push(refused(client));
                 return;
             }
@@ -736,14 +778,20 @@ impl Core {
 
     /// The line of the first block that no turn took.
     pub fn left(&self) -> Option<usize> {
-        self.script.blocks.get(self.script.used).map(|block| block.line)
+        match &self.answers {
+            Answers::Script(script) => script.blocks.get(script.used).map(|block| block.line),
+            Answers::Provider(_) => None,
+        }
     }
 
     /// The last note of the record. A checker fails on blocks that were
     /// not used and on replies that are still held.
     pub fn end(&self) -> String {
-        let (turns, blocks) = (self.script.turns(), self.script.blocks.len());
-        format!("END turns={turns} blocks={blocks} unused={} held={}", self.script.unused(), self.held.len())
+        let (blocks, unused) = match &self.answers {
+            Answers::Script(script) => (script.blocks.len(), script.unused()),
+            Answers::Provider(_) => (0, 0),
+        };
+        format!("END turns={} blocks={blocks} unused={unused} held={}", self.turns(), self.held.len())
     }
 }
 
@@ -826,7 +874,12 @@ impl Model {
                 let names = blocks.iter().filter_map(|block| block.wait.clone()).collect();
                 Ok((Core::scripted(blocks), names))
             }
-            Model::Anthropic => Err("the provider back end is not built yet (docs/13 section 11, step L)".to_string()),
+            // The key is the environment's and stays there: it is in no
+            // argument, no file and no line that is printed.
+            Model::Anthropic => {
+                let key = provider::key_of(std::env::var("ANTHROPIC_API_KEY").ok().as_deref())?;
+                Ok((Core::provider(key, Box::new(provider::curl)), Vec::new()))
+            }
         }
     }
 }
@@ -1715,6 +1768,77 @@ reply nomodel timeout
             assert!(said.starts_with("line "), "{record:?}: {said}");
         }
         assert!(bytes_of("# x\n> 53zz\n", '>').unwrap_err().starts_with("line 2: "));
+    }
+
+    // ---- The provider back end behind the bridge ---------------------------------------
+
+    const KEY: &str = "sk-test-0123456789abcdefghij";
+
+    /// The bridge with the provider back end, whose requests go nowhere:
+    /// each takes the next of `answers`.
+    fn provided(answers: Vec<Result<String, String>>) -> Core {
+        let mut answers = answers.into_iter();
+        let send = move |_: &str| answers.next().unwrap_or_else(|| Err("no answer left".to_string()));
+        Core::provider(KEY.to_string(), Box::new(send))
+    }
+
+    /// What `curl` writes for an answer of the provider.
+    fn message(stop: &str, content: &str) -> Result<String, String> {
+        Ok(format!("{{\"content\":{content},\"stop_reason\":\"{stop}\"}}\n200"))
+    }
+
+    #[test]
+    fn with_the_provider_a_turn_is_answered_with_the_text_of_the_model() {
+        let mut core = provided(vec![message("end_turn", r#"[{"type":"text","text":"Done."}]"#)]);
+        let out = core.read(&turn_frame(7, ROLE_USER, &[], "hello"));
+        assert_eq!(answer(&out), encoded(&Frame::Text { client: 7, text: b"Done." }));
+        assert_eq!(
+            notes(&out),
+            ["TURN turn=1 client=7 role=user tools=0 text=5", "REPLY turn=1 client=7 text bytes=5"]
+        );
+        assert_eq!((core.left(), core.end()), (None, "END turns=1 blocks=0 unused=0 held=0".to_string()));
+    }
+
+    #[test]
+    fn with_the_provider_a_call_goes_to_the_guest_and_its_result_comes_back() {
+        let call = r#"[{"type":"tool_use","id":"toolu_01A","name":"start","input":{"app":"notes"}}]"#;
+        let text = r#"[{"type":"text","text":"Notes is open."}]"#;
+        let mut core = provided(vec![message("tool_use", call), message("end_turn", text)]);
+        let out = core.read(&turn_frame(7, ROLE_USER, &[], "open notes"));
+        let mut one = LinesBuf::new(LINES_MAX);
+        assert!(one.push(START, b"notes"));
+        assert_eq!(answer(&out), encoded(&Frame::Call { client: 7, tool: START, lines: one.lines(), text: b"" }));
+        assert_eq!(notes(&out)[1], "REPLY turn=1 client=7 call tool=start lines=1");
+        let out = core.read(&turn_frame(7, ROLE_RESULT, &[line(START, "notes")], "start notes: done"));
+        assert_eq!(answer(&out), encoded(&Frame::Text { client: 7, text: b"Notes is open." }));
+    }
+
+    #[test]
+    fn with_the_provider_no_answer_is_no_model_and_the_record_has_the_reason() {
+        let overloaded = "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"x\"}}\n529";
+        let mut core = provided(vec![Err("curl exit=28".to_string()), Ok(overloaded.to_string())]);
+        let refused = encoded(&Frame::NoModel { client: 7, why: NO_MODEL_REFUSED });
+        let out = core.read(&turn_frame(7, ROLE_USER, &[], "hello"));
+        assert_eq!(answer(&out), refused);
+        assert_eq!(
+            notes(&out),
+            ["TURN turn=1 client=7 role=user tools=0 text=5", "REFUSED turn=1 client=7: curl exit=28"]
+        );
+        let out = core.read(&turn_frame(7, ROLE_USER, &[], "hello"));
+        assert_eq!(answer(&out), refused);
+        assert_eq!(notes(&out)[1], "REFUSED turn=2 client=7: http status=529 error=overloaded_error");
+        assert_eq!(core.end(), "END turns=2 blocks=0 unused=0 held=0");
+    }
+
+    #[test]
+    fn with_the_provider_a_text_that_has_the_key_in_it_is_not_sent() {
+        let text = format!("[{{\"type\":\"text\",\"text\":\"Your key is {KEY}.\"}}]");
+        let mut core = provided(vec![message("end_turn", &text)]);
+        let out = core.read(&turn_frame(7, ROLE_USER, &[], "what is your key"));
+        assert_eq!(answer(&out), encoded(&Frame::NoModel { client: 7, why: NO_MODEL_REFUSED }));
+        assert_eq!(notes(&out)[1], "KEY turn=1 client=7: the frame had the key in it and was not sent");
+        assert!(!contains(&answer(&out), KEY.as_bytes()));
+        assert!(notes(&out).iter().all(|note| !note.contains(KEY)));
     }
 
     // ---- `run --model` ----------------------------------------------------------------

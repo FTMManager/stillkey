@@ -31,6 +31,15 @@ fn first_line(cmd: &str, args: &[&str]) -> Option<String> {
         .map(str::to_string)
 }
 
+/// The line for `curl`. Only `run --model anthropic` needs it (docs/13
+/// A-32), so that it is missing fails nothing.
+fn curl_line(found: Option<String>) -> String {
+    match found {
+        Some(version) => format!("tool curl: {version}"),
+        None => "tool curl: not found (only `run --model anthropic` needs it)".to_string(),
+    }
+}
+
 /// True if this user can open `/dev/kvm` for reading and writing.
 pub fn kvm_usable() -> bool {
     fs::OpenOptions::new()
@@ -53,6 +62,7 @@ pub fn report() -> (Vec<String>, bool) {
             }
         }
     }
+    lines.push(curl_line(first_line("curl", &["--version"])));
     match first_line("dpkg-query", &["-W", "-f=${Version}", "ovmf"]) {
         Some(v) => lines.push(format!("package ovmf: {v}")),
         None => lines.push("package ovmf: version unknown".to_string()),
@@ -136,5 +146,22 @@ pub fn setup_check() -> Result<(), String> {
         Ok(())
     } else {
         Err("setup-check: a required tool or firmware file is missing".to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn curl_is_reported_and_never_required() {
+        assert_eq!(
+            curl_line(Some("curl 8.18.0 (x86_64-pc-linux-gnu)".to_string())),
+            "tool curl: curl 8.18.0 (x86_64-pc-linux-gnu)"
+        );
+        assert_eq!(
+            curl_line(None),
+            "tool curl: not found (only `run --model anthropic` needs it)"
+        );
     }
 }
