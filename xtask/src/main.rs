@@ -33,6 +33,7 @@ usage: cargo xtask <command>
   font
   image  [--release] [--cmdline \"<boot options>\"]
   run    [--release] [--accel kvm|tcg] [--cmdline \"<boot options>\"] [--gui] [--gdb] [--monitor] [--trace]
+         [--model scripted:<file>|anthropic]
   test   <m1-unit|m1-repro|m1-screen|m1-boot|m1-panic|m1-pge|m1-reject|m1-serial|m1-stalekey|m1|m2-unit|m2-repro|m2-screen|m2-hello|m2-crash|m2-preempt|m2-prober|m2-kwrite|m2-kexec|m2-badfs|m2|
           m3-unit|m3-grant|m3-dup|m3-prober|m3-brokerkill|m3-brokerloop|m3-table|m3-initexit|m3-shell|m3-frames|m3|
           m4-unit|m4-nokbd|m4-walk|m4-contrast|m4-debug|m4-twogrants|m4-imposter|m4-wbprobe|m4-desktopkill|
@@ -52,6 +53,7 @@ struct Args {
     gdb: bool,
     monitor: bool,
     trace: bool,
+    model: Option<String>,
 }
 
 fn parse(raw: &[String]) -> Result<Args, String> {
@@ -67,6 +69,7 @@ fn parse(raw: &[String]) -> Result<Args, String> {
             "--trace" => args.trace = true,
             "--accel" => args.accel = Some(Accel::parse(&value("--accel")?)?),
             "--cmdline" => args.cmdline = Some(value("--cmdline")?),
+            "--model" => args.model = Some(value("--model")?),
             "--timeout" => {
                 args.timeout =
                     Some(value("--timeout")?.parse().map_err(|_| "--timeout needs seconds")?)
@@ -91,6 +94,11 @@ fn run_interactive(args: &Args) -> Result<(), String> {
     if let Some(text) = &args.cmdline {
         image::check_cmdline(text)?;
     }
+    // The model's script is read before anything is built.
+    let model = match &args.model {
+        Some(arg) => Some(link::Model::of(arg)?.core()?),
+        None => None,
+    };
     let art = build::build(args.release)?;
     let dir = util::cache_dir().join("run");
     image::make(&dir, &art, args.cmdline.as_deref(), true)?;
@@ -98,6 +106,16 @@ fn run_interactive(args: &Args) -> Result<(), String> {
     if args.gdb {
         println!("QEMU is stopped and waits for: gdb build/artifacts/{}/KERNEL.ELF -x tools/gdb/kernel.gdb", art.profile);
     }
+    // With a model the machine has the link, and the bridge answers on it (docs/13 section 9.8).
+    let mut bridge = match model {
+        Some((core, names)) => {
+            let bridge = link::Bridge::start(link::open(&dir)?, core);
+            // No walk releases a name here: nothing is held.
+            names.iter().for_each(|name| bridge.release(name));
+            Some(bridge)
+        }
+        None => None,
+    };
     let status = qemu::run(&Vm {
         dir: &dir,
         accel,
@@ -108,16 +126,22 @@ fn run_interactive(args: &Args) -> Result<(), String> {
         trace: args.trace,
         gdb: args.gdb,
         keyboard: true,
-        link: false,
+        link: bridge.is_some(),
     })?;
+    let ended = bridge.as_mut().map(link::Bridge::end);
     let keep = util::workspace_root().join("build").join("run");
     fs::create_dir_all(&keep).map_err(|e| e.to_string())?;
-    for file in ["qemu.log", "serial.log"] {
+    for file in ["qemu.log", "serial.log", "link.log"] {
         let _ = fs::copy(dir.join(file), keep.join(file));
     }
     let _ = fs::copy(&art.loader, keep.join("BOOTX64.EFI"));
     let _ = fs::copy(&art.kernel, keep.join("KERNEL.ELF"));
     println!("\nRESULT run accel={} status={status} logs={}", accel.as_str(), keep.display());
+    match ended {
+        Some(Ok(end)) => println!("RESULT link {end}"),
+        Some(Err(why)) => println!("RESULT link failed: {why}"),
+        None => {}
+    }
     Ok(())
 }
 
