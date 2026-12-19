@@ -8,7 +8,9 @@
 //! welcome text at once and shows that it waits for the answer. When the
 //! answer is there it shows the start of the text, or says that it has none.
 //! `2` asks for a second text, `R` reads again every text it holds, and
-//! `Ctrl+Shift+X` writes to address 0.
+//! `Ctrl+Shift+X` writes to address 0. It publishes the outline of what its
+//! window shows (docs/13 section 8.8), and prints a line for a key that a
+//! program typed in it.
 
 #![no_std]
 #![no_main]
@@ -17,8 +19,8 @@ use core::arch::asm;
 
 use libstill::abi::keys::{ALT, CTRL, SHIFT, STATE_DOWN};
 use libstill::abi::msg::{
-    EVENT_KILL_BROKER, EVENT_REVOKE_WELCOME, LAUNCH_SELF_TEST, LAUNCH_WINDOW, MAX_MESSAGE, Msg, SCENARIO_M3_BROKERKILL,
-    SCENARIO_M3_BROKERLOOP, SCENARIO_M3_DUP,
+    EVENT_KILL_BROKER, EVENT_REVOKE_WELCOME, LAUNCH_MODEL, LAUNCH_SELF_TEST, LAUNCH_WINDOW, MAX_MESSAGE, Msg,
+    SCENARIO_M3_BROKERKILL, SCENARIO_M3_BROKERLOOP, SCENARIO_M3_DUP,
 };
 use libstill::abi::rights::{DUPLICATE, READ, TRANSFER, WRITE};
 use libstill::abi::{
@@ -32,6 +34,7 @@ use libstill::{
 use sha2::{Digest, Sha256};
 use sk_ui::Canvas;
 use sk_ui::font::Size;
+use sk_ui::outline::{Kind, OUTLINE_MAX, Outline};
 use sk_ui::tokens::{Theme, Token};
 use sk_ui::widgets::PADDING;
 
@@ -430,6 +433,8 @@ fn show(request: u32) -> ! {
 const SHOWN: usize = 1024;
 /// The rows from one line of text to the next.
 const LINE: u32 = 24;
+/// The row of the first line under the heading.
+const FIRST_LINE: u32 = PADDING + 28;
 
 /// What the window says of a text.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -513,6 +518,57 @@ impl Doc {
             }
         }
     }
+
+    /// What the window says of the text under its path: the start of the
+    /// text, or the sentence that says why there is none. `None` for a text
+    /// Notes has not asked for.
+    fn says(&self) -> Option<(Token, &[u8])> {
+        match self.shows {
+            Shows::Nothing => None,
+            Shows::Waiting => Some((Token::Muted, b"Waiting for an answer")),
+            Shows::Refused => Some((Token::Muted, b"This text was not shared with Notes")),
+            Shows::Unreadable => Some((Token::Muted, b"This text can no longer be read")),
+            Shows::Text => Some((Token::Text, &self.text[..self.len])),
+        }
+    }
+}
+
+/// A row of the window under its heading.
+enum Row<'a> {
+    /// The path of a text Notes asked for.
+    Path(&'a str),
+    /// A line of what the window says of the text at this path.
+    Line(&'a str, Token, &'a [u8]),
+}
+
+/// The rows a surface of this height shows, each with where it begins: for
+/// each text Notes asked for its path, then the lines of its start or the
+/// sentence that says why there is none. What the window draws and what its
+/// outline says are both made from this.
+fn rows(docs: &[Doc], height: u32) -> impl Iterator<Item = (u32, Row<'_>)> {
+    let all = docs.iter().filter_map(|doc| Some((doc.path(), doc.says()?))).flat_map(|(path, (token, says))| {
+        let lines = says.split(|&byte| byte == b'\n').map(|line| line.strip_suffix(b"\r").unwrap_or(line));
+        core::iter::once(Row::Path(path)).chain(lines.map(move |line| Row::Line(path, token, line)))
+    });
+    let tops = (0u32..).map(|row| FIRST_LINE.saturating_add(row.saturating_mul(LINE)));
+    tops.zip(all).take_while(move |(top, _)| top.saturating_add(Size::Body.height()) <= height)
+}
+
+/// Writes the outline of what a surface of this height shows (docs/13
+/// section 8.8) and gives its length: the heading, and a control for each
+/// line under a path, with that path as its label. A line with nothing in
+/// it is no control.
+fn outline(docs: &[Doc], height: u32, out: &mut [u8]) -> usize {
+    let mut outline = Outline::new(out);
+    outline.add(Kind::Heading, b"Notes", b"", false);
+    for (_, row) in rows(docs, height) {
+        if let Row::Line(path, _, line) = row
+            && !line.is_empty()
+        {
+            outline.add(Kind::Text, path.as_bytes(), line, false);
+        }
+    }
+    outline.finish()
 }
 
 /// Writes to address 0, where no program has a page: the kernel ends Notes.
@@ -530,28 +586,12 @@ fn draw(surface: &mut Surface, theme: Theme, docs: &[Doc]) {
     };
     canvas.fill(canvas.bounds(), theme.rgb(Token::Base));
     canvas.text(PADDING, PADDING, Size::Heading, theme.rgb(Token::Text), "Notes");
-    let mut y = PADDING + 28;
-    // A line of text at `y`, when the window has the rows for it.
-    let mut put = |y: &mut u32, token: Token, line: &str| {
-        if y.saturating_add(Size::Body.height()) <= height {
-            canvas.text(PADDING, *y, Size::Body, theme.rgb(token), line);
-        }
-        *y = y.saturating_add(LINE);
-    };
-    for doc in docs.iter().filter(|doc| doc.shows != Shows::Nothing) {
-        put(&mut y, Token::Text2, doc.path());
-        match doc.shows {
-            Shows::Nothing => {}
-            Shows::Waiting => put(&mut y, Token::Muted, "Waiting for an answer"),
-            Shows::Refused => put(&mut y, Token::Muted, "This text was not shared with Notes"),
-            Shows::Unreadable => put(&mut y, Token::Muted, "This text can no longer be read"),
-            Shows::Text => {
-                for line in doc.text[..doc.len].split(|&byte| byte == b'\n') {
-                    let line = line.strip_suffix(b"\r").unwrap_or(line);
-                    put(&mut y, Token::Text, core::str::from_utf8(line).unwrap_or("?"));
-                }
-            }
-        }
+    for (top, row) in rows(docs, height) {
+        let (token, line) = match row {
+            Row::Path(path) => (Token::Text2, path),
+            Row::Line(_, token, line) => (token, core::str::from_utf8(line).unwrap_or("?")),
+        };
+        canvas.text(PADDING, top, Size::Body, theme.rgb(token), line);
     }
 }
 
@@ -602,7 +642,10 @@ fn windowed(request: Option<u32>, mut window: Window) -> ! {
                     contrast = now;
                     stale = true;
                 }
-                Event::Key { key, mods, state: STATE_DOWN } => {
+                Event::Key { key, mods, state: STATE_DOWN, injected } => {
+                    if injected {
+                        out!("NOTES key={key} mods={mods} injected=1");
+                    }
                     let letter = u8::try_from(key).map_or(0, |byte| byte.to_ascii_lowercase());
                     match (letter, mods & (SHIFT | CTRL | ALT)) {
                         (b'x', chord) if chord == (SHIFT | CTRL) => fault(),
@@ -634,6 +677,10 @@ fn windowed(request: Option<u32>, mut window: Window) -> ! {
             if let Ok(seq) = window.present(0, 0, width, height) {
                 out!("NOTES shown seq={seq}");
             }
+            // What the surface shows has changed, and so has its outline.
+            let mut text = [0u8; OUTLINE_MAX];
+            let len = outline(&docs, height, &mut text);
+            let _ = window.outline(&text[..len]);
         }
     }
     // Without `desktop` there is nobody to show anything to.
@@ -646,7 +693,10 @@ fn main() -> i32 {
     // The launch message, and with it this app's end of a request channel
     // and, beside the desktop, its end of a window channel: the last handle.
     let mut bytes = [0u8; MAX_MESSAGE];
-    let mut handles = [0u32; 2];
+    // There is room for a third, which only a program declared Outside is
+    // sent: a model channel (docs/13 section 9.1). The launch line says that
+    // none came.
+    let mut handles = [0u32; 3];
     let (scenario, flags, count) = match recv(BOOTSTRAP, &mut bytes, &mut handles) {
         Ok((Some(Msg::Launch { scenario, flags, .. }), count)) => (scenario, flags, count),
         _ => {
@@ -666,6 +716,9 @@ fn main() -> i32 {
         };
     }
     if let Some(window) = window {
+        // Only beside the desktop: without a window the lines of Notes are
+        // those of docs/11 section 9 and no other.
+        out!("NOTES launch handles={count} model={}", u32::from(flags & LAUNCH_MODEL != 0));
         windowed(request, window);
     }
     match request {

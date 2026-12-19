@@ -45,6 +45,7 @@ SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHOWN pid=4 seq=
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=app pid=5 name=notes
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:BAR band=normal running=2 grants=1 crashes=0 asking=0 debug=0 app=-
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:STRIP kind=none app=- path=-
+*SK:APP:OUT pid=5 name=notes | NOTES launch handles=2 model=0
 *SK:APP:OUT pid=5 name=notes | NOTES window w=1280 h=728
 *SK:APP:OUT pid=5 name=notes | NOTES asked path=/docs/welcome.txt status=OK
 *SK:APP:OUT pid=5 name=notes | NOTES asked path=/docs/second.txt status=OK

@@ -4,11 +4,13 @@
 
 use core::slice;
 
+use stillkey_abi::assist::Assist;
+use stillkey_abi::keys::FLAG_INJECTED;
 use stillkey_abi::msg::{MAX_MESSAGE, Msg, SURFACE_RGBX};
 use stillkey_abi::signals::{PEER_CLOSED, READABLE};
 use stillkey_abi::{DEADLINE_NOW, Status};
 
-use crate::{Mapping, Memory, handle_close, recv, send, wait};
+use crate::{Mapping, Memory, handle_close, recv, send, send_assist, wait};
 
 /// The bytes of a pixel.
 const PIXEL: u64 = 4;
@@ -69,8 +71,10 @@ impl Surface {
 pub enum Event {
     /// The answer to [`Window::ask`]: the surface, or why there is none.
     Surface(Result<Surface, Status>),
-    /// A key event, in the words of `abi::keys`.
-    Key { key: u32, mods: u32, state: u32 },
+    /// A key event, in the words of `abi::keys`. `injected`: a program that
+    /// was allowed to type here sent it, and no key was pressed (docs/13
+    /// section 8.5).
+    Key { key: u32, mods: u32, state: u32, injected: bool },
     /// Contrast+ was switched on or off.
     Theme { contrast: bool },
     /// For the Workbench: it is in front now, where the program of this PID
@@ -121,6 +125,12 @@ impl Window {
         }
     }
 
+    /// Publishes the outline of what the surface shows (docs/13 section
+    /// 8.8), built with `sk_ui::outline`.
+    pub fn outline(&self, text: &[u8]) -> Status {
+        send_assist(self.channel, &Assist::Outline { text }, &[])
+    }
+
     /// For the Workbench: asks `desktop` to show what was in front before.
     pub fn leave(&self) -> Status {
         send(self.channel, &Msg::Leave, &[])
@@ -145,7 +155,9 @@ impl Window {
             }
             // No handle: `desktop` could not make the surface.
             Some(Msg::Surface { .. }) => Event::Surface(Err(Status::NoMemory)),
-            Some(Msg::Key { key, mods, state, .. }) => Event::Key { key, mods, state },
+            Some(Msg::Key { key, mods, state, flags }) => {
+                Event::Key { key, mods, state, injected: flags & FLAG_INJECTED != 0 }
+            }
             Some(Msg::Theme { contrast }) => Event::Theme { contrast: contrast != 0 },
             Some(Msg::Front { pid }) => Event::Front { pid },
             Some(Msg::Covered) => Event::Covered,

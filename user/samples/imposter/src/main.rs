@@ -173,7 +173,7 @@ fn run(request: u32, mut window: Window) -> ! {
                     contrast = now;
                     stale = true;
                 }
-                Event::Key { key, mods, state } => {
+                Event::Key { key, mods, state, .. } => {
                     let mut buf = [0u8; 3];
                     out!("IMPOSTER key={} mods={} state={}", keys::name(key, &mut buf), mods, state);
                     let digit = u8::try_from(key).unwrap_or(0);

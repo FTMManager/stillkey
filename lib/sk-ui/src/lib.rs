@@ -2,7 +2,8 @@
 //! with a window draw with. Tokens in two themes, a canvas over RGBX8888
 //! bytes with a clip, flat fills, the panel gradient, text in three sizes,
 //! icons, a copy from another picture, and the copy to a framebuffer in that
-//! framebuffer's own format.
+//! framebuffer's own format. Beside them the outline: the text a program
+//! publishes of what its surface shows (docs/13 section 8.8).
 //!
 //! Pure code over byte slices, tested on the host. Nothing here panics on
 //! any rectangle, any size or any text.
@@ -15,6 +16,7 @@ pub mod font;
 #[rustfmt::skip]
 pub mod fonts;
 pub mod icons;
+pub mod outline;
 pub mod tokens;
 pub mod widgets;
 

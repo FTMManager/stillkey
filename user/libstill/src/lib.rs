@@ -12,6 +12,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 pub mod window;
 
 pub use stillkey_abi as abi;
+use stillkey_abi::assist::{Assist, LARGE_MESSAGE};
 use stillkey_abi::diag::{AuditNote, FileStat};
 use stillkey_abi::msg::{MAX_MESSAGE, Msg};
 use stillkey_abi::{
@@ -337,6 +338,38 @@ pub fn recv<'a>(
 /// Sends one message of docs/11 section 8.11 with the handles of `items`.
 pub fn send(channel: u32, msg: &Msg, items: &[HandleItem]) -> Status {
     let mut bytes = [0u8; MAX_MESSAGE];
+    match msg.encode(&mut bytes) {
+        Some(len) => channel_write(channel, &bytes[..len], items),
+        None => Status::InvalidArgs,
+    }
+}
+
+/// A message of docs/11 section 8.11, or one of the assistant's (docs/13
+/// section 8.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Message<'a> {
+    Msg(Msg<'a>),
+    Assist(Assist<'a>),
+}
+
+/// [`recv`] on a channel that carries the assistant's messages as well. Three
+/// of those can be longer than `MAX_MESSAGE`, and `buf` has the room for
+/// them; every other message keeps its limit.
+pub fn recv_large<'a>(
+    channel: u32,
+    buf: &'a mut [u8; LARGE_MESSAGE],
+    handles: &mut [u32],
+) -> Result<(Option<Message<'a>>, usize), ReadFailed> {
+    let (len, count) = channel_read(channel, buf, handles)?;
+    let whole: &'a [u8] = buf;
+    let bytes = &whole[..len];
+    let msg = Msg::decode(bytes).map(Message::Msg).or_else(|| Assist::decode(bytes).map(Message::Assist));
+    Ok((msg, count))
+}
+
+/// Sends one message of docs/13 section 8.3 with the handles of `items`.
+pub fn send_assist(channel: u32, msg: &Assist, items: &[HandleItem]) -> Status {
+    let mut bytes = [0u8; LARGE_MESSAGE];
     match msg.encode(&mut bytes) {
         Some(len) => channel_write(channel, &bytes[..len], items),
         None => Status::InvalidArgs,

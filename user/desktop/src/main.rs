@@ -9,6 +9,7 @@
 
 use core::{ptr, slice};
 
+use libstill::abi::assist::LARGE_MESSAGE;
 use libstill::abi::diag::{
     CrashRecord, GRANT_ACTIVE, GrantRecord, KIND_CRASHES, KIND_GRANTS, KIND_PROCESSES, KIND_SCREEN, KIND_TOTALS,
     ProcessRecord, SCREEN_BGRX, SCREEN_RGBX, STATE_CRASHED, ScreenRecord, Totals, text_of,
@@ -18,8 +19,8 @@ use libstill::abi::rights::{MAP, READ, WRITE};
 use libstill::abi::signals::{PEER_CLOSED, READABLE};
 use libstill::abi::{DEADLINE_NOW, FIRST_HANDLE, HandleItem, Status, WaitItem};
 use libstill::{
-    Mapping, Memory, StaticCell, alloc_bytes, clock, debug_write, diag_read, handle_close, input_read, out, recv, send,
-    wait, wait_many,
+    Mapping, Memory, Message, StaticCell, alloc_bytes, clock, debug_write, diag_read, handle_close, input_read, out,
+    recv, recv_large, send, wait, wait_many,
 };
 use sk_desk::copies::Copies;
 use sk_desk::desk::{Bar, Desk, Effect};
@@ -456,9 +457,11 @@ impl Desktop {
                 // Nothing waits.
                 Err(_) => return,
             }
-            let mut bytes = [0u8; MAX_MESSAGE];
+            // With the room for an outline, the one message of a program
+            // that can be longer than the others (docs/13 section 8.8).
+            let mut bytes = [0u8; LARGE_MESSAGE];
             let mut handles = [0u32; 1];
-            let Ok((msg, came)) = recv(channel, &mut bytes, &mut handles) else {
+            let Ok((msg, came)) = recv_large(channel, &mut bytes, &mut handles) else {
                 // A message that cannot be taken: the channel is of no more
                 // use.
                 return self.gone(slot);
@@ -466,16 +469,17 @@ impl Desktop {
             // No message of a program brings a handle.
             handles[..came].iter().for_each(|&handle| _ = handle_close(handle));
             match msg {
-                Some(Msg::CreateSurface) => self.created(slot),
-                Some(Msg::Present { x, y, width, height, seq }) => {
+                Some(Message::Msg(Msg::CreateSurface)) => self.created(slot),
+                Some(Message::Msg(Msg::Present { x, y, width, height, seq })) => {
                     self.presented(slot, Rect::new(x, y, width, height), seq)
                 }
-                Some(Msg::Leave) => {
+                Some(Message::Msg(Msg::Leave)) => {
                     self.desk.leave(pid);
                     self.sync_bench();
                     // What the Workbench did may have changed the counts.
                     self.stale = true;
                 }
+                // An outline is taken and dropped: nothing reads one yet.
                 _ => {}
             }
         }

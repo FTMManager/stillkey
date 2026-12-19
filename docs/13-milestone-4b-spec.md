@@ -311,9 +311,9 @@ No line has the text of a key that a person typed, of an outline, or of a turn.
 
 with the kinds `heading`, `text`, `field`, `button` and `item`. A quote, a backslash and every byte outside printable ASCII are written `\xNN`. A `field` never has its value written: what a person types is in no outline. The builder stops at the last whole line that fits 4,096 bytes and ends the text with the line `cut` when it left something out.
 
-A program sends its outline with `Window::outline` whenever what its surface shows has changed. `desktop` keeps the newest of each window, at most 4,096 bytes; one that is longer or is no text of this form is dropped and the one before stays.
+A program sends its outline with `Window::outline` whenever what its surface shows has changed. `desktop` keeps the newest of each window, at most 4,096 bytes; one that is longer or is no text of this form is dropped and the one before stays. A `field` with a value is no text of this form, and neither is a line `cut` that is not the last (`sk_ui::outline::valid`).
 
-Notes publishes `heading "Notes" ""` and, for each text it asked for, `text "<path>" "<what the window says>"`: each line of the text it shows, or the sentence that says why there is none.
+Notes publishes `heading "Notes" ""` and, for each text it asked for, `text "<path>" "<what the window says>"`: each line of the text it shows, or the sentence that says why there is none. A line with nothing in it has no control, and neither has a line below the last row of the window.
 
 ### 8.9 Diagnostics
 
@@ -333,7 +333,7 @@ The Workbench names a delegation from `action` and `target` ("Type in Notes") an
 
 - The kernel's message has five or six handles (section 7). `init` keeps the `Link` (D-A-11).
 - **Starting an Outside program** (the desktop asks for the Assistant's row; the hostile scenario's own start of `assist-probe`): when no `modeld` runs and it was not given up, `init` starts `bin/modeld` first, with a duplicate of the `Link` as the one handle of its launch message. Then it makes a model channel, sends `modeld` the serving end with `NewClient`, and starts the program with three handles, in this order: its request channel, its model channel, its window channel; the launch flags have `LAUNCH_MODEL`. When `modeld` could not be started the program gets no model channel and no flag.
-- A program whose row does not declare Outside never gets a model channel. Notes prints `NOTES launch handles=<n> model=<0 or 1>` at its start, which criterion 34 reads.
+- A program whose row does not declare Outside never gets a model channel. Beside the desktop Notes prints `NOTES launch handles=<n> model=<0 or 1>` at its start, which criterion 34 reads; without a window it does not, since its lines there are listed whole in [11 §9](11-milestone-3-spec.md).
 - **`modeld` ended:** a new one is started, at most five times a boot, and every Outside program that runs is sent a new model channel with `NewChannels`. It is started at once while an Outside program runs, and else before the next start of one, so that no `modeld` waits without a client and `sysprobe` in its role is not started again. Every start after the first counts as one of the five; a start that fails counts nothing. After the fifth, `init` prints `SK:INIT:MODELD_LOST restarts=5`, and the programs find their model channels closed. `init` goes on. `sk_init::Modeld` decides this and has host tests.
 - **`EndProcess` from `desktop`** (section 8.3). The same message from the Workbench keeps the name `workbench`.
 - **Rows:** `m4-assist`, `m4-assist-hostile` and `m4-assist-nolink` start what `m4` starts. Under `m4-assist-hostile` `init` starts `assist-probe` when the desktop is ready, as it starts the imposter under `m4-imposter`, and takes the test event `EVENT_KILL_MODELD` from it, which has `modeld` ended in `init`'s name. `m4-chgrant` and `m4-link` start `bin/sysprobe` and nothing else, the second in the role of `modeld`, so that it is handed the `Link`. These rows are data in `init`'s table; no line of `init` asks which scenario runs, beyond the hooks stage 4a has.

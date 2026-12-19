@@ -292,7 +292,7 @@ impl Workbench {
                 None => self.failed("surface", Status::InvalidArgs),
             },
             Event::Surface(Err(status)) => self.failed("surface", status),
-            Event::Key { key, mods, state } => match self.bench.key(KeyEvent { key, mods, state }) {
+            Event::Key { key, mods, state, .. } => match self.bench.key(KeyEvent { key, mods, state }) {
                 Act::Nothing => {}
                 // The next key acts on what is there now.
                 Act::Changed => self.look(),
