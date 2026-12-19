@@ -157,6 +157,7 @@ name = "modeld"
 version = "0.1.0"
 dependencies = [
  "libstill",
+ "sk-assist",
 ]
 
 [[package]]
@@ -238,6 +239,13 @@ version = "0.1.0"
 dependencies = [
  "libstill",
  "sk-broker",
+]
+
+[[package]]
+name = "sk-assist"
+version = "0.1.0"
+dependencies = [
+ "stillkey-abi",
 ]
 
 [[package]]

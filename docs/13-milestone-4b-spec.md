@@ -473,7 +473,7 @@ A System program for tests, in no registry row. It acts on the scenario number o
 
 ## 10. Acceptance tests
 
-`cargo xtask test m4` runs, after the scenarios of stage 4a, `m4-chgrant`, `m4-link`, `m4-assist`, `m4-assist-hostile` and `m4-assist-nolink`; `m4-unit` runs the new host tests with the old. `test all` then has 82 results. Keys come from QEMU's monitor and every wait is for a line of the guest (D-W-12). A key that must fall into a sheet's guard is written to the monitor in the same write as the key that makes the sheet appear, and that key is always one whose effect needs nothing from the host: the `Enter` that brings the asking app to the front.
+`cargo xtask test m4` runs, after the scenarios of stage 4a, `m4-chgrant`, `m4-link`, `m4-assist`, `m4-assist-hostile` and `m4-assist-nolink`; `m4-unit` runs the new host tests with the old. `test all` then has 83 results: the three scenarios, and the host tests of the new crate `sk-assist`. Keys come from QEMU's monitor and every wait is for a line of the guest (D-W-12). A key that must fall into a sheet's guard is written to the monitor in the same write as the key that makes the sheet appear, and that key is always one whose effect needs nothing from the host: the `Enter` that brings the asking app to the front.
 
 PIDs: `init` 1, `permd` 2, `desktop` 3, the Workbench 4. In `m4-assist`: Ticker 5, `modeld` 6, the Assistant 7, Notes 8. In `m4-assist-hostile`: `modeld` 5, `assist-probe` 6, Ticker 7, Notes 8, the Assistant 9.
 

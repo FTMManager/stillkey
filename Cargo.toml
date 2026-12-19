@@ -3,7 +3,7 @@ resolver = "3"
 members = [
     "xtask", "boot/bootinfo", "boot/loader", "kernel",
     "lib/sk-elf", "lib/sk-serial", "lib/abi", "lib/sk-bootfs", "lib/sk-kcore", "lib/sk-broker",
-    "lib/sk-init",
+    "lib/sk-init", "lib/sk-assist",
     "lib/sk-ui", "lib/sk-desk",
     "user/libstill", "user/init", "user/permd", "user/shell", "user/desktop", "user/workbench",
     "user/modeld", "user/assistant",
@@ -29,6 +29,7 @@ sk-bootfs = { path = "lib/sk-bootfs" }
 sk-kcore = { path = "lib/sk-kcore" }
 sk-broker = { path = "lib/sk-broker" }
 sk-init = { path = "lib/sk-init" }
+sk-assist = { path = "lib/sk-assist" }
 sk-ui = { path = "lib/sk-ui" }
 sk-desk = { path = "lib/sk-desk" }
 libstill = { path = "user/libstill" }

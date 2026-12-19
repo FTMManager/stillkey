@@ -397,7 +397,7 @@ fn m3_unit(o: &TestOpts) -> Result<Artifacts, String> {
 
 /// The crates whose host tests `m4-unit` runs: every crate of the workspace
 /// that has any (docs/12 section 10).
-const M4_CRATES: [&str; 10] = [
+const M4_CRATES: [&str; 11] = [
     "stillkey-abi",
     "sk-bootfs",
     "sk-kcore",
@@ -405,6 +405,7 @@ const M4_CRATES: [&str; 10] = [
     "sk-elf",
     "stillkey-bootinfo",
     "sk-init",
+    "sk-assist",
     "sk-ui",
     "sk-desk",
     "xtask",

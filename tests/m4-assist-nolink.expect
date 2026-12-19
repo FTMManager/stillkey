@@ -94,7 +94,7 @@ SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=workbench pid=4 name=workb
 *SK:KERNEL:REAPED pid=7 frames=
 *SK:KERNEL:SPAWN pid=8 name=modeld class=System handles=1
 *SK:KERNEL:SPAWN pid=9 name=assistant class=App handles=1
-*SK:APP:OUT pid=8 name=modeld | SK:MODELD:START handles=1
+*SK:APP:OUT pid=8 name=modeld | SK:MODELD:LINK state=down reason=absent
 *SK:APP:OUT pid=9 name=assistant | ASSISTANT launch handles=3 model=1 window=1
 !PANIC
 !SK:PERMD:POLICY
