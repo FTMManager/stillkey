@@ -23,7 +23,7 @@ fn call_numbers_are_0_to_9_in_the_documented_order() {
 
 #[test]
 fn milestone_3_calls_and_version() {
-    assert_eq!(ABI_VERSION, 4);
+    assert_eq!(ABI_VERSION, 5);
     let calls = [
         (SYS_HANDLE_DUPLICATE, 10),
         (SYS_CHANNEL_CREATE, 11),
@@ -114,7 +114,7 @@ fn signals_deadlines_and_message_limits() {
     assert_eq!((DEADLINE_NOW, DEADLINE_NEVER), (0, u64::MAX));
     assert_eq!((MESSAGE_MAX_BYTES, MESSAGE_MAX_HANDLES), (65_536, 16));
     assert_eq!((QUEUE_MAX_MESSAGES, QUEUE_MAX_BYTES), (64, 262_144));
-    assert_eq!((FILE_READ_MAX, WAIT_MANY_MAX, HANDLE_PAGE_SLOTS), (65_536, 16, 256));
+    assert_eq!((FILE_READ_MAX, WAIT_MANY_MAX, HANDLE_PAGE_SLOTS), (65_536, 32, 256));
     assert_eq!((MAX_HANDLES_APP, MAX_HANDLES_SYSTEM), (256, 4096));
     assert_eq!((CONSOLE_RING, SHELL_LINE_MAX), (256, 64));
 }
@@ -156,13 +156,13 @@ fn actors_actions_and_reasons_have_their_codes_and_names() {
         assert_eq!(code, want);
         assert_eq!(actor::name(code), Some(name));
     }
-    for unknown in [0, 7, 15, 20, u32::MAX] {
+    for unknown in [0, 9, 15, 20, u32::MAX] {
         assert_eq!(actor::name(unknown), None);
     }
     assert!(actor::is_policy(16) && actor::is_policy(19));
     assert!(!actor::is_policy(15) && !actor::is_policy(20) && !actor::is_policy(actor::SHELL));
 
-    assert_eq!((action::READ, action::name(1), action::name(0), action::name(2)), (1, Some("read"), None, None));
+    assert_eq!((action::READ, action::name(1), action::name(0), action::name(6)), (1, Some("read"), None, None));
 
     let reasons = [
         (reason::NONE, 0, ""),
@@ -177,7 +177,7 @@ fn actors_actions_and_reasons_have_their_codes_and_names() {
         assert_eq!(code, want);
         assert_eq!(reason::name(code), Some(name));
     }
-    assert_eq!(reason::name(7), None);
+    assert_eq!(reason::name(9), None);
 }
 
 #[test]

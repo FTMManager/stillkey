@@ -65,6 +65,9 @@ fn grant(id: u64, pid: u64, state: u32, revoked_ms: u64, path: &str) -> GrantRec
         rights: 1,
         actor: stillkey_abi::actor::PROMPT,
         handles: 1,
+        uses: 0,
+        action: 1,
+        target: 0,
         label: field(&format!("read {path}")),
     }
 }

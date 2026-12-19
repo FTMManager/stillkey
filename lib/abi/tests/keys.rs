@@ -72,13 +72,13 @@ fn every_key_has_a_name_without_a_space() {
 }
 
 #[test]
-fn the_registry_is_the_five_rows_of_the_specification() {
+fn the_registry_is_the_seven_rows_of_the_specification() {
     let names: Vec<&str> = REGISTRY.iter().map(|row| row.name).collect();
-    assert_eq!(names, ["Notes", "Ticker", "Faulter", "Workbench", "Imposter"]);
+    assert_eq!(names, ["Notes", "Ticker", "Faulter", "Workbench", "Imposter", "Assistant", "Assist probe"]);
     let listed: Vec<bool> = REGISTRY.iter().map(|row| row.listed).collect();
-    assert_eq!(listed, [true, true, true, true, false]);
+    assert_eq!(listed, [true, true, true, true, false, true, false]);
     let system: Vec<bool> = REGISTRY.iter().map(|row| row.system).collect();
-    assert_eq!(system, [false, false, false, true, false]);
+    assert_eq!(system, [false, false, false, true, false, false, false]);
     let about: Vec<&str> = REGISTRY.iter().map(|row| row.about).take(4).collect();
     assert_eq!(
         about,
@@ -96,14 +96,14 @@ fn the_registry_is_the_five_rows_of_the_specification() {
         assert_eq!(launcher::row_of_image(row.image.as_bytes()), Some(index as u32));
         assert_eq!(launcher::row(index as u32), Some(row));
     }
-    assert_eq!(launcher::row(5), None);
+    assert_eq!(launcher::row(7), None);
     assert_eq!(launcher::row_of_image(b"bin/shell"), None);
     assert_eq!(launcher::row_of_image(b""), None);
 }
 
 #[test]
 fn what_the_desktop_may_ask_for_is_listed_and_of_class_app() {
-    let startable: Vec<bool> = (0..6).map(launcher::startable).collect();
-    assert_eq!(startable, [true, true, true, false, false, false]);
+    let startable: Vec<bool> = (0..8).map(launcher::startable).collect();
+    assert_eq!(startable, [true, true, true, false, false, true, false, false]);
     assert!(!launcher::startable(u32::MAX));
 }

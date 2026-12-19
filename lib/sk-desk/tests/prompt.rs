@@ -57,9 +57,11 @@ fn a_request_a_sheet_could_not_show_as_it_is_is_none() {
     for path in bad {
         assert_eq!(Request::of(1, 5, 4, READ, path), None, "{path:?}");
     }
-    // An action that has no word.
-    assert_eq!(Request::of(1, 5, 4, 0, WELCOME), None);
-    assert_eq!(Request::of(1, 5, 4, 2, WELCOME), None);
+    // An action that has no word, and the four whose target is an app: a
+    // sheet of one request asks about a file.
+    for action in [0, 2, 3, 4, 5, 6, 0x10] {
+        assert_eq!(Request::of(1, 5, 4, action, WELCOME), None, "{action}");
+    }
 }
 
 #[test]

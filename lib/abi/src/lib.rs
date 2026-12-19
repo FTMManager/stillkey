@@ -9,8 +9,8 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-/// The interface of Milestone 3: calls 0-22, 26 and 27 (docs/11 section 4).
-pub const ABI_VERSION: u64 = 4;
+/// The interface of stage 4b: calls 0 to 30 (docs/13 section 4).
+pub const ABI_VERSION: u64 = 5;
 
 pub const SYS_ABI_VERSION: u64 = 0;
 pub const SYS_DEBUG_WRITE: u64 = 1;
@@ -41,6 +41,8 @@ pub const SYS_INPUT_READ: u64 = 25;
 pub const SYS_WAIT_MANY: u64 = 26;
 pub const SYS_CONSOLE_READ: u64 = 27;
 pub const SYS_MEMORY_UNMAP: u64 = 28;
+pub const SYS_LINK_READ: u64 = 29;
+pub const SYS_LINK_WRITE: u64 = 30;
 
 /// Status codes (docs/04 section 3). A failing call returns `-(code)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,9 +118,11 @@ impl Status {
     }
 }
 
+pub mod assist;
 pub mod diag;
 pub mod keys;
 pub mod launcher;
+pub mod link;
 pub mod msg;
 pub mod path;
 
@@ -171,6 +175,7 @@ pub mod object {
     pub const CONSOLE: u32 = 8;
     pub const MEMORY: u32 = 9;
     pub const INPUT: u32 = 10;
+    pub const LINK: u32 = 11;
 }
 
 /// What `wait` and `wait_many` report (docs/11 section 8.4).
@@ -189,7 +194,7 @@ pub const MESSAGE_MAX_HANDLES: u64 = 16;
 pub const QUEUE_MAX_MESSAGES: u64 = 64;
 pub const QUEUE_MAX_BYTES: u64 = 262_144;
 pub const FILE_READ_MAX: u64 = 65_536;
-pub const WAIT_MANY_MAX: u64 = 16;
+pub const WAIT_MANY_MAX: u64 = 32;
 /// Slots in one page of a handle table.
 pub const HANDLE_PAGE_SLOTS: u32 = 256;
 
@@ -227,11 +232,13 @@ pub const REQUESTS_PER_SECOND: u32 = 8;
 /// Grant records the kernel keeps (D-K-28).
 pub const GRANT_RECORDS: usize = 256;
 pub const PERMD_RESTARTS_MAX: u32 = 5;
+/// How often `init` starts `modeld` again in one boot (D-A-10).
+pub const MODELD_RESTARTS_MAX: u32 = 5;
 
 pub const CONSOLE_RING: usize = 256;
 pub const SHELL_LINE_MAX: usize = 64;
-/// The 8259 master mask with the cascade and COM1 open; COM1 is IRQ 4.
-pub const PIC_MASTER_MASK: u8 = 0xEE;
+/// The 8259 master mask with the timer and COM1 open; COM1 is IRQ 4.
+pub const PIC_MASTER_MASK: u8 = pic_master_mask(false, false);
 pub const CONSOLE_IRQ: u8 = 4;
 pub const CONSOLE_VECTOR: u8 = 0x24;
 
@@ -241,7 +248,29 @@ pub const CONSOLE_VECTOR: u8 = 0x24;
 pub const INPUT_RING: usize = 256;
 pub const INPUT_IRQ: u8 = 1;
 pub const INPUT_VECTOR: u8 = 0x21;
-pub const PIC_MASTER_MASK_KEYBOARD: u8 = 0xEC;
+pub const PIC_MASTER_MASK_KEYBOARD: u8 = pic_master_mask(true, false);
+
+/// The model link (docs/13 section 4): the second serial port, its line
+/// of the 8259, its vector, its ring of received bytes, and the most one
+/// `link_write` sends.
+pub const LINK_PORT: u16 = 0x2F8;
+pub const LINK_IRQ: u8 = 3;
+pub const LINK_VECTOR: u8 = 0x23;
+pub const LINK_RING: usize = 4096;
+pub const LINK_WRITE_MAX: u64 = 256;
+
+/// The 8259 master mask: the timer and the console are open, and the
+/// line of each device that answered.
+pub const fn pic_master_mask(keyboard: bool, link: bool) -> u8 {
+    let mut mask = !(1u8 | 1 << CONSOLE_IRQ);
+    if keyboard {
+        mask &= !(1 << INPUT_IRQ);
+    }
+    if link {
+        mask &= !(1 << LINK_IRQ);
+    }
+    mask
+}
 
 /// Who decided or caused an audit entry (docs/04 section 8).
 pub mod actor {
@@ -251,6 +280,10 @@ pub mod actor {
     pub const INIT: u32 = 4;
     pub const PERMD: u32 = 5;
     pub const KERNEL: u32 = 6;
+    /// Hands-off: the person's `F10` (docs/13 section 8.6).
+    pub const DESKTOP: u32 = 7;
+    /// An app ended through an End delegation.
+    pub const ASSISTANT: u32 = 8;
     pub const POLICY_M3: u32 = 16;
     pub const POLICY_M3_DUP: u32 = 17;
     pub const POLICY_M3_PROBER: u32 = 18;
@@ -264,6 +297,8 @@ pub mod actor {
             INIT => "init",
             PERMD => "permd",
             KERNEL => "kernel",
+            DESKTOP => "desktop",
+            ASSISTANT => "assistant",
             POLICY_M3 => "policy:m3",
             POLICY_M3_DUP => "policy:m3-dup",
             POLICY_M3_PROBER => "policy:m3-prober",
@@ -280,12 +315,31 @@ pub mod actor {
 /// What a request or a grant is for.
 pub mod action {
     pub const READ: u32 = 1;
+    /// The four things a delegation over an app allows (docs/13 section 4).
+    pub const START: u32 = 2;
+    pub const SEE: u32 = 3;
+    pub const TYPE: u32 = 4;
+    pub const END: u32 = 5;
 
     pub const fn name(code: u32) -> Option<&'static str> {
         match code {
             READ => Some("read"),
+            START => Some("start"),
+            SEE => Some("see"),
+            TYPE => Some("type"),
+            END => Some("end"),
             _ => None,
         }
+    }
+
+    /// The code of an action word, written exactly as `name` gives it.
+    pub fn of_name(word: &[u8]) -> Option<u32> {
+        (READ..=END).find(|&code| name(code).is_some_and(|name| name.as_bytes() == word))
+    }
+
+    /// Whether the target of the action is an app: `read` is over a file.
+    pub const fn over_app(code: u32) -> bool {
+        code >= START && code <= END
     }
 }
 
@@ -298,6 +352,8 @@ pub mod reason {
     pub const BAD_PATH: u32 = 4;
     pub const NO_FILE: u32 = 5;
     pub const CONTROL_CLOSED: u32 = 6;
+    pub const HANDS_OFF: u32 = 7;
+    pub const NOT_DELEGABLE: u32 = 8;
 
     /// The word in the line; empty for `NONE`, which prints no `reason=`.
     pub const fn name(code: u32) -> Option<&'static str> {
@@ -309,6 +365,8 @@ pub mod reason {
             BAD_PATH => "bad-path",
             NO_FILE => "no-file",
             CONTROL_CLOSED => "control-closed",
+            HANDS_OFF => "hands-off",
+            NOT_DELEGABLE => "not-delegable",
             _ => return None,
         })
     }

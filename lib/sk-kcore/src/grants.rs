@@ -7,7 +7,7 @@
 use alloc::vec::Vec;
 
 use stillkey_abi::diag::{GRANT_ACTIVE, GRANT_RELEASED, GRANT_REVOKED, GrantRecord};
-use stillkey_abi::{GRANT_RECORDS, actor, reason};
+use stillkey_abi::{GRANT_RECORDS, action, actor, reason};
 
 use crate::objects::GrantRef;
 pub use crate::objects::NoMemory;
@@ -56,6 +56,9 @@ impl Grant {
             rights: self.rights,
             actor: self.actor,
             handles: self.handles,
+            uses: 0,
+            action: action::READ,
+            target: self.file,
             label: self.label,
         }
     }

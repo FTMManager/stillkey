@@ -47,6 +47,9 @@ fn grant(id: u64, pid: u64, state: u32, revoked_ms: u64, label: &str) -> GrantRe
         rights: 1,
         actor: 0,
         handles: u32::from(state == GRANT_ACTIVE),
+        uses: 0,
+        action: 1,
+        target: 0,
         label: field(label),
     }
 }

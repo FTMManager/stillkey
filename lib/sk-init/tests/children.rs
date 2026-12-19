@@ -21,7 +21,8 @@ fn desktop_row() -> Children {
 
 #[test]
 fn one_wait_holds_every_child_and_the_two_things_beside_them() {
-    // `permd`'s process and the process-control channel (WAIT_MANY_MAX is 16).
+    // `permd`'s process and the process-control channel. One wait took 16
+    // items until stage 4b made it 32 (docs/13 section 4).
     assert_eq!(CHILDREN_MAX + 2, 16);
 }
 

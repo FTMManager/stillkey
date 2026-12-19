@@ -68,6 +68,12 @@ pub const SCENARIO_M4_DESKTOPKILL: u32 = 20;
 pub const SCENARIO_M4_CONTRAST: u32 = 21;
 pub const SCENARIO_M4_DEBUG: u32 = 22;
 pub const SCENARIO_M4_MODE: u32 = 23;
+/// The scenarios of the assistant (docs/13 section 4).
+pub const SCENARIO_M4_ASSIST: u32 = 24;
+pub const SCENARIO_M4_ASSIST_HOSTILE: u32 = 25;
+pub const SCENARIO_M4_ASSIST_NOLINK: u32 = 26;
+pub const SCENARIO_M4_LINK: u32 = 27;
+pub const SCENARIO_M4_CHGRANT: u32 = 28;
 
 /// `Launch.flags`: run the self-test before the main work.
 pub const LAUNCH_SELF_TEST: u32 = 1;
@@ -81,11 +87,15 @@ pub const LAUNCH_CONTRAST: u32 = 8;
 pub const LAUNCH_DEBUG: u32 = 16;
 /// For the Workbench: run the probe.
 pub const LAUNCH_PROBE: u32 = 32;
+/// A model channel follows the request channel in the handles.
+pub const LAUNCH_MODEL: u32 = 64;
 
 /// `TestEvent.code` and `TestCue.code`.
 pub const EVENT_REVOKE_WELCOME: u32 = 1;
 pub const EVENT_KILL_BROKER: u32 = 2;
 pub const EVENT_FLOOD_IN_PLACE: u32 = 3;
+/// From `assist-probe` under `m4-assist-hostile`: `init` ends `modeld`.
+pub const EVENT_KILL_MODELD: u32 = 4;
 
 /// `Outcome.outcome`.
 pub const OUTCOME_GRANTED: u32 = 1;

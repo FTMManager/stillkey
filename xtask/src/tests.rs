@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use sk_bootfs::{CLASS_APP, CLASS_SYSTEM};
-use stillkey_abi::launcher::REGISTRY;
+use stillkey_abi::launcher::{ASSIST_PROBE, ASSISTANT, REGISTRY};
 
 use crate::build::{self, Artifacts};
 use crate::inspect::{self, Corruption};
@@ -447,12 +447,25 @@ fn check_kept(sources: &[(String, String)]) -> Result<[usize; 2], String> {
     Ok(read)
 }
 
+/// Rows of the launcher registry whose programs a later step of stage 4b
+/// builds (docs/13, step G). The manifest has no line for them yet, and a
+/// row comes off this list with the commit that adds its program.
+const NOT_BUILT: [u32; 2] = [ASSISTANT, ASSIST_PROBE];
+
 /// Every row of the launcher registry has its line in the manifest: a
 /// program, whole, with the registry's process name, display name and class
 /// (docs/12 section 5). Returns how many rows were held to it.
 fn check_registry(manifest: &[bootfs::Row]) -> Result<usize, String> {
-    for row in &REGISTRY {
-        let Some(line) = manifest.iter().find(|line| line.path == row.image) else {
+    let mut held = 0;
+    for (index, row) in REGISTRY.iter().enumerate() {
+        let line = manifest.iter().find(|line| line.path == row.image);
+        if NOT_BUILT.contains(&(index as u32)) {
+            if line.is_some() {
+                return Err(format!("the manifest has `{}` now: take its row off NOT_BUILT", row.image));
+            }
+            continue;
+        }
+        let Some(line) = line else {
             return Err(format!("the manifest has no `{}`, which the launcher registry names", row.image));
         };
         let (class, word) = if row.system { (CLASS_SYSTEM, "system") } else { (CLASS_APP, "app") };
@@ -464,8 +477,9 @@ fn check_registry(manifest: &[bootfs::Row]) -> Result<usize, String> {
                 row.image, row.process, row.name
             ));
         }
+        held += 1;
     }
-    Ok(REGISTRY.len())
+    Ok(held)
 }
 
 /// Parts 2 and 3 of `m4-unit`, each with its result line.
@@ -2057,6 +2071,11 @@ mod m4_unit_tests {
     fn the_manifest_must_agree_with_the_launcher_registry() {
         let text = fs::read_to_string(workspace_root().join("bootfs").join("MANIFEST")).unwrap();
         assert_eq!(check_registry(&bootfs::parse_manifest(&text).unwrap()), Ok(5));
+        // The two rows of stage 4b have no program before its step G. A manifest
+        // that names one is told to take the row off the list of those.
+        let early = format!("{text}bin/assistant | program:assistant | assistant | Assistant | app | 0 | -\n");
+        let why = check_registry(&bootfs::parse_manifest(&early).unwrap()).unwrap_err();
+        assert!(why.contains("NOT_BUILT"), "{why}");
         let changed = |from: &str, to: &str, names: &str| {
             assert_eq!(text.matches(from).count(), 1, "{from}");
             let why = check_registry(&bootfs::parse_manifest(&text.replace(from, to)).unwrap()).unwrap_err();

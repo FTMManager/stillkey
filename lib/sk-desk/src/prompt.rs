@@ -35,10 +35,10 @@ const NO_REQUEST: Request = Request { id: 0, pid: 0, registry: 0, action: 0, pat
 
 impl Request {
     /// The request of an `Ask`. `None` for one a sheet could not show whole
-    /// and as it is: an action without a word, or a path that is not a `/`
-    /// and a well-formed name.
+    /// and as it is: an action without a word or one whose target is an app,
+    /// or a path that is not a `/` and a well-formed name.
     pub fn of(id: u64, pid: u64, registry: u32, action: u32, path: &[u8]) -> Option<Request> {
-        action::name(action)?;
+        action::name(action).filter(|_| !action::over_app(action))?;
         check(path.strip_prefix(b"/")?).ok()?;
         let mut text = Path::new();
         let whole = text.push_str(core::str::from_utf8(path).ok()?);

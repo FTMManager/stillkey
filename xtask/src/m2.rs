@@ -247,7 +247,7 @@ fn check_m2(lines: &[String], image_of: &dyn Fn(&str) -> Result<u64, String>) ->
     let tables = tables(&apps)?;
 
     // The two calls the kernel must refuse.
-    let want = "inspector abi=4 registers=ACCESS_DENIED rotext=INVALID_ARGS";
+    let want = "inspector abi=5 registers=ACCESS_DENIED rotext=INVALID_ARGS";
     let said = apps
         .iter()
         .find(|a| a.name == "inspector" && a.text.starts_with("inspector "))
@@ -904,7 +904,7 @@ mod tests {
             [ps(1, "ticker", "Running", 0), ps(2, "faulter", "Running", 0), ps(3, "inspector", "Running", 1)];
         let mut lines = vec![
             out(2, "faulter", "faulter start"),
-            out(3, "inspector", "inspector abi=4 registers=ACCESS_DENIED rotext=INVALID_ARGS"),
+            out(3, "inspector", "inspector abi=5 registers=ACCESS_DENIED rotext=INVALID_ARGS"),
         ];
         lines.extend(table(3, 1000, 10, &running, 3));
         lines.push(out(1, "ticker", "tick 1"));
@@ -982,7 +982,7 @@ mod tests {
 
     #[test]
     fn a_run_without_a_ticker_has_no_pace_to_keep() {
-        assert_eq!(tick_pace(&app_lines(&[out(1, "hello", "hello from ring 3 abi=4")]), &[Duration::ZERO]), Ok(()));
+        assert_eq!(tick_pace(&app_lines(&[out(1, "hello", "hello from ring 3 abi=5")]), &[Duration::ZERO]), Ok(()));
     }
 
     #[test]

@@ -44,6 +44,8 @@ pub const WAIT_PROCESS: u32 = 3;
 pub const WAIT_CONSOLE: u32 = 4;
 /// In `input_read`, for a key.
 pub const WAIT_INPUT: u32 = 5;
+/// In `link_read`, for a byte of the model link.
+pub const WAIT_LINK: u32 = 6;
 
 /// `CrashRecord::flags`, bit 0: the kernel kept the registers of the crash.
 pub const CRASH_HAS_REGISTERS: u32 = 1;
@@ -191,7 +193,8 @@ pub fn text_of(field: &[u8]) -> &[u8] {
     &field[..len]
 }
 
-/// Kind 5: one grant, Active or ended (docs/11 section 8.9; docs/12 section 8.9).
+/// Kind 5: one grant, Active or ended (docs/11 section 8.9; docs/12 section 8.9;
+/// docs/13 section 8.9).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GrantRecord {
     pub id: u64,
@@ -209,12 +212,20 @@ pub struct GrantRecord {
     pub actor: u32,
     /// Live handles that refer to it; the control handle does not count.
     pub handles: u32,
-    /// The action word, a space and the path, zero-padded.
+    /// Messages the grantee sent through a grant over a channel end; 0 for
+    /// a file's grant.
+    pub uses: u64,
+    /// The action code of `crate::action`.
+    pub action: u32,
+    /// The image entry of the file, or of the app a delegation names.
+    pub target: u32,
+    /// The action word, a space and the path or `app:` and the app's
+    /// process name, zero-padded.
     pub label: [u8; 112],
 }
 
 impl GrantRecord {
-    pub const SIZE: usize = 176;
+    pub const SIZE: usize = 192;
 
     pub fn encode(&self) -> [u8; Self::SIZE] {
         let mut w = Writer::new();
@@ -225,6 +236,9 @@ impl GrantRecord {
         for value in [self.state, self.rights, self.actor, self.handles] {
             w.u32(value);
         }
+        w.u64(self.uses);
+        w.u32(self.action);
+        w.u32(self.target);
         w.put(&self.label);
         w.done()
     }
@@ -242,6 +256,9 @@ impl GrantRecord {
             rights: r.u32(),
             actor: r.u32(),
             handles: r.u32(),
+            uses: r.u64(),
+            action: r.u32(),
+            target: r.u32(),
             label: r.take(),
         })
     }
