@@ -4,7 +4,8 @@ Before any change the host tests of each crate are run as they are: a crate
 whose tests do not pass unchanged would make every mutant look KILLED.
 Run inside WSL from the workspace root: python3 tools/mutate.py [part of a path]...
 With parts of paths, only the files that contain one of them are taken.
-With `4a` as the first word, the files are those stage 4a added."""
+With `4a` as the first word, the files are those stage 4a added; with `4b`,
+those stage 4b added or changed."""
 import os
 import re
 import subprocess
@@ -81,6 +82,41 @@ STAGE_4A = [
     ("xtask/src/png.rs", "xtask", 4, "cfg(test)"),
     ("xtask/src/tests.rs", "xtask", 4, "/// `m4-unit` once, then the boot tests", "/// The crates whose host tests `m4-unit` runs"),
 ]
+# What stage 4b added or changed: `python3 tools/mutate.py 4b [part of a path]...`
+STAGE_4B = [
+    ("lib/abi/src/assist.rs", "stillkey-abi", 8, None),
+    ("lib/abi/src/link.rs", "stillkey-abi", 6, None),
+    ("lib/sk-kcore/src/linkrx.rs", "sk-kcore", 5, "cfg(test)"),
+    ("lib/sk-kcore/src/grants.rs", "sk-kcore", 10, "cfg(test)"),
+    ("lib/sk-kcore/src/ipc.rs", "sk-kcore", 8, "cfg(test)"),
+    ("lib/sk-kcore/src/rxring.rs", "sk-kcore", 4, "cfg(test)"),
+    ("lib/sk-kcore/src/waits.rs", "sk-kcore", 3, "cfg(test)"),
+    ("lib/sk-broker/src/lines.rs", "sk-broker", 8, None),
+    ("lib/sk-broker/src/clients.rs", "sk-broker", 5, None),
+    ("lib/sk-desk/src/control.rs", "sk-desk", 8, None),
+    ("lib/sk-desk/src/prompt.rs", "sk-desk", 10, None),
+    ("lib/sk-desk/src/route.rs", "sk-desk", 4, None),
+    ("lib/sk-desk/src/desk.rs", "sk-desk", 10, None),
+    ("lib/sk-desk/src/view.rs", "sk-desk", 8, None),
+    ("lib/sk-desk/src/bench.rs", "sk-desk", 4, None),
+    ("lib/sk-desk/src/launcher.rs", "sk-desk", 4, None),
+    ("lib/sk-init/src/lib.rs", "sk-init", 8, None),
+    ("lib/sk-assist/src/agent.rs", "sk-assist", 16, None),
+    ("lib/sk-assist/src/entry.rs", "sk-assist", 3, None),
+    ("lib/sk-assist/src/page.rs", "sk-assist", 5, None),
+    ("lib/sk-assist/src/probe.rs", "sk-assist", 3, None),
+    ("lib/sk-assist/src/serve.rs", "sk-assist", 8, None),
+    ("lib/sk-assist/src/talk.rs", "sk-assist", 4, None),
+    ("lib/sk-assist/src/typed.rs", "sk-assist", 4, None),
+    ("lib/sk-ui/src/outline.rs", "sk-ui", 6, None),
+    ("lib/sk-serial/src/lib.rs", "sk-serial", 3, None),
+    ("xtask/src/assist.rs", "xtask", 20, "cfg(test)"),
+    ("xtask/src/link.rs", "xtask", 14, "mod tests {"),
+    ("xtask/src/provider.rs", "xtask", 12, "cfg(test)"),
+    ("xtask/src/json.rs", "xtask", 8, "cfg(test)"),
+    ("xtask/src/m4.rs", "xtask", 8, "cfg(test)"),
+    ("xtask/src/qemu.rs", "xtask", 3, "cfg(test)"),
+]
 OPS = [
     (" == ", " != "), (" != ", " == "), (" >= ", " > "), (" <= ", " < "),
     (" < ", " <= "), (" > ", " >= "), (" && ", " || "), (" || ", " && "),
@@ -128,6 +164,8 @@ def run(crate):
 args = sys.argv[1:]
 if args[:1] == ["4a"]:
     TARGETS, args = STAGE_4A, args[1:]
+elif args[:1] == ["4b"]:
+    TARGETS, args = STAGE_4B, args[1:]
 only = args or [""]
 TARGETS = [target for target in TARGETS if any(part in target[0] for part in only)]
 for crate in sorted({target[1] for target in TARGETS}):
