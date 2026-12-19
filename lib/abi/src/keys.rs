@@ -98,3 +98,25 @@ pub fn name(key: u32, buf: &mut [u8; 3]) -> &str {
     };
     core::str::from_utf8(&buf[..len]).unwrap_or("?")
 }
+
+/// The key that `name` calls, the other way round: a single character from
+/// `!` to `~` as it is, and `Space`, a name of the table or `F1` to `F12` in
+/// any case. `None` for what is no name of a key.
+pub fn of_name(name: &[u8]) -> Option<u32> {
+    if let [byte @ 0x21..=0x7E] = name {
+        return Some(u32::from(*byte));
+    }
+    if name.eq_ignore_ascii_case(b"Space") {
+        return Some(SPACE);
+    }
+    if let Some(&(code, _)) = NAMED.iter().find(|&&(_, word)| name.eq_ignore_ascii_case(word.as_bytes())) {
+        return Some(code);
+    }
+    // `F` and a number from 1 to 12, written without a zero before it.
+    let number = match name {
+        [b'F' | b'f', digit @ b'1'..=b'9'] => u32::from(digit - b'0'),
+        [b'F' | b'f', b'1', digit @ b'0'..=b'2'] => 10 + u32::from(digit - b'0'),
+        _ => return None,
+    };
+    Some(F1 + number - 1)
+}

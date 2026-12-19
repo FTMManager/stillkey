@@ -5,4 +5,9 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod agent;
+pub mod entry;
+pub mod page;
 pub mod serve;
+pub mod talk;
+pub mod typed;

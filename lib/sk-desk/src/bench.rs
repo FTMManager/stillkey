@@ -24,6 +24,7 @@ use stillkey_abi::keys::{
     ALT, BACKSPACE, CTRL, DOWN, END, ENTER, ESC, HOME, LEFT, PAGE_DOWN, PAGE_UP, RIGHT, SHIFT, SPACE, STATE_DOWN,
     STATE_UP, TAB, UP,
 };
+use stillkey_abi::launcher;
 
 use crate::copies::Copies;
 use crate::keys::KeyEvent;
@@ -243,13 +244,24 @@ impl Row {
         self.pages.iter().map(|&pages| u64::from(pages)).sum::<u64>() * 4
     }
 
+    /// Whether it is an app that the launcher's registry declares Outside:
+    /// one that talks to a model outside the machine (docs/13 section 4).
+    /// The class is the kernel's word, so a service with such a name is a
+    /// service.
+    pub fn outside(&self) -> bool {
+        let row = launcher::row_of_process(self.name().as_bytes()).and_then(launcher::row);
+        self.is_app() && row.is_some_and(|row| row.outside)
+    }
+
     /// What it may reach, as the text copies say it: `system`, `files:<n>`
-    /// or `none`.
+    /// or `none`, and `grants:<n>` for an Outside program, whose grants are
+    /// not all over files.
     pub fn access(&self) -> Buf<16> {
         let mut text = Buf::new();
         let _ = match (self.class, self.grants) {
             (CLASS_SYSTEM, _) => write!(text, "system"),
             (_, 0) => write!(text, "none"),
+            (_, grants) if self.outside() => write!(text, "grants:{grants}"),
             (_, files) => write!(text, "files:{files}"),
         };
         text
@@ -275,13 +287,24 @@ pub struct Grant {
     /// When it was revoked; 0 if it never was.
     pub revoked_ms: u64,
     pub actor: u32,
+    /// The messages its holder sent through it; 0 for a file's grant.
+    pub uses: u64,
     /// Whether `permd` lists it, and so can take it back.
     pub held: bool,
     label: [u8; TEXT_MAX],
 }
 
-const NO_GRANT: Grant =
-    Grant { id: 0, state: 0, created_ms: 0, ended_ms: 0, revoked_ms: 0, actor: 0, held: false, label: [0; TEXT_MAX] };
+const NO_GRANT: Grant = Grant {
+    id: 0,
+    state: 0,
+    created_ms: 0,
+    ended_ms: 0,
+    revoked_ms: 0,
+    actor: 0,
+    uses: 0,
+    held: false,
+    label: [0; TEXT_MAX],
+};
 
 impl Grant {
     /// The label's two parts: `read /docs/welcome.txt`.
@@ -296,6 +319,12 @@ impl Grant {
 
     pub fn path(&self) -> &str {
         self.parts().1
+    }
+
+    /// The process name of the app a delegation is over (D-K-37); `None`
+    /// for the grant of a file, whose path begins with a slash.
+    pub fn app(&self) -> Option<&str> {
+        self.path().strip_prefix("app:").filter(|name| !name.is_empty())
     }
 
     pub const fn word(&self) -> &'static str {
@@ -605,6 +634,7 @@ impl Bench {
                 ended_ms: record.ended_ms,
                 revoked_ms: record.revoked_ms,
                 actor: record.actor,
+                uses: record.uses,
                 held: false,
                 label,
             });
@@ -1034,12 +1064,14 @@ impl Bench {
             return;
         };
         let pid = row.pid;
+        // The mark of an Outside program is in the line of its row (D-UI-14).
+        let outside = if row.outside() { " outside=1" } else { "" };
         copies.framed(
             SLOT_VIEW,
             "VIEW",
             seq,
             format_args!(
-                "pid={pid} name={} state={} access={} focus={} button={}",
+                "pid={pid} name={} state={} access={} focus={} button={}{outside}",
                 row.name(),
                 row.life().word(),
                 row.access().as_str(),

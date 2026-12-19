@@ -13,12 +13,12 @@ use sk_ui::font::Size;
 use sk_ui::tokens::{Theme, Token};
 use sk_ui::widgets::{self, PADDING, SELECTION_BAR};
 use sk_ui::{Canvas, Rect, icons};
-use stillkey_abi::actor;
 use stillkey_abi::diag::{
     AUDIT_ASKED, AUDIT_CRASHED, AUDIT_DENIED, AUDIT_ENDED, AUDIT_GRANTED, AUDIT_RELEASED, AUDIT_REVOKED, AuditRecord,
     CrashRecord, Escaped, GRANT_ACTIVE, GRANT_REVOKED, NO_IMAGE_OFFSET, REGISTERS_SIZE, WAIT_CHANNEL, WAIT_CONSOLE,
     WAIT_INPUT, WAIT_PROCESS, WAIT_SLEEP, name_of,
 };
+use stillkey_abi::{actor, launcher};
 
 use crate::bench::{Bench, Button, Focus, GRANT_LINES, Grant, Life, Row, Sort};
 use crate::layout::{BUTTON_ROWS, BUTTON_WIDTH, Bench as Panes, LINE, Layout, ROW};
@@ -146,16 +146,63 @@ fn place(crash: &CrashRecord) -> u64 {
 fn titled(action: &str) -> &str {
     match action {
         "read" => "Read",
+        "start" => "Start",
+        "see" => "See",
+        "type" => "Type",
+        "end" => "End",
         other => other,
     }
 }
 
+/// The name a person reads for the app whose process is `process`. An app
+/// the launcher does not know keeps its process name.
+fn app_name(process: &str) -> &str {
+    launcher::row_of_process(process.as_bytes()).and_then(launcher::row).map_or(process, |row| row.name)
+}
+
+/// A grant in its two columns: the word of what it lets its holder do, and
+/// what stands beside it, the path of a file or the app of a delegation.
+pub fn grant_words(grant: &Grant) -> (&str, Buf<128>) {
+    let mut beside = Buf::new();
+    match grant.app() {
+        Some(app) if grant.action() == "type" => _ = write!(beside, "in {}", app_name(app)),
+        Some(app) => _ = beside.push_str(app_name(app)),
+        None => _ = beside.push_str(grant.path()),
+    }
+    (titled(grant.action()), beside)
+}
+
+/// How often a delegation was used, in words.
+pub fn uses(count: u64) -> Buf<32> {
+    let mut text = Buf::new();
+    let _ = write!(text, "{count} {}", if count == 1 { "use" } else { "uses" });
+    text
+}
+
 /// What a question about `grant` asks.
-fn asking(row: &Row, grant: &Grant) -> Buf<192> {
+pub fn asking(row: &Row, grant: &Grant) -> Buf<192> {
     let mut asks = Buf::new();
-    let doing = if grant.action() == "read" { "reading" } else { "using" };
-    let _ = write!(asks, "Stop {} {doing} {}?", row.name(), grant.path());
+    let doing = match (grant.action(), grant.app().is_some()) {
+        ("read", _) => "reading",
+        ("start", true) => "starting",
+        ("see", true) => "seeing",
+        ("type", true) => "typing",
+        ("end", true) => "ending",
+        _ => "using",
+    };
+    let _ = write!(asks, "Stop {} {doing} {}?", row.name(), grant_words(grant).1.as_str());
     asks
+}
+
+/// What a question about `grant` says of what its holder keeps.
+pub fn keeping(row: &Row, grant: &Grant) -> Buf<96> {
+    let (name, mut keeps) = (row.name(), Buf::new());
+    let _ = match (grant.app().is_some(), grant.action() == "read") {
+        (true, _) => write!(keeps, "What {name} has already done stays done."),
+        (false, true) => write!(keeps, "{name} keeps what it has already read."),
+        (false, false) => write!(keeps, "{name} keeps what it already has."),
+    };
+    keeps
 }
 
 /// What an entry of the audit log is about. An app may have chosen every
@@ -300,6 +347,16 @@ fn row(canvas: &mut Canvas, theme: Theme, at: Rect, row: &Row, selected: bool) {
             canvas.text_end(cell(CPU_END), y, Size::Body, rgb(Token::Muted), DASH);
         }
 
+        if row.outside() {
+            // The mark stands first, where the table's edge never cuts it.
+            let after = canvas.text(cell(ACCESS_CELL), y, Size::Body, rgb(Token::Amber), "Outside");
+            if row.grants > 0 {
+                let mut reach = Buf::<24>::new();
+                let _ = write!(reach, " \u{b7} {}", counted(row.grants, "grant", "grants").as_str());
+                canvas.text(after, y, Size::Body, rgb(Token::Text), reach.as_str());
+            }
+            return;
+        }
         let mut access = Buf::<24>::new();
         let ink = match (row.is_app(), row.grants) {
             (false, _) => {
@@ -510,9 +567,10 @@ impl Pane<'_, '_> {
         self.say(VALUE_CELL, Token::Muted, "to read \u{b7} answer on the prompt (Esc)");
     }
 
-    /// One grant: its key, what it lets the process do with which path,
-    /// when it was given and by whom or when it ended, and the control that
-    /// revokes it when it can be revoked.
+    /// One grant: its key, what it lets the process do with which path or
+    /// app, how often a delegation was used, when it was given and by whom
+    /// or when it ended, and the control that revokes it when it can be
+    /// revoked.
     fn grant(&mut self, grant: &Grant, app: bool, focused: bool) {
         let top = self.line;
         let Some(first) = self.next() else {
@@ -526,23 +584,31 @@ impl Pane<'_, '_> {
         };
         let (y, tint) = (widgets::middle(first, Size::Body), self.rgb(tint));
         self.canvas.bits(self.cell(0), y, icon, icons::WIDTH, tint);
-        self.put(first, self.cell(WORD_CELL), Token::Text, titled(grant.action()));
-        self.path(first, if active { Token::Text } else { Token::Text2 }, grant.path());
+        let (word, beside) = grant_words(grant);
+        self.put(first, self.cell(WORD_CELL), Token::Text, word);
+        self.path(first, if active { Token::Text } else { Token::Text2 }, beside.as_str());
 
         if let Some(at) = self.next() {
-            let mut when = Buf::<48>::new();
-            let x = self.cell(VALUE_CELL);
+            let mut when = Buf::<96>::new();
+            let mut x = self.cell(VALUE_CELL);
+            let used = grant.app().map(|_| uses(grant.uses));
             if active {
                 let who = match grant.actor {
                     actor::PROMPT => "by you",
                     actor::SHELL => "in the shell",
                     _ => "by the system",
                 };
+                if let Some(used) = used {
+                    let _ = write!(when, "{} \u{b7} ", used.as_str());
+                }
                 let _ = write!(when, "granted at {} {who}", since(grant.created_ms).as_str());
                 self.put(at, x, Token::Text2, when.as_str());
             } else {
                 let revoked = grant.revoked_ms != 0 || grant.state == GRANT_REVOKED;
-                let mut x = x;
+                // A delegation that ended keeps its uses before the word that says how.
+                if let Some(used) = used {
+                    x = self.put(at, x, Token::Text2, used.as_str()).saturating_add(2 * CELL);
+                }
                 if revoked {
                     let at_ms = if grant.revoked_ms != 0 { grant.revoked_ms } else { grant.ended_ms };
                     let _ = write!(when, "Revoked {}", since(at_ms).as_str());
@@ -568,12 +634,7 @@ impl Pane<'_, '_> {
 
     /// The question whether to revoke `grant`, in the grant's place.
     fn question(&mut self, row: &Row, grant: &Grant, focus: Button) {
-        let (name, read) = (row.name(), grant.action() == "read");
-        let (asks, mut keeps) = (asking(row, grant), Buf::<64>::new());
-        let _ = match read {
-            true => write!(keeps, "{name} keeps what it has already read."),
-            false => write!(keeps, "{name} keeps what it already has."),
-        };
+        let (asks, keeps) = (asking(row, grant), keeping(row, grant));
         wrapped(asks.as_str(), line_cells(self.panes) as usize, 4, |_, line| self.say(0, Token::Text, line));
         self.say(0, Token::Text2, keeps.as_str());
         self.buttons("Revoke", "Keep", focus);
@@ -588,7 +649,8 @@ impl Pane<'_, '_> {
             // What the process keeps, and the two buttons.
             return lines + 3;
         }
-        let path = grant.path().chars().count().div_ceil(path_cells(self.panes)).max(1);
+        let beside = grant_words(grant).1;
+        let path = beside.as_str().chars().count().div_ceil(path_cells(self.panes)).max(1);
         path as u32 + 1
     }
 

@@ -1294,8 +1294,7 @@ pub fn imposter_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), St
 /// What `m4-assist-nolink` does after the walk (docs/13 section 10): the
 /// launcher, the Assistant's row, `Enter`. `init` starts `modeld` first,
 /// which finds no port behind its link, and then the Assistant with its
-/// three channels. As yet the Assistant says what came with its launch
-/// message, and waits.
+/// three channels, which `modeld` tells that there is no model.
 const NOLINK_END: &[Step] = &[
     Step { keys: &["f11"], lines: &[FRONT_LAUNCHER], shot: None },
     Step { keys: &["down"], lines: &[Line::Program(DESKTOP, "SK:DESKTOP:LAUNCHER rows=5 sel=3 ")], shot: None },
@@ -1306,7 +1305,7 @@ const NOLINK_END: &[Step] = &[
             Line::Kernel("SK:KERNEL:SPAWN pid=8 name=modeld class=System handles=1"),
             Line::Kernel("SK:KERNEL:SPAWN pid=9 name=assistant class=App handles=1"),
             Line::Program("modeld", "SK:MODELD:LINK state=down reason=absent"),
-            Line::Program("assistant", "ASSISTANT launch handles=3 model=1 window=1"),
+            Line::Program("assistant", "ASSISTANT model state=none"),
         ],
         shot: None,
     },
@@ -2624,7 +2623,7 @@ mod tests {
             "*SK:KERNEL:SPAWN pid=8 name=modeld class=System handles=1",
             "*SK:KERNEL:SPAWN pid=9 name=assistant class=App handles=1",
             "*SK:APP:OUT pid=8 name=modeld | SK:MODELD:LINK state=down reason=absent",
-            "*SK:APP:OUT pid=9 name=assistant | ASSISTANT launch handles=3 model=1 window=1",
+            "*SK:APP:OUT pid=9 name=assistant | ASSISTANT model state=none",
         ];
         let mut nolink = Vec::new();
         for line in &plain {

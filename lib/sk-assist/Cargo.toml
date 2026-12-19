@@ -10,3 +10,4 @@ doctest = false
 
 [dependencies]
 stillkey-abi = { workspace = true }
+sk-ui = { workspace = true }
