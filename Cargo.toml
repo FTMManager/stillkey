@@ -6,9 +6,10 @@ members = [
     "lib/sk-init",
     "lib/sk-ui", "lib/sk-desk",
     "user/libstill", "user/init", "user/permd", "user/shell", "user/desktop", "user/workbench",
+    "user/modeld", "user/assistant",
     "user/samples/hello", "user/samples/ticker", "user/samples/faulter", "user/samples/spinner",
     "user/samples/inspector", "user/samples/prober", "user/samples/notes", "user/samples/imposter", "user/probers/memshare",
-    "user/samples/sysprobe",
+    "user/samples/sysprobe", "user/samples/assist-probe",
 ]
 default-members = ["xtask"]          # bare `cargo build` builds only the host tool
 

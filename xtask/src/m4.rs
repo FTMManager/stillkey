@@ -1,8 +1,8 @@
 //! The tests of the desktop (docs/12 section 10): `m4`, the walkthrough,
 //! which `m4-contrast` and `m4-debug` run in the other theme and in debug
 //! mode, `m4-twogrants`, `m4-imposter`, `m4-wbprobe`, `m4-desktopkill` and
-//! `m4-mode`; and of stage 4b (docs/13 section 9.9): `m4-chgrant` and
-//! `m4-link`.
+//! `m4-mode`; and of stage 4b (docs/13 sections 9.9 and 10): `m4-chgrant`,
+//! `m4-link` and `m4-assist-nolink`.
 
 use std::cell::RefCell;
 use std::fs;
@@ -130,8 +130,8 @@ const WALK: &[Step] = &[
         lines: &[
             Line::Kernel("SK:KERNEL:FB owner=user pid="),
             Line::Program(DESKTOP, "SK:DESKTOP:READY mode=1280x800 theme=normal debug=0"),
-            Line::Program(DESKTOP, "SK:DESKTOP:ROW i=3 "),
-            Line::Program(DESKTOP, "SK:DESKTOP:LAUNCHER rows=4 sel=0 focus=list details=0 filter=0"),
+            Line::Program(DESKTOP, "SK:DESKTOP:ROW i=4 "),
+            Line::Program(DESKTOP, "SK:DESKTOP:LAUNCHER rows=5 sel=0 focus=list details=0 filter=0"),
             FRONT_LAUNCHER,
             Line::Program(DESKTOP, "SK:DESKTOP:BAR band=normal running=1 grants=0 crashes=0 asking=0 debug=0 app=-"),
         ],
@@ -139,7 +139,7 @@ const WALK: &[Step] = &[
     },
     Step {
         keys: &["down"],
-        lines: &[Line::Program(DESKTOP, "SK:DESKTOP:LAUNCHER rows=4 sel=1 focus=list details=0 filter=0")],
+        lines: &[Line::Program(DESKTOP, "SK:DESKTOP:LAUNCHER rows=5 sel=1 focus=list details=0 filter=0")],
         shot: None,
     },
     // `F12` puts the Workbench in front, and its `Esc` brings back what was
@@ -148,7 +148,7 @@ const WALK: &[Step] = &[
     Step { keys: &["esc"], lines: &[FRONT_LAUNCHER], shot: None },
     Step {
         keys: &["up"],
-        lines: &[Line::Program(DESKTOP, "SK:DESKTOP:LAUNCHER rows=4 sel=0 focus=list details=0 filter=0")],
+        lines: &[Line::Program(DESKTOP, "SK:DESKTOP:LAUNCHER rows=5 sel=0 focus=list details=0 filter=0")],
         shot: None,
     },
     // Step 2. Notes is started, gets its window and comes to the front, and
@@ -241,7 +241,7 @@ const WALK: &[Step] = &[
     Step { keys: &["f11"], lines: &[FRONT_LAUNCHER], shot: None },
     Step {
         keys: &["up"],
-        lines: &[Line::Program(DESKTOP, "SK:DESKTOP:LAUNCHER rows=4 sel=0 focus=list details=0 filter=0")],
+        lines: &[Line::Program(DESKTOP, "SK:DESKTOP:LAUNCHER rows=5 sel=0 focus=list details=0 filter=0")],
         shot: None,
     },
     Step { keys: &["ret"], lines: &[FRONT_NOTES], shot: None },
@@ -334,12 +334,12 @@ const WALK: &[Step] = &[
     Step { keys: &["f11"], lines: &[FRONT_LAUNCHER], shot: None },
     Step {
         keys: &["down"],
-        lines: &[Line::Program(DESKTOP, "SK:DESKTOP:LAUNCHER rows=4 sel=1 focus=list details=0 filter=0")],
+        lines: &[Line::Program(DESKTOP, "SK:DESKTOP:LAUNCHER rows=5 sel=1 focus=list details=0 filter=0")],
         shot: None,
     },
     Step {
         keys: &["down"],
-        lines: &[Line::Program(DESKTOP, "SK:DESKTOP:LAUNCHER rows=4 sel=2 focus=list details=0 filter=0")],
+        lines: &[Line::Program(DESKTOP, "SK:DESKTOP:LAUNCHER rows=5 sel=2 focus=list details=0 filter=0")],
         shot: None,
     },
     Step {
@@ -355,7 +355,7 @@ const WALK: &[Step] = &[
     // that on the screenshot.
     Step {
         keys: &["right"],
-        lines: &[Line::Program(DESKTOP, "SK:DESKTOP:LAUNCHER rows=4 sel=2 focus=list details=1 filter=0")],
+        lines: &[Line::Program(DESKTOP, "SK:DESKTOP:LAUNCHER rows=5 sel=2 focus=list details=1 filter=0")],
         shot: Some("details"),
     },
     Step {
@@ -382,7 +382,7 @@ const TWOGRANTS: &[Step] = &[
         lines: &[
             Line::Kernel("SK:KERNEL:FB owner=user pid="),
             Line::Program(DESKTOP, "SK:DESKTOP:READY mode=1280x800 theme=normal debug=0"),
-            Line::Program(DESKTOP, "SK:DESKTOP:LAUNCHER rows=4 sel=0 focus=list details=0 filter=0"),
+            Line::Program(DESKTOP, "SK:DESKTOP:LAUNCHER rows=5 sel=0 focus=list details=0 filter=0"),
             FRONT_LAUNCHER,
             Line::Program(DESKTOP, "SK:DESKTOP:BAR band=normal running=1 grants=0 crashes=0 asking=0 debug=0 app=-"),
         ],
@@ -692,12 +692,15 @@ const IMPOSTER_WALK: &[Step] = &[
     },
 ];
 
-/// The rows of the first frame: the name, the access and the state of each.
-const ROWS: [[&str; 3]; 4] = [
-    ["name=notes", "access=none", "state=stopped"],
-    ["name=ticker", "access=none", "state=stopped"],
-    ["name=faulter", "access=none", "state=stopped"],
-    ["name=workbench", "access=system", "state=running"],
+/// The rows of the first frame: the name, the access and the state of each,
+/// and at the end of the row of a program declared Outside that it is
+/// (docs/13 section 8.7).
+const ROWS: [&[&str]; 5] = [
+    &["name=notes", "access=none", "state=stopped"],
+    &["name=ticker", "access=none", "state=stopped"],
+    &["name=faulter", "access=none", "state=stopped"],
+    &["name=workbench", "access=system", "state=running"],
+    &["name=assistant", "access=none", "state=stopped", "outside=1"],
 ];
 
 /// What the walkthrough asks of the first frame besides the waits of its
@@ -718,7 +721,7 @@ fn check_rows(lines: &[String]) -> Result<(), String> {
     let mut ids = Vec::new();
     for (index, want) in ROWS.iter().enumerate() {
         let place = format!("i={index}");
-        let fits = |row: &&Vec<&str>| row.len() == 5 && row[0] == place && row[2..] == want[..];
+        let fits = |row: &&Vec<&str>| row.len() == 2 + want.len() && row[0] == place && row[2..] == want[..];
         let row = rows.get(index).filter(fits).ok_or_else(|| format!("row {index} is not `{}`", want.join(" ")))?;
         let id = row[1].strip_prefix("id=").and_then(|id| id.parse::<u32>().ok());
         ids.push(id.ok_or_else(|| format!("row {index} has no registry id"))?);
@@ -1288,6 +1291,37 @@ pub fn imposter_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), St
     walked(o, art, round, name, "test=m4-imposter", IMPOSTER_WALK, &check_imposter_shot, &check_imposter)
 }
 
+/// What `m4-assist-nolink` does after the walk (docs/13 section 10): the
+/// launcher, the Assistant's row, `Enter`. `init` starts `modeld` first, and
+/// then the Assistant with its three channels. As yet both say what came
+/// with their launch messages, and wait.
+const NOLINK_END: &[Step] = &[
+    Step { keys: &["f11"], lines: &[FRONT_LAUNCHER], shot: None },
+    Step { keys: &["down"], lines: &[Line::Program(DESKTOP, "SK:DESKTOP:LAUNCHER rows=5 sel=3 ")], shot: None },
+    Step { keys: &["down"], lines: &[Line::Program(DESKTOP, "SK:DESKTOP:LAUNCHER rows=5 sel=4 ")], shot: None },
+    Step {
+        keys: &["ret"],
+        lines: &[
+            Line::Kernel("SK:KERNEL:SPAWN pid=8 name=modeld class=System handles=1"),
+            Line::Kernel("SK:KERNEL:SPAWN pid=9 name=assistant class=App handles=1"),
+            Line::Program("modeld", "SK:MODELD:START handles=1"),
+            Line::Program("assistant", "ASSISTANT launch handles=3 model=1 window=1"),
+        ],
+        shot: None,
+    },
+];
+
+/// `m4-assist-nolink` (docs/13 section 10): the walk of `m4`, step for step
+/// and with its checks, on a machine without a link; then the Assistant is
+/// started from the launcher.
+pub fn nolink_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String> {
+    let name = "m4-assist-nolink";
+    let steps: Vec<Step> = PLAIN.steps(WALK).into_iter().chain(PLAIN.steps(NOLINK_END)).collect();
+    let look = |shot: &str, picture: &screen::Picture<'_>| check_shot(PLAIN, shot, picture);
+    let check = |all: &[String]| check_walk(all, &doc("welcome.txt")?, PLAIN);
+    walked(o, art, round, name, "test=m4-assist-nolink", &steps, &look, &check)
+}
+
 /// `m4-wbprobe`: nobody presses a key. `init` starts the Workbench with its
 /// probe switch and, when the desktop's first frame is there, Faulter, which
 /// nobody asked for; the Workbench, which is not in front, sees the crash and
@@ -1360,8 +1394,8 @@ const MODE_WALK: &[Step] = &[Step {
     lines: &[
         Line::Kernel("SK:KERNEL:FB owner=user pid="),
         Line::Program(DESKTOP, "SK:DESKTOP:READY mode=1024x768 theme=normal debug=0"),
-        Line::Program(DESKTOP, "SK:DESKTOP:ROW i=3 "),
-        Line::Program(DESKTOP, "SK:DESKTOP:LAUNCHER rows=4 sel=0 focus=list details=0 filter=0"),
+        Line::Program(DESKTOP, "SK:DESKTOP:ROW i=4 "),
+        Line::Program(DESKTOP, "SK:DESKTOP:LAUNCHER rows=5 sel=0 focus=list details=0 filter=0"),
         FRONT_LAUNCHER,
         Line::Program(DESKTOP, "SK:DESKTOP:BAR band=normal running=1 grants=0 crashes=0 asking=0 debug=0 app=-"),
     ],
@@ -1589,7 +1623,7 @@ mod tests {
     }
 
     const READY_LINE: &str = "SK:DESKTOP:READY mode=1280x800 theme=normal debug=0";
-    const LAUNCHER_LINE: &str = "SK:DESKTOP:LAUNCHER rows=4 sel=0 focus=list details=0 filter=0";
+    const LAUNCHER_LINE: &str = "SK:DESKTOP:LAUNCHER rows=5 sel=0 focus=list details=0 filter=0";
 
     fn log(desktop: &[&str]) -> Vec<String> {
         let mut lines = vec!["SK:KERNEL:SPAWN pid=3 name=desktop class=System handles=1".to_string()];
@@ -1597,8 +1631,8 @@ mod tests {
         lines
     }
 
-    /// The four rows of the first frame, each with the registry id given.
-    fn rows(ids: [u32; 4]) -> Vec<String> {
+    /// The five rows of the first frame, each with the registry id given.
+    fn rows(ids: [u32; 5]) -> Vec<String> {
         let row = |(index, id): (usize, u32)| format!("SK:DESKTOP:ROW i={index} id={id} {}", ROWS[index].join(" "));
         ids.into_iter().enumerate().map(row).collect()
     }
@@ -1612,16 +1646,17 @@ mod tests {
     }
 
     #[test]
-    fn the_walk_is_the_ready_line_first_and_the_four_rows_before_the_launcher() {
-        let good = rows([4, 6, 7, 36]);
+    fn the_walk_is_the_ready_line_first_and_the_five_rows_before_the_launcher() {
+        let good = rows([4, 6, 7, 36, 41]);
+        assert!(good[4].ends_with(" name=assistant access=none state=stopped outside=1"), "{}", good[4]);
         assert_eq!(check_rows(&walk(&good, &[])), Ok(()));
         // What comes after the first `LAUNCHER` line is not looked at.
         assert_eq!(check_rows(&walk(&good, &["SK:DESKTOP:ROW i=0 id=4 name=notes access=none state=running"])), Ok(()));
 
         // A row too few, a row too many, two rows in the other order.
-        assert!(check_rows(&walk(&good[..3], &[])).is_err());
+        assert!(check_rows(&walk(&good[..4], &[])).is_err());
         let mut more = good.clone();
-        more.push("SK:DESKTOP:ROW i=4 id=9 name=imposter access=none state=stopped".to_string());
+        more.push("SK:DESKTOP:ROW i=5 id=9 name=imposter access=none state=stopped".to_string());
         assert!(check_rows(&walk(&more, &[])).is_err());
         let mut swapped = good.clone();
         swapped.swap(0, 1);
@@ -1634,13 +1669,16 @@ mod tests {
             (1, "access=none", "access=files:1"),
             (2, "state=stopped", "state=stopped more"),
             (2, "id=7", "id=x"),
+            // The row of the Outside program without its mark, and the mark on another's.
+            (4, " outside=1", ""),
+            (0, "state=stopped", "state=stopped outside=1"),
         ] {
             let mut odd = good.clone();
             odd[index] = odd[index].replace(from, to);
             assert!(check_rows(&walk(&odd, &[])).is_err(), "row {index} with {to}");
         }
         // Two rows with one registry id.
-        assert!(check_rows(&walk(&rows([4, 4, 7, 36]), &[])).is_err());
+        assert!(check_rows(&walk(&rows([4, 4, 7, 36, 41]), &[])).is_err());
 
         // A line before `READY`, a second `READY`, no `LAUNCHER` line, nothing.
         let mut early: Vec<&str> = vec![LAUNCHER_LINE, READY_LINE];
@@ -1720,7 +1758,7 @@ mod tests {
     /// then `after`, each line ended as the kernel ends it.
     fn checked(after: &[String]) -> Result<(), String> {
         let mut raw = Vec::new();
-        for line in walk(&rows([4, 6, 7, 36]), &[]).iter().chain(after) {
+        for line in walk(&rows([4, 6, 7, 36, 41]), &[]).iter().chain(after) {
             raw.extend_from_slice(line.as_bytes());
             raw.extend_from_slice(b"\r\n");
         }
@@ -1844,7 +1882,7 @@ mod tests {
 
         // The lines without the entries of the audit log have no grant: a
         // check that read those alone could say nothing of one.
-        let mut sk_only = walk(&rows([4, 6, 7, 36]), &[]);
+        let mut sk_only = walk(&rows([4, 6, 7, 36, 41]), &[]);
         sk_only.extend(request().into_iter().filter(|line| line.starts_with("SK:")));
         assert!(check_walk(&sk_only, TEXT, PLAIN).unwrap_err().contains("the grants of the run"));
 
@@ -2432,7 +2470,7 @@ mod tests {
         // The log of a good walk, as it is or as debug mode has it.
         let logged = |debug: bool| {
             let mut raw = Vec::new();
-            for line in walk(&rows([4, 6, 7, 36]), &[]).iter().chain(&request()) {
+            for line in walk(&rows([4, 6, 7, 36, 41]), &[]).iter().chain(&request()) {
                 let line = match debug {
                     true => line.replace("debug=0", "debug=1").replace("registers=hidden", "registers=shown"),
                     false => line.clone(),
@@ -2577,6 +2615,31 @@ mod tests {
         );
         let debug = [("debug=0", "debug=1"), ("registers=hidden", "registers=shown")];
         assert_eq!(read("m4-debug"), varied("m4-debug", "debug=registers", &debug));
+
+        // `m4-assist-nolink` is the walk, and then `modeld` and the Assistant: two programs more, which
+        // must be there, where the walk forbids an eighth.
+        let cmdline = "test=m4-assist-nolink";
+        let started = [
+            "*SK:KERNEL:SPAWN pid=8 name=modeld class=System handles=1",
+            "*SK:KERNEL:SPAWN pid=9 name=assistant class=App handles=1",
+            "*SK:APP:OUT pid=8 name=modeld | SK:MODELD:START handles=1",
+            "*SK:APP:OUT pid=9 name=assistant | ASSISTANT launch handles=3 model=1 window=1",
+        ];
+        let mut nolink = Vec::new();
+        for line in &plain {
+            match line.as_str() {
+                "SK:LOADER:CMDLINE len=7" => nolink.push(format!("SK:LOADER:CMDLINE len={}", cmdline.len())),
+                "SK:KERNEL:CMDLINE \"test=m4\"" => nolink.push(format!("SK:KERNEL:CMDLINE \"{cmdline}\"")),
+                "!PANIC" => {
+                    nolink.extend(started.map(str::to_string));
+                    nolink.push(line.clone());
+                }
+                "!SK:KERNEL:SPAWN pid=8" => nolink.push("!SK:KERNEL:SPAWN pid=10".to_string()),
+                _ => nolink.push(line.replace("SCENARIO name=m4 ", "SCENARIO name=m4-assist-nolink ")),
+            }
+        }
+        assert_eq!(nolink.len(), plain.len() + started.len());
+        assert_eq!(read("m4-assist-nolink"), nolink);
     }
 
     // ---- m4-wbprobe -------------------------------------------------------

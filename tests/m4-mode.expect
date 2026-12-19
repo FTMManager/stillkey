@@ -25,7 +25,7 @@ SK:KERNEL:SPAWN pid=3 name=desktop class=System handles=1
 *SK:APP:OUT pid=1 name=init | SK:INIT:RUNNING
 SK:KERNEL:FB owner=user pid=3
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:READY mode=1024x768 theme=normal debug=0
-SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:LAUNCHER rows=4 sel=0 focus=list details=0 filter=0
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:LAUNCHER rows=5 sel=0 focus=list details=0 filter=0
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=launcher pid=0 name=-
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:BAR band=normal running=1 grants=0 crashes=0 asking=0 debug=0 app=-
 !PANIC

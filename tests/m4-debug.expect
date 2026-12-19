@@ -23,13 +23,13 @@ SK:KERNEL:SPAWN pid=3 name=desktop class=System handles=1
 *SK:APP:OUT pid=1 name=init | SK:INIT:RUNNING
 SK:KERNEL:FB owner=user pid=3
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:READY mode=1280x800 theme=normal debug=1
-SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:LAUNCHER rows=4 sel=0 focus=list details=0 filter=0
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:LAUNCHER rows=5 sel=0 focus=list details=0 filter=0
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=launcher pid=0 name=-
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:BAR band=normal running=1 grants=0 crashes=0 asking=0 debug=1 app=-
-SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:LAUNCHER rows=4 sel=1 focus=list details=0 filter=0
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:LAUNCHER rows=5 sel=1 focus=list details=0 filter=0
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=workbench pid=4 name=workbench
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=launcher pid=0 name=-
-SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:LAUNCHER rows=4 sel=0 focus=list details=0 filter=0
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:LAUNCHER rows=5 sel=0 focus=list details=0 filter=0
 SK:KERNEL:SPAWN pid=5 name=notes class=App handles=1
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=app pid=5 name=notes
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:PROMPT app=notes path=/docs/welcome.txt action=read
@@ -58,7 +58,7 @@ SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHOWN pid=6 seq=
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=app pid=5 name=notes
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=app pid=6 name=ticker
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=launcher pid=0 name=-
-SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:LAUNCHER rows=4 sel=0 focus=list details=0 filter=0
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:LAUNCHER rows=5 sel=0 focus=list details=0 filter=0
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=app pid=5 name=notes
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=workbench pid=4 name=workbench
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHOWN pid=4 seq=
@@ -69,8 +69,8 @@ SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=launcher pid=0 name=-
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:BAR band=normal running=2 grants=0 crashes=1 asking=0 debug=1 app=-
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=workbench pid=4 name=workbench
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=launcher pid=0 name=-
-SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:LAUNCHER rows=4 sel=1 focus=list details=0 filter=0
-SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:LAUNCHER rows=4 sel=2 focus=list details=0 filter=0
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:LAUNCHER rows=5 sel=1 focus=list details=0 filter=0
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:LAUNCHER rows=5 sel=2 focus=list details=0 filter=0
 SK:KERNEL:SPAWN pid=7 name=faulter class=App handles=1
 SK:KERNEL:CRASH pid=7 name=faulter vector=
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:BAR band=normal running=2 grants=0 crashes=2 asking=0 debug=1 app=-

@@ -9,20 +9,23 @@
 
 use libstill::abi::launcher::{self, REGISTRY};
 use libstill::abi::msg::{
-    EVENT_FLOOD_IN_PLACE, EVENT_KILL_BROKER, EVENT_REVOKE_WELCOME, LAUNCH_CONTRAST, LAUNCH_DEBUG, LAUNCH_DESKTOP,
-    LAUNCH_PROBE, LAUNCH_SELF_TEST, LAUNCH_WINDOW, MAX_MESSAGE, Msg, SCENARIO_M3, SCENARIO_M3_BROKERKILL,
-    SCENARIO_M3_BROKERLOOP, SCENARIO_M3_DUP, SCENARIO_M3_PROBER, SCENARIO_M4, SCENARIO_M4_CHGRANT,
+    EVENT_FLOOD_IN_PLACE, EVENT_KILL_BROKER, EVENT_KILL_MODELD, EVENT_REVOKE_WELCOME, LAUNCH_CONTRAST, LAUNCH_DEBUG,
+    LAUNCH_DESKTOP, LAUNCH_MODEL, LAUNCH_PROBE, LAUNCH_SELF_TEST, LAUNCH_WINDOW, MAX_MESSAGE, Msg, SCENARIO_M3,
+    SCENARIO_M3_BROKERKILL, SCENARIO_M3_BROKERLOOP, SCENARIO_M3_DUP, SCENARIO_M3_PROBER, SCENARIO_M4,
+    SCENARIO_M4_ASSIST, SCENARIO_M4_ASSIST_HOSTILE, SCENARIO_M4_ASSIST_NOLINK, SCENARIO_M4_CHGRANT,
     SCENARIO_M4_CONTRAST, SCENARIO_M4_DEBUG, SCENARIO_M4_DESKTOPKILL, SCENARIO_M4_IMPOSTER, SCENARIO_M4_LINK,
     SCENARIO_M4_MODE, SCENARIO_M4_TWOGRANTS, SCENARIO_M4_WBPROBE, SCENARIO_NONE,
 };
 use libstill::abi::rights::{EXECUTE, GRANT, INSPECT, INSPECT_REGISTERS, LOOKUP, MAP, READ, TRANSFER, WRITE};
 use libstill::abi::signals::{EXITED, PEER_CLOSED, READABLE};
-use libstill::abi::{DEADLINE_NEVER, FIRST_HANDLE, HandleItem, Status, WAIT_MANY_MAX, WaitItem, actor};
+use libstill::abi::{
+    DEADLINE_NEVER, FIRST_HANDLE, HandleItem, MODELD_RESTARTS_MAX, Status, WAIT_MANY_MAX, WaitItem, actor,
+};
 use libstill::{
     Dir, Handle, channel_create, channel_read, exit, file_stat, handle_close, handle_duplicate, out, process_kill,
     process_spawn, recv, send, wait, wait_many,
 };
-use sk_init::{CHILDREN_MAX, CONTRAST, Child, Children, Role, Watch, has_option};
+use sk_init::{After, CHILDREN_MAX, CONTRAST, Child, Children, Modeld, Role, Watch, has_option};
 
 libstill::entry!(main);
 
@@ -31,9 +34,9 @@ libstill::entry!(main);
 const BOOTSTRAP: u32 = FIRST_HANDLE;
 /// The longest boot command line the loader hands over.
 const CMDLINE_MAX: usize = 1024;
-/// What one wait of `init` holds: `permd`'s process, the process-control
-/// channel, and one thing of each child.
-const WAITS: usize = CHILDREN_MAX + 2;
+/// What one wait of `init` holds: `permd`'s process, `modeld`'s process,
+/// the process-control channel, and one thing of each child.
+const WAITS: usize = CHILDREN_MAX + 3;
 const _: () = assert!(WAITS as u64 <= WAIT_MANY_MAX);
 /// The rights a channel end is handed on with.
 const BOTH_WAYS: u32 = READ | WRITE;
@@ -69,7 +72,16 @@ const fn awaited(path: &'static str) -> Program {
     Program { awaited: true, ..app(path) }
 }
 
+/// The program of a row of the launcher registry: an app, Outside when
+/// its row says so.
+const fn of_row(row: u32) -> Program {
+    let row = &REGISTRY[row as usize];
+    program(row.image, Role::app(row.outside))
+}
+
 const INSPECTOR: Program = program("bin/inspector", Role::Inspector);
+/// Started when the first Outside program is, and not in a row (D-A-10).
+const MODELD: Program = program("bin/modeld", Role::Modeld);
 const PERMD: Program = program("bin/permd", Role::Permd);
 const SHELL: Program = program("bin/shell", Role::Shell);
 const DESKTOP: Program = program("bin/desktop", Role::Desktop);
@@ -143,6 +155,11 @@ const ROWS: &[Row] = &[
     // The probe alone, in the role of `modeld`: it sends back what the link
     // brings (docs/13 section 9.9).
     Row { name: "m4-link", scenario: SCENARIO_M4_LINK, programs: &[program("bin/sysprobe", Role::Modeld)], later: &[] },
+    // The assistant (docs/13 section 10): what `m4` starts. Under the second
+    // `init` starts the probe once the desktop's first frame is on the screen.
+    Row { name: "m4-assist", scenario: SCENARIO_M4_ASSIST, programs: DESKTOP_RUN, later: &[] },
+    Row { name: "m4-assist-hostile", scenario: SCENARIO_M4_ASSIST_HOSTILE, programs: DESKTOP_RUN, later: &[] },
+    Row { name: "m4-assist-nolink", scenario: SCENARIO_M4_ASSIST_NOLINK, programs: DESKTOP_RUN, later: &[] },
     SHELL_RUN,
     Row { name: "m3", scenario: SCENARIO_M3, programs: GRANT_RUN, later: &[] },
     Row { name: "m3-dup", scenario: SCENARIO_M3_DUP, programs: GRANT_RUN, later: &[] },
@@ -226,6 +243,8 @@ fn row_of(cmdline: &[u8]) -> &'static Row {
 enum Heard {
     /// `permd`'s process.
     Permd,
+    /// `modeld`'s process.
+    Modeld,
     /// The process-control channel.
     Control,
     /// The channel of the child in this place.
@@ -276,6 +295,12 @@ struct Init {
     permd_process: u32,
     /// How often `permd` was started again.
     restarts: u32,
+    /// Whether `modeld` runs, and how often it was started again (D-A-10).
+    modeld: Modeld,
+    /// The place of `modeld` among the children, while it has one.
+    modeld_place: Option<usize>,
+    /// The handle to the process of the `modeld` that runs; 0 when none does.
+    modeld_process: u32,
     /// The programs of the row that are not started yet.
     later: &'static [Program],
     /// Whether a program has said that its flood is in place.
@@ -290,6 +315,12 @@ impl Init {
     fn permd_channel(&self) -> Option<u32> {
         let permd = self.permd.and_then(|place| self.children.get(place));
         permd.map(|child| child.channel).filter(|&channel| channel != 0)
+    }
+
+    /// `init`'s end of `modeld`'s bootstrap channel, while `modeld` runs.
+    fn modeld_channel(&self) -> Option<u32> {
+        let modeld = self.modeld_place.and_then(|place| self.children.get(place));
+        modeld.map(|child| child.channel).filter(|&channel| channel != 0)
     }
 
     /// `init`'s end of the desktop's bootstrap channel, while the desktop
@@ -307,7 +338,8 @@ impl Init {
     /// Makes what goes with the launch message of a program in `role`, in
     /// the order of docs/11 section 8.11 and docs/12 section 8.5. `desktop`
     /// is the channel to the desktop, while it runs. Gives how many handles
-    /// that is.
+    /// that is, and the flags of the launch message that say which an app
+    /// was given.
     fn gifts(
         &mut self,
         role: Role,
@@ -315,20 +347,20 @@ impl Init {
         registry_id: u32,
         desktop: Option<u32>,
         items: &mut [HandleItem; 4],
-    ) -> Result<usize, Failed> {
+    ) -> Result<(usize, u32), Failed> {
         let channel = || channel_create().map_err(|status| ("channel", status));
         match role {
             Role::Inspector => {
                 items[0] = HandleItem { handle: self.diag_with(INSPECT)?, rights: INSPECT };
-                Ok(1)
+                Ok((1, 0))
             }
-            Role::Probe => Ok(0),
+            Role::Probe => Ok((0, 0)),
             Role::Modeld => {
                 // A second handle, which `modeld` can neither copy nor send on.
                 let both = READ | WRITE;
                 let link = handle_duplicate(self.link, both | TRANSFER).map_err(|status| ("duplicate", status))?;
                 items[0] = HandleItem { handle: link, rights: both };
-                Ok(1)
+                Ok((1, 0))
             }
             Role::Permd => {
                 let for_permd = LOOKUP | READ | GRANT;
@@ -343,7 +375,7 @@ impl Init {
                     HandleItem { handle: ask, rights: BOTH_WAYS },
                     HandleItem { handle: admin, rights: BOTH_WAYS },
                 ];
-                Ok(4)
+                Ok((4, 0))
             }
             Role::Shell => {
                 // The shell decides for `permd`: it comes after it in a row.
@@ -354,7 +386,7 @@ impl Init {
                     HandleItem { handle: decide, rights: BOTH_WAYS },
                     HandleItem { handle: admin, rights: BOTH_WAYS },
                 ];
-                Ok(4)
+                Ok((4, 0))
             }
             Role::Desktop => {
                 // The desktop decides for `permd`: it comes after it in a row.
@@ -366,7 +398,7 @@ impl Init {
                     HandleItem { handle: self.diag_with(INSPECT)?, rights: INSPECT },
                     HandleItem { handle: decide, rights: BOTH_WAYS },
                 ];
-                Ok(4)
+                Ok((4, 0))
             }
             Role::Workbench => {
                 // The Workbench comes after the desktop in a row. Whatever
@@ -389,13 +421,20 @@ impl Init {
                     HandleItem { handle: core::mem::take(&mut self.for_workbench), rights: BOTH_WAYS },
                     HandleItem { handle: theirs.release(), rights: BOTH_WAYS },
                 ];
-                Ok(4)
+                Ok((4, 0))
             }
-            Role::App => {
-                let mut count = 0;
+            Role::App | Role::Outside => {
+                let (mut count, mut flags) = (0, 0);
                 if let Some(request) = self.connect(pid, registry_id)? {
                     items[count] = HandleItem { handle: request, rights: BOTH_WAYS };
                     count += 1;
+                }
+                // A program declared Outside, and no other, has a model
+                // channel while `modeld` runs (docs/13 section 9.1).
+                if let Some(model) = role.model().then(|| self.model(pid, registry_id)).flatten() {
+                    items[count] = HandleItem { handle: model, rights: BOTH_WAYS };
+                    count += 1;
+                    flags |= LAUNCH_MODEL;
                 }
                 // Beside the desktop an app has a window channel: the last
                 // handle of its launch message.
@@ -408,10 +447,27 @@ impl Init {
                         }
                     }
                     count += 1;
+                    flags |= LAUNCH_WINDOW;
                 }
-                Ok(count)
+                Ok((count, flags))
             }
         }
+    }
+
+    /// A model channel for the Outside program `pid`: `modeld` is sent the
+    /// serving end, with the PID that it names the program's turns by, and
+    /// the other end is for the program. `None` while no `modeld` runs, and
+    /// when it could not be told: the program then has no model.
+    fn model(&self, pid: u64, registry_id: u32) -> Option<u32> {
+        let modeld = self.modeld_channel()?;
+        let (model, serving) = channel_create().ok()?;
+        let end = HandleItem { handle: serving, rights: BOTH_WAYS };
+        if send(modeld, &Msg::NewClient { pid, registry_id }, &[end]) != Status::Ok {
+            handle_close(serving);
+            handle_close(model);
+            return None;
+        }
+        Some(model)
     }
 
     /// A window channel for the program `pid`: the desktop is sent the
@@ -486,6 +542,12 @@ impl Init {
     /// handle and this side of the bootstrap channel stay with `init` until
     /// the program has ended.
     fn start(&mut self, program: &Program) -> Result<(), Failed> {
+        // `modeld` is started with the first Outside program, before it, and
+        // again before the next when it has ended (D-A-10). When it does not
+        // start, the program has no model channel.
+        if program.role.model() && self.modeld.wanted() {
+            self.launch(&MODELD);
+        }
         let file = self.root.file(program.path.as_bytes(), READ | EXECUTE).map_err(|status| ("open", status))?;
         let registry_id = file_stat(file.value()).map_err(|status| ("stat", status))?.entry;
         let (mine, theirs) = channel_create().map_err(|status| ("channel", status))?;
@@ -497,27 +559,35 @@ impl Init {
                 return Err(("spawn", status));
             }
         };
-        let kept = if program.role == Role::Permd { 0 } else { process };
+        // The processes of `permd` and of `modeld` are watched apart.
+        let kept = if matches!(program.role, Role::Permd | Role::Modeld) { 0 } else { process };
         let child =
             Child { pid, channel: mine, process: kept, role: program.role, registry_id, awaited: program.awaited };
         match (program.role, self.permd) {
             // A `permd` that is started again takes the place of the last.
             (Role::Permd, Some(place)) => _ = self.children.replace(place, child),
             (Role::Permd, None) => self.permd = self.children.add(child),
+            (Role::Modeld, _) => self.modeld_place = self.children.add(child),
             // A row with more programs than places: the rest run unheard.
             _ => _ = self.children.add(child),
         }
-        if program.role == Role::Permd {
-            self.permd_process = process;
+        match program.role {
+            Role::Permd => self.permd_process = process,
+            Role::Modeld => {
+                self.modeld_process = process;
+                self.modeld.started();
+            }
+            _ => {}
         }
 
         let desktop = self.desktop_channel();
         let mut items = [HandleItem::default(); 4];
-        let count = self.gifts(program.role, pid, registry_id, desktop, &mut items)?;
+        let (count, given) = self.gifts(program.role, pid, registry_id, desktop, &mut items)?;
         let told = matches!(program.role, Role::Desktop | Role::Workbench);
         let flags = if told { program.flags | self.options } else { program.flags };
-        // An app beside the desktop has a window.
-        let flags = if program.role == Role::App && desktop.is_some() { flags | LAUNCH_WINDOW } else { flags };
+        // An app is told which of its channels it has: a window beside the
+        // desktop, and the model's when it is Outside and `modeld` runs.
+        let flags = flags | given;
         let launch = Msg::Launch { scenario: self.scenario, flags, registry_id };
         match send(mine, &launch, &items[..count]) {
             Status::Ok => {
@@ -568,20 +638,36 @@ impl Init {
 
     /// The desktop asks for the program of a registry id (docs/12 section
     /// 8.5). `init` starts it when its row of the registry is listed and of
-    /// class App and the table has a place for it, and tells the desktop
-    /// when it did not start.
+    /// class App and the table has a place for it, and for `modeld` when an
+    /// Outside program has that started first; and tells the desktop when
+    /// it did not start.
     fn asked(&mut self, desktop: Child, registry_id: u32) {
         let row = self.names.iter().position(|&name| name == Some(registry_id));
-        let status = match row.filter(|&row| launcher::startable(row as u32)) {
+        let program = row.filter(|&row| launcher::startable(row as u32)).map(|row| of_row(row as u32));
+        // An Outside program that `modeld` is started for needs two places.
+        let with_modeld = program.is_some_and(|program| program.role.model()) && self.modeld.wanted();
+        let places = if with_modeld { 2 } else { 1 };
+        let status = match program {
             // It would run unheard, and nobody could have it ended.
-            Some(_) if !self.children.has_room() => Status::NoMemory,
-            Some(row) => match self.start(&app(REGISTRY[row].image)) {
+            Some(_) if self.children.room() < places => Status::NoMemory,
+            Some(program) => match self.start(&program) {
                 Ok(()) => return,
                 Err((_, status)) => status,
             },
             None => Status::AccessDenied,
         };
         let _ = send(desktop.channel, &Msg::StartFailed { registry_id, status: status as u32 }, &[]);
+    }
+
+    /// The desktop asks for the end of a process, for a delegation (docs/13
+    /// section 8.3). Only an app that `init` started and still lists is
+    /// ended, in the assistant's name; the answer says how it went.
+    fn end_asked(&mut self, desktop: Child, pid: u64) {
+        let status = match self.children.end_of(pid) {
+            Some(process) => process_kill(process, actor::ASSISTANT),
+            None => Status::AccessDenied,
+        };
+        let _ = send(desktop.channel, &Msg::EndResult { pid, status: status as u32 }, &[]);
     }
 
     /// Starts the programs the row holds back, once every program they wait
@@ -665,13 +751,44 @@ impl Init {
             }
         }
         for (_, app) in self.children.iter() {
-            if app.role != Role::App || app.channel == 0 {
+            if !app.role.is_app() || app.channel == 0 {
                 continue;
             }
             if let Ok(Some(request)) = self.connect(app.pid, app.registry_id) {
                 let end = HandleItem { handle: request, rights: BOTH_WAYS };
                 if send(app.channel, &Msg::NewChannels, &[end]) != Status::Ok {
                     handle_close(request);
+                }
+            }
+        }
+    }
+
+    /// `modeld` has ended (docs/13 section 9.1). While an Outside program
+    /// runs a new one is started at once, and each of those programs is
+    /// sent a new model channel, `modeld`'s end before its own; else the
+    /// next start of an Outside program starts one. After the last start
+    /// that a boot has, `init` says so and goes on, and the programs find
+    /// their model channels closed.
+    fn model_ended(&mut self) {
+        handle_close(self.modeld_process);
+        self.modeld_process = 0;
+        if let Some(place) = self.modeld_place.take() {
+            self.ended(place);
+        }
+        match self.modeld.ended() {
+            After::Lost(restarts) => out!("SK:INIT:MODELD_LOST restarts={}", restarts),
+            // No `modeld` waits without a client.
+            After::Again if self.children.outside().next().is_none() => {}
+            After::Again => {
+                self.launch(&MODELD);
+                for app in self.children.outside() {
+                    let Some(model) = self.model(app.pid, app.registry_id) else {
+                        continue;
+                    };
+                    let end = HandleItem { handle: model, rights: BOTH_WAYS };
+                    if send(app.channel, &Msg::NewChannels, &[end]) != Status::Ok {
+                        handle_close(model);
+                    }
                 }
             }
         }
@@ -695,6 +812,10 @@ impl Init {
             EVENT_KILL_BROKER if self.permd_process != 0 => {
                 let _ = process_kill(self.permd_process, actor::INIT);
             }
+            // And `modeld`, which is started again (docs/13 section 9.6).
+            EVENT_KILL_MODELD if self.modeld_process != 0 => {
+                let _ = process_kill(self.modeld_process, actor::INIT);
+            }
             _ => {}
         }
     }
@@ -715,6 +836,11 @@ impl Init {
         if self.scenario == SCENARIO_M4_WBPROBE {
             self.launch(&app(REGISTRY[launcher::FAULTER as usize].image));
         }
+        // The test run has an Outside program that tries what a delegate
+        // must not reach (docs/13 section 9.6), and `modeld` before it.
+        if self.scenario == SCENARIO_M4_ASSIST_HOSTILE {
+            self.launch(&of_row(launcher::ASSIST_PROBE));
+        }
     }
 
     /// Something happened on a program's bootstrap channel.
@@ -731,6 +857,7 @@ impl Init {
             Ok((Some(Msg::TestEvent { code }), _)) => self.event(child, code),
             Ok((Some(Msg::Ready), _)) if child.role == Role::Desktop => self.ready(child),
             Ok((Some(Msg::Start { registry_id }), _)) if child.role == Role::Desktop => self.asked(child, registry_id),
+            Ok((Some(Msg::EndProcess { pid }), _)) if child.role == Role::Desktop => self.end_asked(child, pid),
             // No message that `init` takes: it is dropped.
             Ok(_) => {}
             // A message that is too long or brings handles. Closing the end
@@ -780,6 +907,9 @@ impl Init {
             if self.permd_process != 0 {
                 watch(self.permd_process, EXITED, Heard::Permd);
             }
+            if self.modeld_process != 0 {
+                watch(self.modeld_process, EXITED, Heard::Modeld);
+            }
             if self.control != 0 {
                 watch(self.control, READABLE | PEER_CLOSED, Heard::Control);
             }
@@ -804,9 +934,14 @@ impl Init {
                 self.restart();
                 continue;
             }
+            if seen().any(|(_, heard)| matches!(heard, Heard::Modeld)) {
+                // The same: its place may be another program's by now.
+                self.model_ended();
+                continue;
+            }
             for (item, heard) in seen() {
                 match heard {
-                    Heard::Permd => {}
+                    Heard::Permd | Heard::Modeld => {}
                     Heard::Control => self.controlled(item.observed),
                     Heard::Channel(place) => self.hear(place, item.observed),
                     Heard::Process(place) => self.ended(place),
@@ -887,6 +1022,9 @@ fn main() -> i32 {
         permd: None,
         permd_process: 0,
         restarts: 0,
+        modeld: Modeld::new(MODELD_RESTARTS_MAX),
+        modeld_place: None,
+        modeld_process: 0,
         later: row.later,
         flooded: false,
         children: Children::new(),

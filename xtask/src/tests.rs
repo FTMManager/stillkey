@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use sk_bootfs::{CLASS_APP, CLASS_SYSTEM};
-use stillkey_abi::launcher::{ASSIST_PROBE, ASSISTANT, REGISTRY};
+use stillkey_abi::launcher::REGISTRY;
 
 use crate::build::{self, Artifacts};
 use crate::inspect::{self, Corruption};
@@ -22,7 +22,7 @@ pub const NAMES: &str =
      m2-unit, m2-repro, m2-screen, m2-hello, m2-crash, m2-preempt, m2-prober, m2-kwrite, m2-kexec, m2-badfs, \
      m2, m3-unit, m3-grant, m3-dup, m3-prober, m3-brokerkill, m3-brokerloop, m3-table, m3-initexit, m3-shell, \
      m3-frames, m3, m4-unit, m4-nokbd, m4-walk, m4-contrast, m4-debug, m4-twogrants, m4-imposter, \
-     m4-wbprobe, m4-desktopkill, m4-mode, m4-chgrant, m4-link, m4 or \
+     m4-wbprobe, m4-desktopkill, m4-mode, m4-chgrant, m4-link, m4-assist-nolink, m4 or \
      all";
 
 pub struct TestOpts {
@@ -99,6 +99,7 @@ pub fn run(name: &str, o: &TestOpts) -> Result<(), String> {
         "m4-mode" => boots(&[m4::mode_boot, m4::small_boot]),
         "m4-chgrant" => boots(&[m4::chgrant_boot]),
         "m4-link" => boots(&[m4::link_boot]),
+        "m4-assist-nolink" => boots(&[m4::nolink_boot]),
         "m1" => check::require_present().and_then(|_| m1_suite(o)),
         "m2" => check::require_present().and_then(|_| m2_suite(o)),
         "m3" => check::require_present().and_then(|_| m3_suite(o)),
@@ -282,9 +283,10 @@ const M3_CRATES: [&str; 7] =
     ["stillkey-abi", "sk-bootfs", "sk-kcore", "sk-broker", "sk-elf", "stillkey-bootinfo", "xtask"];
 
 /// The entries of `BOOTFS.IMG`: those of Milestone 3 (docs/11 section 7),
-/// what stage 4a added (docs/12 section 5) and what stage 4b has added so
-/// far (docs/13 section 4): `bin/sysprobe`.
-const M3_ENTRIES: usize = 40;
+/// what stage 4a added (docs/12 section 5) and the five of stage 4b
+/// (docs/13 section 4): `bin/sysprobe`, `bin/modeld`, `bin/assistant`,
+/// `bin/assist-probe` and `docs/inject.txt`.
+const M3_ENTRIES: usize = 44;
 
 /// The types `libstill` has for the handle of a file and of a directory.
 const HANDLE_TYPES: [&str; 2] = ["File", "Dir"];
@@ -450,25 +452,13 @@ fn check_kept(sources: &[(String, String)]) -> Result<[usize; 2], String> {
     Ok(read)
 }
 
-/// Rows of the launcher registry whose programs a later step of stage 4b
-/// builds (docs/13, step G). The manifest has no line for them yet, and a
-/// row comes off this list with the commit that adds its program.
-const NOT_BUILT: [u32; 2] = [ASSISTANT, ASSIST_PROBE];
-
 /// Every row of the launcher registry has its line in the manifest: a
 /// program, whole, with the registry's process name, display name and class
 /// (docs/12 section 5). Returns how many rows were held to it.
 fn check_registry(manifest: &[bootfs::Row]) -> Result<usize, String> {
     let mut held = 0;
-    for (index, row) in REGISTRY.iter().enumerate() {
-        let line = manifest.iter().find(|line| line.path == row.image);
-        if NOT_BUILT.contains(&(index as u32)) {
-            if line.is_some() {
-                return Err(format!("the manifest has `{}` now: take its row off NOT_BUILT", row.image));
-            }
-            continue;
-        }
-        let Some(line) = line else {
+    for row in &REGISTRY {
+        let Some(line) = manifest.iter().find(|line| line.path == row.image) else {
             return Err(format!("the manifest has no `{}`, which the launcher registry names", row.image));
         };
         let (class, word) = if row.system { (CLASS_SYSTEM, "system") } else { (CLASS_APP, "app") };
@@ -573,7 +563,7 @@ fn m3_suite(o: &TestOpts) -> Result<(), String> {
 /// tests `--repeat` times.
 fn m4_suite(o: &TestOpts) -> Result<(), String> {
     let art = m4_unit(o)?;
-    let boots: [BootTest; 12] = [
+    let boots: [BootTest; 13] = [
         nokbd_boot,
         m4::walk_boot,
         m4::contrast_boot,
@@ -586,6 +576,7 @@ fn m4_suite(o: &TestOpts) -> Result<(), String> {
         m4::small_boot,
         m4::chgrant_boot,
         m4::link_boot,
+        m4::nolink_boot,
     ];
     repeated(o, &art, &boots)
 }
@@ -2081,12 +2072,7 @@ mod m4_unit_tests {
     #[test]
     fn the_manifest_must_agree_with_the_launcher_registry() {
         let text = fs::read_to_string(workspace_root().join("bootfs").join("MANIFEST")).unwrap();
-        assert_eq!(check_registry(&bootfs::parse_manifest(&text).unwrap()), Ok(5));
-        // The two rows of stage 4b have no program before its step G. A manifest
-        // that names one is told to take the row off the list of those.
-        let early = format!("{text}bin/assistant | program:assistant | assistant | Assistant | app | 0 | -\n");
-        let why = check_registry(&bootfs::parse_manifest(&early).unwrap()).unwrap_err();
-        assert!(why.contains("NOT_BUILT"), "{why}");
+        assert_eq!(check_registry(&bootfs::parse_manifest(&text).unwrap()), Ok(REGISTRY.len()));
         let changed = |from: &str, to: &str, names: &str| {
             assert_eq!(text.matches(from).count(), 1, "{from}");
             let why = check_registry(&bootfs::parse_manifest(&text.replace(from, to)).unwrap()).unwrap_err();
@@ -2097,6 +2083,10 @@ mod m4_unit_tests {
         changed("| ticker | Ticker | app |", "| ticker | Ticker | system |", "`bin/ticker`");
         changed("| workbench | Workbench | system |", "| workbench | Workbench | app |", "`bin/workbench`");
         changed("| faulter | Faulter |", "| fault | Faulter |", "`bin/faulter`");
+        // The two rows of stage 4b, which are apps: declared Outside is no class.
+        changed("| assistant | Assistant | app |", "| assistant | Assistant | system |", "`bin/assistant`");
+        changed("| assist-probe | Assist probe |", "| assist-probe | Probe |", "`bin/assist-probe`");
+        changed("bin/assistant | program:assistant", "bin/helper | program:assistant", "no `bin/assistant`");
         // A row without a line, a row that is no program, and one the build corrupts.
         changed("bin/imposter | program:imposter", "bin/imposter2 | program:imposter", "no `bin/imposter`");
         changed("bin/notes | program:notes", "bin/notes | file:bootfs/docs/welcome.txt", "`bin/notes`");

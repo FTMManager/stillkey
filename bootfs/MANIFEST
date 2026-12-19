@@ -46,3 +46,7 @@ docs/welcome.txt | file:bootfs/docs/welcome.txt | welcome | Welcome | app | 0 | 
 docs/second.txt | file:bootfs/docs/second.txt | second | Second page | app | 0 | -
 docs/secret.txt | file:bootfs/docs/secret.txt | secret | Secret | app | 0 | -
 docs/large.bin | gen:large | large | Large file | app | 0 | -
+bin/modeld | program:modeld | modeld | Model link | system | 0 | -
+bin/assistant | program:assistant | assistant | Assistant | app | 0 | -
+bin/assist-probe | program:assist-probe | assist-probe | Assist probe | app | 0 | -
+docs/inject.txt | file:bootfs/docs/inject.txt | inject | Injected page | app | 0 | -
