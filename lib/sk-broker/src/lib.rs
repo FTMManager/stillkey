@@ -1,12 +1,14 @@
 //! The rules of the permission broker `permd`, without its system calls
 //! (docs/11 sections 8.12 and 9): who may ask and how often, what a test
-//! policy decides, and the table of the grants it issued.
+//! policy decides, and the table of the grants it issued. For a program
+//! declared Outside a request is a list of lines (docs/13 section 9.2).
 
 #![no_std]
 #![forbid(unsafe_code)]
 
 pub mod admin;
 pub mod clients;
+pub mod lines;
 pub mod operator;
 pub mod policy;
 

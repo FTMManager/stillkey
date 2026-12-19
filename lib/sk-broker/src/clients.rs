@@ -2,9 +2,11 @@
 //! in this table, and `permd` finds the place from the channel a message
 //! arrived on. Nothing in a message names a client.
 
+use stillkey_abi::assist::Lines;
 use stillkey_abi::{REQUESTS_PER_SECOND, reason};
 
 use crate::Path;
+use crate::lines::List;
 
 /// As many as the system has processes.
 pub const CLIENTS_MAX: usize = 64;
@@ -29,6 +31,29 @@ pub struct Waiting {
     pub asked_ns: u64,
 }
 
+/// What `permd` does with a list of lines (docs/13 section 9.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListStep {
+    /// No list: answer `INVALID_ARGS`. It is not one of the eight a second.
+    Malformed,
+    /// Refuse the whole list at once, and log one denial with this reason.
+    Refuse(u32),
+    /// No line is left to ask anybody about: answer at once.
+    Reply(List),
+    /// Put the lines that are left to the person. The list waits under
+    /// this id.
+    Ask { request_id: u64, list: List },
+}
+
+/// A list that has no answer yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WaitingList {
+    pub request_id: u64,
+    pub list: List,
+    /// When it was taken, on the scale of `clock()`.
+    pub asked_ns: u64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Client {
     pub pid: u64,
@@ -40,11 +65,35 @@ pub struct Client {
     window_ns: u64,
     looked_at: u32,
     waiting: Option<Waiting>,
+    /// One thing waits a client: a request or a list, never both.
+    waiting_list: Option<WaitingList>,
 }
 
 impl Client {
     pub fn waiting(&self) -> Option<&Waiting> {
         self.waiting.as_ref()
+    }
+
+    pub fn waiting_list(&self) -> Option<&WaitingList> {
+        self.waiting_list.as_ref()
+    }
+
+    /// Whether one more request or list of the client is looked at now:
+    /// one waits at a time, and eight are looked at in a second, counted
+    /// from the first of them.
+    fn look(&mut self, now_ns: u64) -> bool {
+        if self.waiting.is_some() || self.waiting_list.is_some() {
+            return false;
+        }
+        if self.looked_at == 0 || now_ns.saturating_sub(self.window_ns) >= WINDOW_NS {
+            self.window_ns = now_ns;
+            self.looked_at = 0;
+        }
+        if self.looked_at >= REQUESTS_PER_SECOND {
+            return false;
+        }
+        self.looked_at += 1;
+        true
     }
 }
 
@@ -72,7 +121,8 @@ impl Clients {
             return None;
         }
         let place = self.places.iter().position(Option::is_none)?;
-        self.places[place] = Some(Client { pid, registry_id, channel, window_ns: 0, looked_at: 0, waiting: None });
+        let (window_ns, looked_at, waiting, waiting_list) = (0, 0, None, None);
+        self.places[place] = Some(Client { pid, registry_id, channel, window_ns, looked_at, waiting, waiting_list });
         Some(place)
     }
 
@@ -91,17 +141,9 @@ impl Clients {
         let Some(Some(client)) = self.places.get_mut(place) else {
             return Step::Refuse(reason::BUSY);
         };
-        if client.waiting.is_some() {
+        if !client.look(now_ns) {
             return Step::Refuse(reason::BUSY);
         }
-        if client.looked_at == 0 || now_ns.saturating_sub(client.window_ns) >= WINDOW_NS {
-            client.window_ns = now_ns;
-            client.looked_at = 0;
-        }
-        if client.looked_at >= REQUESTS_PER_SECOND {
-            return Step::Refuse(reason::BUSY);
-        }
-        client.looked_at += 1;
         let Some(path) = Path::of(path) else {
             return Step::Refuse(reason::BAD_PATH);
         };
@@ -109,6 +151,65 @@ impl Clients {
         let request_id = self.last_request;
         client.waiting = Some(Waiting { request_id, path, asked_ns: now_ns });
         Step::Ask { request_id, path }
+    }
+
+    /// A list from the client in `place`, in this order: only a program
+    /// declared Outside sends one, and from any other it is refused before
+    /// it is looked at; it is a list; then the rules of a request hold for
+    /// it as one request. A list of which no line is left is answered at
+    /// once and uses no id. `plain`: it came as a request for one file.
+    pub fn request_list(
+        &mut self,
+        place: usize,
+        now_ns: u64,
+        outside: bool,
+        lines: Lines<'_>,
+        plain: bool,
+    ) -> ListStep {
+        if !outside {
+            return ListStep::Refuse(reason::NOT_DELEGABLE);
+        }
+        let Some(list) = List::of(lines, plain) else {
+            return ListStep::Malformed;
+        };
+        let Some(Some(client)) = self.places.get_mut(place) else {
+            return ListStep::Refuse(reason::BUSY);
+        };
+        if !client.look(now_ns) {
+            return ListStep::Refuse(reason::BUSY);
+        }
+        if list.asked().next().is_none() {
+            return ListStep::Reply(list);
+        }
+        self.last_request += 1;
+        let request_id = self.last_request;
+        client.waiting_list = Some(WaitingList { request_id, list, asked_ns: now_ns });
+        ListStep::Ask { request_id, list }
+    }
+
+    pub fn waiting_list(&self, place: usize) -> Option<&WaitingList> {
+        self.get(place)?.waiting_list()
+    }
+
+    /// The client's list has its answer: nothing waits now. Gives what
+    /// waited.
+    pub fn decided_list(&mut self, place: usize) -> Option<WaitingList> {
+        self.places.get_mut(place)?.as_mut()?.waiting_list.take()
+    }
+
+    /// The place of the client whose list waits under `request_id`.
+    pub fn by_list(&self, request_id: u64) -> Option<usize> {
+        self.iter()
+            .find(|(_, client)| client.waiting_list.is_some_and(|w| w.request_id == request_id))
+            .map(|(place, _)| place)
+    }
+
+    /// The waiting list with the lowest id above `after`.
+    pub fn next_list(&self, after: u64) -> Option<(usize, &WaitingList)> {
+        self.iter()
+            .filter_map(|(place, client)| Some((place, client.waiting_list()?)))
+            .filter(|(_, waiting)| waiting.request_id > after)
+            .min_by_key(|(_, waiting)| waiting.request_id)
     }
 
     pub fn waiting(&self, place: usize) -> Option<&Waiting> {
@@ -142,7 +243,7 @@ impl Clients {
     }
 
     /// The client's channel closed. Its place is free; what it gives back
-    /// says whether a request was still waiting.
+    /// says whether a request or a list was still waiting.
     pub fn gone(&mut self, place: usize) -> Option<Client> {
         self.places.get_mut(place)?.take()
     }
