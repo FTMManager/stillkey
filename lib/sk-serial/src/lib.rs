@@ -2,7 +2,8 @@
 //! and the bytes that arrive, announced by the chip's interrupt.
 //!
 //! Loader and kernel both write their log lines through this, by port I/O
-//! only, never through a firmware protocol.
+//! only, never through a firmware protocol. The kernel's model link is a
+//! second port of the same kind (docs/13 section 8.1).
 
 #![no_std]
 
@@ -10,6 +11,8 @@ use core::arch::asm;
 
 /// COM1 on a PC.
 pub const COM1: u16 = 0x3F8;
+/// COM2 on a PC.
+pub const COM2: u16 = 0x2F8;
 
 /// How many times a status register is polled before a byte is given up.
 /// A missing or stuck port therefore costs a bounded delay, never a hang.
@@ -118,14 +121,24 @@ impl Port {
         self.out(IER, IER_RECEIVED);
     }
 
-    /// Sends one byte, waiting a bounded time for the transmitter.
-    pub fn write_byte(&self, byte: u8) {
+    /// Turns the "data available" interrupt off, or on again, and changes
+    /// nothing else. While it is off the bytes the chip holds stay in it,
+    /// and the chip takes no more than it has room for. Turned on again,
+    /// it makes its request at once if bytes wait.
+    pub fn receive_interrupt(&self, on: bool) {
+        self.out(IER, if on { IER_RECEIVED } else { 0x00 });
+    }
+
+    /// Sends one byte, waiting a bounded time for the transmitter. `false`:
+    /// the port did not take it in that time, and the byte is not sent.
+    pub fn write_byte(&self, byte: u8) -> bool {
         for _ in 0..POLL_LIMIT {
             if self.inp(LSR) & LSR_THR_EMPTY != 0 {
                 self.out(THR, byte);
-                return;
+                return true;
             }
         }
+        false
     }
 
     /// Sends text, turning each `\n` into CR LF.

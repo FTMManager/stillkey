@@ -18,6 +18,7 @@ mod grant;
 mod heap;
 mod input;
 mod ipc;
+mod link;
 mod log;
 mod lowmap;
 mod memory;

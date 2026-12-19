@@ -23,7 +23,8 @@ use stillkey_bootinfo::{Accepted, DIRECT_MAP_BASE};
 
 use crate::arch::{self, Global};
 use crate::{
-    console_in, fbcon, fsobj, input, log, memory, object, phys, proc, sched, selftest, tables, timer, virt,
+    console_in, fbcon, fsobj, input, link, log, memory, object, phys, proc, sched, selftest, tables, timer,
+    virt,
 };
 
 /// The first program, and the only one the kernel starts.
@@ -88,8 +89,9 @@ const DEBUG_REGISTERS: &[u8] = b"debug=registers";
 
 /// Steps 3 and 4 of docs/11 section 7: `init`'s bootstrap channel, holding
 /// the one message the kernel ever sends, and `init` itself. The message
-/// carries the three handles of Milestone 3, then the keyboard, and then
-/// the framebuffer, when there is one to hand out (docs/12 section 8.2).
+/// carries the three handles of Milestone 3, then the keyboard, then the
+/// model link, and then the framebuffer, when there is one to hand out
+/// (docs/12 section 8.2, docs/13 section 7).
 fn start_init(info: &Accepted<'static>) {
     let Some(Opened::File(index)) = fsobj::image().open("", INIT) else {
         panic!("{INIT} is not in BOOTFS.IMG");
@@ -103,7 +105,7 @@ fn start_init(info: &Accepted<'static>) {
     let mut table = Table::new(HANDLE_PAGE_SLOTS);
     table.grow().expect("no memory for the kernel's message");
     let mut account = Account::new(1);
-    let mut items = [HandleItem::default(); 5];
+    let mut items = [HandleItem::default(); 6];
     let mut count = 0;
     let mut item = |object, rights| {
         let handle = table.insert(object, rights).expect("a table with one page");
@@ -119,6 +121,9 @@ fn start_init(info: &Accepted<'static>) {
     item(Object::Console, READ | TRANSFER);
     // There is one also when no controller answered (docs/12 section 8.2).
     item(Object::Input, READ | TRANSFER);
+    // As the keyboard: there is one also when no port answered. `init`
+    // keeps it and hands on a second handle with less (docs/13 D-A-11).
+    item(Object::Link, READ | WRITE | DUPLICATE | TRANSFER);
     if let Some(screen) = memory::init(info.framebuffer()) {
         item(screen, MAP | READ | WRITE | TRANSFER);
     }
@@ -204,6 +209,7 @@ extern "C" fn on_own_tables() -> ! {
     proc::init();
     console_in::init();
     input::init();
+    link::init();
     start_init(info);
     selftest::frames(info.cmdline());
 

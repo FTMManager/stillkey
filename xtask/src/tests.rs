@@ -22,7 +22,7 @@ pub const NAMES: &str =
      m2-unit, m2-repro, m2-screen, m2-hello, m2-crash, m2-preempt, m2-prober, m2-kwrite, m2-kexec, m2-badfs, \
      m2, m3-unit, m3-grant, m3-dup, m3-prober, m3-brokerkill, m3-brokerloop, m3-table, m3-initexit, m3-shell, \
      m3-frames, m3, m4-unit, m4-nokbd, m4-walk, m4-contrast, m4-debug, m4-twogrants, m4-imposter, \
-     m4-wbprobe, m4-desktopkill, m4-mode, m4-chgrant, m4 or \
+     m4-wbprobe, m4-desktopkill, m4-mode, m4-chgrant, m4-link, m4 or \
      all";
 
 pub struct TestOpts {
@@ -98,6 +98,7 @@ pub fn run(name: &str, o: &TestOpts) -> Result<(), String> {
         "m4-desktopkill" => boots(&[m4::desktopkill_boot]),
         "m4-mode" => boots(&[m4::mode_boot, m4::small_boot]),
         "m4-chgrant" => boots(&[m4::chgrant_boot]),
+        "m4-link" => boots(&[m4::link_boot]),
         "m1" => check::require_present().and_then(|_| m1_suite(o)),
         "m2" => check::require_present().and_then(|_| m2_suite(o)),
         "m3" => check::require_present().and_then(|_| m3_suite(o)),
@@ -572,7 +573,7 @@ fn m3_suite(o: &TestOpts) -> Result<(), String> {
 /// tests `--repeat` times.
 fn m4_suite(o: &TestOpts) -> Result<(), String> {
     let art = m4_unit(o)?;
-    let boots: [BootTest; 11] = [
+    let boots: [BootTest; 12] = [
         nokbd_boot,
         m4::walk_boot,
         m4::contrast_boot,
@@ -584,6 +585,7 @@ fn m4_suite(o: &TestOpts) -> Result<(), String> {
         m4::mode_boot,
         m4::small_boot,
         m4::chgrant_boot,
+        m4::link_boot,
     ];
     repeated(o, &art, &boots)
 }
@@ -844,7 +846,7 @@ pub fn expect_status(outcome: &Outcome, want: i32) -> Result<(), String> {
 pub fn keep_evidence(dir: &Path, name: &str, art: &Artifacts, lines: &[String]) -> Result<PathBuf, String> {
     let keep = workspace_root().join("build").join(name);
     fs::create_dir_all(&keep).map_err(|e| e.to_string())?;
-    for file in ["serial.log", "qemu.log", "screen.ppm"] {
+    for file in ["serial.log", "qemu.log", "screen.ppm", "link.log"] {
         let _ = fs::copy(dir.join(file), keep.join(file));
     }
     let _ = fs::copy(&art.loader, keep.join("BOOTX64.EFI"));
@@ -887,6 +889,7 @@ pub fn boot_image(
         trace: false,
         gdb: false,
         keyboard: true,
+        link: false,
     })?;
     let raw = fs::read(dir.join("serial.log")).unwrap_or_default();
     let (lines, firmware_lines) = sk_lines(&raw);
@@ -948,6 +951,7 @@ fn hello_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String> {
             trace: false,
             gdb: false,
             keyboard: true,
+            link: false,
         },
         "SK:KERNEL:TIMER_OK",
     )?;
@@ -1006,6 +1010,7 @@ fn nokbd_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String> {
         trace: false,
         gdb: false,
         keyboard: false,
+        link: false,
     };
     let status = qemu::quit_after(&vm, "SK:KERNEL:TIMER_OK")?;
     let raw = fs::read(dir.join("serial.log")).unwrap_or_default();
@@ -1056,6 +1061,7 @@ fn frames_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String> 
         trace: false,
         gdb: false,
         keyboard: true,
+        link: false,
     };
     let status = qemu::quit_after(&vm, "SK:KERNEL:TIMER_OK")?;
     let raw = fs::read(dir.join("serial.log")).unwrap_or_default();
@@ -1492,6 +1498,7 @@ fn screen_boot(o: &TestOpts, art: &Artifacts) -> Result<(), String> {
             trace: false,
             gdb: false,
             keyboard: true,
+            link: false,
         },
         "SK:KERNEL:M1_OK",
         &ppm,

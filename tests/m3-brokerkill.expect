@@ -26,6 +26,7 @@ SK:KERNEL:SCHED_OK switches=6
 SK:KERNEL:BOOTFS entries=
 SK:KERNEL:CONSOLE irq=4 vector=0x24
 SK:KERNEL:KBD state=ready irq=1 vector=0x21
+SK:KERNEL:LINK state=absent
 SK:KERNEL:SPAWN pid=1 name=init class=System handles=1
 SK:KERNEL:INIT pid=1
 SK:APP:OUT pid=1 name=init | SK:INIT:SCENARIO name=m3-brokerkill programs=4

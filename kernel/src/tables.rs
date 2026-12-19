@@ -14,7 +14,7 @@ use sk_kcore::fault::{self, Charge};
 use sk_kcore::x86::{self, Gate, TablePointer, TrapFrame, Tss};
 
 use crate::arch::{self, Global};
-use crate::{console_in, halt, input, log, object, proc, qemu, sched, syscall, timer};
+use crate::{console_in, halt, input, link, log, object, proc, qemu, sched, syscall, timer};
 
 const IST_SIZE: usize = 16 << 10;
 
@@ -196,6 +196,8 @@ extern "C" fn isr_dispatch(frame: &mut TrapFrame) {
         stillkey_abi::CONSOLE_VECTOR => console_in::on_interrupt(),
         // A key; as above.
         stillkey_abi::INPUT_VECTOR => input::on_interrupt(),
+        // Bytes of the model link; as above.
+        stillkey_abi::LINK_VECTOR => link::on_interrupt(),
         x86::VECTOR_SYSCALL if frame.from_user() => syscall::syscall(frame),
         x86::VECTOR_PIC_SPURIOUS_MASTER | x86::VECTOR_PIC_SPURIOUS_SLAVE => {
             timer::on_spurious(frame.vector as u8)

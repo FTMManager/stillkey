@@ -8,6 +8,7 @@ mod follow;
 mod font;
 mod image;
 mod inspect;
+mod link;
 mod m2;
 mod m3;
 mod m4;
@@ -35,7 +36,7 @@ usage: cargo xtask <command>
   test   <m1-unit|m1-repro|m1-screen|m1-boot|m1-panic|m1-pge|m1-reject|m1-serial|m1-stalekey|m1|m2-unit|m2-repro|m2-screen|m2-hello|m2-crash|m2-preempt|m2-prober|m2-kwrite|m2-kexec|m2-badfs|m2|
           m3-unit|m3-grant|m3-dup|m3-prober|m3-brokerkill|m3-brokerloop|m3-table|m3-initexit|m3-shell|m3-frames|m3|
           m4-unit|m4-nokbd|m4-walk|m4-contrast|m4-debug|m4-twogrants|m4-imposter|m4-wbprobe|m4-desktopkill|
-          m4-mode|m4-chgrant|m4|all>
+          m4-mode|m4-chgrant|m4-link|m4|all>
          [--release] [--repeat N] [--accel kvm|tcg] [--timeout SECONDS]
   clean";
 
@@ -107,6 +108,7 @@ fn run_interactive(args: &Args) -> Result<(), String> {
         trace: args.trace,
         gdb: args.gdb,
         keyboard: true,
+        link: false,
     })?;
     let keep = util::workspace_root().join("build").join("run");
     fs::create_dir_all(&keep).map_err(|e| e.to_string())?;

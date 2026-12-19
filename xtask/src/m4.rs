@@ -1,8 +1,10 @@
 //! The tests of the desktop (docs/12 section 10): `m4`, the walkthrough,
 //! which `m4-contrast` and `m4-debug` run in the other theme and in debug
 //! mode, `m4-twogrants`, `m4-imposter`, `m4-wbprobe`, `m4-desktopkill` and
-//! `m4-mode`; and of stage 4b (docs/13 section 9.9): `m4-chgrant`.
+//! `m4-mode`; and of stage 4b (docs/13 section 9.9): `m4-chgrant` and
+//! `m4-link`.
 
+use std::cell::RefCell;
 use std::fs;
 use std::path::Path;
 
@@ -19,7 +21,7 @@ use crate::tests::{
     Outcome, TestOpts, boot_image, check_expect, expect_status, keep_evidence, loader_digest, report, sk_lines,
 };
 use crate::util::{cache_dir, sha256_hex, workspace_root};
-use crate::{image, m2, m3, png, screen};
+use crate::{image, link, m2, m3, png, screen};
 
 const DESKTOP: &str = "desktop";
 const NOTES: &str = "notes";
@@ -1191,6 +1193,7 @@ fn monitored<'a>(o: &TestOpts, dir: &'a Path) -> Vm<'a> {
         trace: false,
         gdb: false,
         keyboard: true,
+        link: false,
     }
 }
 
@@ -1455,6 +1458,52 @@ pub fn chgrant_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), Str
         None => Err("the probe did not end".to_string()),
     };
     m2::scenario(o, art, round, "m4-chgrant", &reaped, &check, &|_, log| check_chgrant_audit(log))
+}
+
+/// The end of the probe's line that says the host may send.
+const LINK_READY: &str = " | LINK ready";
+
+/// `m4-link` (docs/13 section 9.9): `sysprobe` alone, in the role of
+/// `modeld`, sends back every byte the link brings; its lines are in
+/// `tests/m4-link.expect`. The echo back end, a thread of the harness,
+/// sends the pattern in its two parts, the second while the probe sleeps,
+/// and compares what comes back byte for byte. It sends nothing before
+/// the probe's `LINK ready`: a byte that arrives while the kernel checks
+/// the port makes the port look absent.
+pub fn link_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String> {
+    let name = "m4-link";
+    let dir = cache_dir().join(name);
+    fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let echo = RefCell::new(link::Echo::start(link::open(&dir)?, link::FIRST, link::SECOND));
+    let reaped = |lines: &[String]| lines.iter().any(|line| line.starts_with("SK:KERNEL:REAPED pid=2 "));
+    let enough = |lines: &[String]| {
+        let echo = echo.borrow();
+        if lines.iter().any(|line| line.ends_with(LINK_READY)) {
+            echo.ready();
+        }
+        // A byte that came back wrong ends the run: the probe may wait for
+        // bytes the host never sends.
+        echo.failed() || reaped(lines)
+    };
+    let check = |lines: &[String], strays: &[String]| {
+        if let Some(line) = strays.first() {
+            return Err(format!("a line of the log does not start with `SK:`: `{line}`"));
+        }
+        // The VM has ended: what the link still owed then is a failure.
+        echo.borrow_mut().end().map_err(|why| format!("the link: {why}"))?;
+        if reaped(lines) { Ok(()) } else { Err("the probe did not end".to_string()) }
+    };
+    let audit = |_: &[String], log: &str| match m3::audit_lines(log)?.first() {
+        Some(entry) => Err(format!("an audit entry seq={} of kind `{}`", entry.seq, entry.kind)),
+        None => Ok(()),
+    };
+    let boot = m2::Boot { name, cmdline: "qemu_exit=on test=m4-link", script: &[], link: true };
+    let verdict = m2::scenario_of(o, art, round, &boot, &enough, &check, &audit);
+    // A run that failed before the link was asked says what the link saw.
+    match (verdict, echo.borrow_mut().end()) {
+        (Err(why), Err(link)) if !why.contains(&link) => Err(format!("{why}; the link: {link}")),
+        (verdict, _) => verdict,
+    }
 }
 
 /// The lines of the kernel's banner: from `PANIC_BEGIN` to `PANIC_END`.

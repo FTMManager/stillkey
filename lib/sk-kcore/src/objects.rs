@@ -159,6 +159,9 @@ pub enum Object {
     Console,
     /// The keyboard's ring of scan-code bytes; there is one.
     Input,
+    /// The model link, the second serial port (docs/13 section 8.1); there
+    /// is one, whether or not a port answered.
+    Link,
     /// The place of a `Memory` object in `memory::Memories`.
     Memory(Ref),
 }
@@ -176,6 +179,7 @@ impl Object {
             Object::Diag => object::DIAG,
             Object::Console => object::CONSOLE,
             Object::Input => object::INPUT,
+            Object::Link => object::LINK,
             Object::Memory(_) => object::MEMORY,
         }
     }
@@ -273,6 +277,7 @@ mod tests {
             (Object::Diag, object::DIAG),
             (Object::Console, object::CONSOLE),
             (Object::Input, object::INPUT),
+            (Object::Link, object::LINK),
             (Object::Memory(Ref { index: 2, generation: 5 }), object::MEMORY),
         ];
         for (thing, number) in all {

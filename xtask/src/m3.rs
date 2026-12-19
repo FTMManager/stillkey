@@ -690,7 +690,7 @@ fn grant_run(o: &TestOpts, art: &Artifacts, round: u32, v: &'static Variant) -> 
     };
     let audit = |lines: &[String], log: &str| check_grant_run(lines, log, v, &files);
     let script: &[Step] = if v.restart { &RESTART_SCRIPT } else { &[] };
-    let boot = Boot { name: v.scenario, cmdline: &format!("qemu_exit=on test={}", v.scenario), script };
+    let boot = Boot { name: v.scenario, cmdline: &format!("qemu_exit=on test={}", v.scenario), script, link: false };
     m2::scenario_of(o, art, round, &boot, &enough, &check, &audit)
 }
 

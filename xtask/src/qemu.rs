@@ -55,6 +55,38 @@ pub fn input_path(dir: &Path) -> PathBuf {
     dir.join("serial.in")
 }
 
+/// The files of the model link for a run directory (docs/13 section 6):
+/// the named pipe QEMU reads what the guest is sent from, and the plain
+/// file it writes what the guest sends to.
+pub fn link_in(dir: &Path) -> PathBuf {
+    dir.join("link.in")
+}
+
+pub fn link_out(dir: &Path) -> PathBuf {
+    dir.join("link.out")
+}
+
+/// QEMU's arguments for the model link.
+fn link_args(out: &str, input: &str) -> Vec<String> {
+    vec![
+        "-chardev".into(),
+        format!("file,id=link0,path={out},input-path={input}"),
+        "-serial".into(),
+        "chardev:link0".into(),
+    ]
+}
+
+/// QEMU's arguments for the guest's serial ports: the console, and after
+/// it the link (its output file and its pipe), which is then COM2. Without
+/// a link the machine has no second port.
+fn ports(serial: Serial, log: &str, typed: &str, link: Option<(&str, &str)>) -> Vec<String> {
+    let mut args = serial_args(serial, log, typed);
+    if let Some((out, input)) = link {
+        args.extend(link_args(out, input));
+    }
+    args
+}
+
 /// QEMU's arguments for the guest's serial port.
 fn serial_args(serial: Serial, log: &str, typed: &str) -> Vec<String> {
     match serial {
@@ -81,6 +113,10 @@ pub struct Vm<'a> {
     pub gdb: bool,
     /// `false`: the machine has no 8042 (docs/12 section 8.2).
     pub keyboard: bool,
+    /// `true`: the machine has a second serial port, the model link
+    /// (docs/13 section 6). `link::open` has made its pipe and holds it
+    /// open, so that QEMU does not wait for a writer at its start.
+    pub link: bool,
 }
 
 /// The program and arguments of docs/07 section 6 for `vm`. Also puts a fresh
@@ -123,7 +159,9 @@ fn command(vm: &Vm) -> Result<(String, Vec<String>), String> {
             return Err(format!("mkfifo {}: {made}", typed.display()));
         }
     }
-    args.extend(serial_args(vm.serial, &path(&serial_log)?, &path(&typed)?));
+    let link = if vm.link { Some((path(&link_out(dir))?, path(&link_in(dir))?)) } else { None };
+    let link = link.as_ref().map(|(out, input)| (out.as_str(), input.as_str()));
+    args.extend(ports(vm.serial, &path(&serial_log)?, &path(&typed)?, link));
     if vm.monitor {
         args.extend(["-monitor", "stdio"].map(String::from));
     }
@@ -240,7 +278,7 @@ fn after_marker(vm: &Vm, marker: &str, commands: &str) -> Result<i32, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Serial, marker_seen, serial_args};
+    use super::{Serial, link_args, marker_seen, ports, serial_args};
 
     #[test]
     fn what_the_guest_writes_goes_to_a_plain_file_also_when_somebody_types() {
@@ -252,6 +290,23 @@ mod tests {
             args,
             ["-chardev", "file,id=ser0,path=/run/serial.log,input-path=/run/serial.in", "-serial", "chardev:ser0"]
         );
+    }
+
+    #[test]
+    fn the_link_is_the_second_serial_port_and_what_the_guest_sends_goes_to_a_plain_file() {
+        let link = link_args("/run/link.out", "/run/link.in");
+        assert_eq!(
+            link,
+            ["-chardev", "file,id=link0,path=/run/link.out,input-path=/run/link.in", "-serial", "chardev:link0"]
+        );
+        // After the first `-serial`, so that the port is COM2. Without a
+        // link the machine has the console's port and no other.
+        for serial in [Serial::File, Serial::Typed] {
+            let console = serial_args(serial, "/run/serial.log", "/run/serial.in");
+            let both = ports(serial, "/run/serial.log", "/run/serial.in", Some(("/run/link.out", "/run/link.in")));
+            assert_eq!(both, [console.clone(), link.clone()].concat());
+            assert_eq!(ports(serial, "/run/serial.log", "/run/serial.in", None), console);
+        }
     }
 
     #[test]

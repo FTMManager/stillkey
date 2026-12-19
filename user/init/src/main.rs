@@ -12,8 +12,8 @@ use libstill::abi::msg::{
     EVENT_FLOOD_IN_PLACE, EVENT_KILL_BROKER, EVENT_REVOKE_WELCOME, LAUNCH_CONTRAST, LAUNCH_DEBUG, LAUNCH_DESKTOP,
     LAUNCH_PROBE, LAUNCH_SELF_TEST, LAUNCH_WINDOW, MAX_MESSAGE, Msg, SCENARIO_M3, SCENARIO_M3_BROKERKILL,
     SCENARIO_M3_BROKERLOOP, SCENARIO_M3_DUP, SCENARIO_M3_PROBER, SCENARIO_M4, SCENARIO_M4_CHGRANT,
-    SCENARIO_M4_CONTRAST, SCENARIO_M4_DEBUG, SCENARIO_M4_DESKTOPKILL, SCENARIO_M4_IMPOSTER, SCENARIO_M4_MODE,
-    SCENARIO_M4_TWOGRANTS, SCENARIO_M4_WBPROBE, SCENARIO_NONE,
+    SCENARIO_M4_CONTRAST, SCENARIO_M4_DEBUG, SCENARIO_M4_DESKTOPKILL, SCENARIO_M4_IMPOSTER, SCENARIO_M4_LINK,
+    SCENARIO_M4_MODE, SCENARIO_M4_TWOGRANTS, SCENARIO_M4_WBPROBE, SCENARIO_NONE,
 };
 use libstill::abi::rights::{EXECUTE, GRANT, INSPECT, INSPECT_REGISTERS, LOOKUP, MAP, READ, TRANSFER, WRITE};
 use libstill::abi::signals::{EXITED, PEER_CLOSED, READABLE};
@@ -140,6 +140,9 @@ const ROWS: &[Row] = &[
         programs: &[program("bin/sysprobe", Role::Probe)],
         later: &[],
     },
+    // The probe alone, in the role of `modeld`: it sends back what the link
+    // brings (docs/13 section 9.9).
+    Row { name: "m4-link", scenario: SCENARIO_M4_LINK, programs: &[program("bin/sysprobe", Role::Modeld)], later: &[] },
     SHELL_RUN,
     Row { name: "m3", scenario: SCENARIO_M3, programs: GRANT_RUN, later: &[] },
     Row { name: "m3-dup", scenario: SCENARIO_M3_DUP, programs: GRANT_RUN, later: &[] },
@@ -236,13 +239,16 @@ type Failed = (&'static str, Status);
 
 struct Init {
     /// What the kernel's message brought (docs/11 section 7, docs/12 section
-    /// 8.2). The console is 0 once the shell has it; the keyboard and the
-    /// framebuffer are 0 once the desktop has them, and the framebuffer
-    /// also when there is none.
+    /// 8.2, docs/13 section 7). The console is 0 once the shell has it; the
+    /// keyboard and the framebuffer are 0 once the desktop has them, and
+    /// the framebuffer also when there is none. The link stays here:
+    /// `modeld` gets a second handle, and `init` neither reads nor writes
+    /// it (docs/13 D-A-11).
     root: Dir,
     diag: u32,
     console: u32,
     input: u32,
+    link: u32,
     screen: u32,
     scenario: u32,
     /// Whether the row is the desktop's: `permd` is then started, and
@@ -317,6 +323,13 @@ impl Init {
                 Ok(1)
             }
             Role::Probe => Ok(0),
+            Role::Modeld => {
+                // A second handle, which `modeld` can neither copy nor send on.
+                let both = READ | WRITE;
+                let link = handle_duplicate(self.link, both | TRANSFER).map_err(|status| ("duplicate", status))?;
+                items[0] = HandleItem { handle: link, rights: both };
+                Ok(1)
+            }
             Role::Permd => {
                 let for_permd = LOOKUP | READ | GRANT;
                 let root = self.root.duplicate(for_permd | TRANSFER).map_err(|status| ("duplicate", status))?;
@@ -814,13 +827,14 @@ fn rest() -> ! {
 
 fn main() -> i32 {
     // The kernel's message: the boot command line, the three handles of
-    // Milestone 3, the keyboard as the fourth and, when there is a screen
-    // to hand out, the framebuffer as the fifth (docs/12 section 8.2). The
-    // last two stay open here.
+    // Milestone 3, the keyboard as the fourth, the model link as the fifth
+    // and, when there is a screen to hand out, the framebuffer as the sixth
+    // (docs/12 section 8.2, docs/13 section 7). The last three stay open
+    // here.
     let mut cmdline = [0u8; CMDLINE_MAX];
-    let mut handles = [0u32; 5];
+    let mut handles = [0u32; 6];
     let (len, count) = match channel_read(BOOTSTRAP, &mut cmdline, &mut handles) {
-        Ok((len, count @ (4 | 5))) => (len, count),
+        Ok((len, count @ (5 | 6))) => (len, count),
         other => {
             out!("SK:INIT:FAILED step=message result={:?}", other);
             return 1;
@@ -829,7 +843,7 @@ fn main() -> i32 {
 
     let mut row = row_of(&cmdline[..len]);
     let for_desktop = |row: &Row| row.programs.iter().any(|program| program.role == Role::Desktop);
-    if count == 4 && for_desktop(row) {
+    if count == 5 && for_desktop(row) {
         // No screen to hand out (D-K-35): there is no desktop to start.
         out!("SK:INIT:NO_SCREEN");
         row = &SHELL_RUN;
@@ -861,7 +875,8 @@ fn main() -> i32 {
         diag: handles[1],
         console: handles[2],
         input: handles[3],
-        screen: if count == 5 { handles[4] } else { 0 },
+        link: handles[4],
+        screen: if count == 6 { handles[5] } else { 0 },
         scenario: row.scenario,
         desktop: for_desktop(row),
         options,

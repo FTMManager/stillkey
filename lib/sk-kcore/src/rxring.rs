@@ -1,36 +1,42 @@
-//! The bytes that arrived on the serial console and that no program has
-//! read yet (docs/11 section 8.12). The interrupt handler puts them in, the
-//! `console_read` call takes them out, in the order they came. A byte that
-//! finds the ring full is dropped and counted.
+//! The bytes that arrived from a device and that no program has read yet:
+//! the serial console's (docs/11 section 8.12), the keyboard's, and the
+//! link's (docs/13 section 8.1). The interrupt handler puts them in, the
+//! read call takes them out, in the order they came. A byte that finds the
+//! ring full is dropped and counted; the link's handler asks first
+//! (`linkrx`), and drops none.
 
 use stillkey_abi::CONSOLE_RING;
 
-pub struct Ring {
-    bytes: [u8; CONSOLE_RING],
+/// A ring of `N` bytes.
+pub struct RingOf<const N: usize> {
+    bytes: [u8; N],
     /// The place of the oldest byte.
     first: usize,
     len: usize,
     dropped: u64,
 }
 
-impl Default for Ring {
-    fn default() -> Ring {
-        Ring::new()
+/// The console's ring, and the keyboard's.
+pub type Ring = RingOf<CONSOLE_RING>;
+
+impl<const N: usize> Default for RingOf<N> {
+    fn default() -> RingOf<N> {
+        RingOf::new()
     }
 }
 
-impl Ring {
-    pub const fn new() -> Ring {
-        Ring { bytes: [0; CONSOLE_RING], first: 0, len: 0, dropped: 0 }
+impl<const N: usize> RingOf<N> {
+    pub const fn new() -> RingOf<N> {
+        RingOf { bytes: [0; N], first: 0, len: 0, dropped: 0 }
     }
 
     /// Keeps the byte. `false` when the ring is full: the byte is dropped.
     pub fn push(&mut self, byte: u8) -> bool {
-        if self.len == CONSOLE_RING {
+        if self.len == N {
             self.dropped = self.dropped.saturating_add(1);
             return false;
         }
-        self.bytes[(self.first + self.len) % CONSOLE_RING] = byte;
+        self.bytes[(self.first + self.len) % N] = byte;
         self.len += 1;
         true
     }
@@ -41,7 +47,7 @@ impl Ring {
             return None;
         }
         let byte = self.bytes[self.first];
-        self.first = (self.first + 1) % CONSOLE_RING;
+        self.first = (self.first + 1) % N;
         self.len -= 1;
         Some(byte)
     }
@@ -52,6 +58,11 @@ impl Ring {
 
     pub fn is_empty(&self) -> bool {
         self.len == 0
+    }
+
+    /// Whether the next byte would be dropped.
+    pub fn is_full(&self) -> bool {
+        self.len == N
     }
 
     /// How many bytes found the ring full.
@@ -114,5 +125,33 @@ mod tests {
         }
         assert_eq!(ring.len() as u32, next_in - next_out);
         assert!(next_out > 2 * CONSOLE_RING as u32);
+    }
+
+    #[test]
+    fn a_ring_of_another_size_holds_that_many_bytes_and_says_when_it_is_full() {
+        let mut ring = RingOf::<4096>::new();
+        for index in 0..4096u32 {
+            assert!(!ring.is_full());
+            assert!(ring.push(index as u8));
+        }
+        assert!(ring.is_full());
+        assert_eq!((ring.len(), ring.dropped()), (4096, 0));
+        assert!(!ring.push(0xEE));
+        assert_eq!((ring.len(), ring.dropped()), (4096, 1));
+        assert_eq!(ring.pop(), Some(0));
+        assert!(!ring.is_full());
+        let out: Vec<u8> = core::iter::from_fn(|| ring.pop()).collect();
+        assert_eq!((out.len(), out[0], out[4094]), (4095, 1, 255));
+    }
+
+    #[test]
+    fn the_console_s_ring_is_as_it_was() {
+        let mut ring = Ring::new();
+        assert!(!ring.is_full());
+        for index in 0..CONSOLE_RING {
+            ring.push(index as u8);
+        }
+        assert!(ring.is_full());
+        assert_eq!(core::mem::size_of::<Ring>(), core::mem::size_of::<RingOf<256>>());
     }
 }

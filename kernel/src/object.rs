@@ -9,7 +9,7 @@ use sk_kcore::waits::Waits;
 use stillkey_abi::{diag, signals};
 
 use crate::arch::Global;
-use crate::{console_in, grant, input, memory, proc, sched, timer};
+use crate::{console_in, grant, input, link, memory, proc, sched, timer};
 
 static CHANNELS: Global<Channels> = Global::new(Channels::new());
 static WAITS: Global<Waits<{ sched::MAX_THREADS }>> = Global::new(Waits::new());
@@ -33,7 +33,7 @@ pub fn waitable(object: Object) -> u32 {
     match object {
         Object::Channel(_) | Object::Grant(_) => signals::READABLE | signals::PEER_CLOSED,
         Object::Process(_) => signals::EXITED,
-        Object::Console | Object::Input => signals::READABLE,
+        Object::Console | Object::Input | Object::Link => signals::READABLE,
         _ => 0,
     }
 }
@@ -45,6 +45,7 @@ pub fn signals(object: Object) -> u32 {
         Object::Process(pid) if proc::has_ended(pid) => signals::EXITED,
         Object::Console if console_in::readable() => signals::READABLE,
         Object::Input if input::readable() => signals::READABLE,
+        Object::Link if link::readable() => signals::READABLE,
         _ => 0,
     }
 }
@@ -55,6 +56,7 @@ pub fn wait_reason(object: Object) -> u32 {
         Object::Process(_) => diag::WAIT_PROCESS,
         Object::Console => diag::WAIT_CONSOLE,
         Object::Input => diag::WAIT_INPUT,
+        Object::Link => diag::WAIT_LINK,
         _ => diag::WAIT_CHANNEL,
     }
 }

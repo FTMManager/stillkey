@@ -18,9 +18,9 @@ use stillkey_abi::{
     DEBUG_BUDGET_PER_SECOND, DEBUG_WRITE_MAX, HandleItem, MAP_READ, MAP_WRITE, MESSAGE_MAX_HANDLES, SYS_ABI_VERSION,
     SYS_CHANNEL_CREATE, SYS_CHANNEL_READ, SYS_CHANNEL_WRITE, SYS_CLOCK, SYS_CONSOLE_READ, SYS_DEBUG_WRITE,
     SYS_DIAG_NOTE, SYS_DIAG_READ, SYS_DIR_OPEN, SYS_EXIT, SYS_FILE_READ, SYS_FILE_STAT, SYS_GRANT_CREATE,
-    SYS_GRANT_REVOKE, SYS_HANDLE_CLOSE, SYS_HANDLE_DUPLICATE, SYS_INPUT_READ, SYS_MEM_ALLOC, SYS_MEM_FREE,
-    SYS_MEMORY_CREATE, SYS_MEMORY_MAP, SYS_MEMORY_UNMAP, SYS_PROCESS_KILL, SYS_PROCESS_SPAWN, SYS_SLEEP, SYS_WAIT,
-    SYS_WAIT_MANY, SYS_YIELD, Status, WAIT_MANY_MAX, WaitItem,
+    SYS_GRANT_REVOKE, SYS_HANDLE_CLOSE, SYS_HANDLE_DUPLICATE, SYS_INPUT_READ, SYS_LINK_READ, SYS_LINK_WRITE,
+    SYS_MEM_ALLOC, SYS_MEM_FREE, SYS_MEMORY_CREATE, SYS_MEMORY_MAP, SYS_MEMORY_UNMAP, SYS_PROCESS_KILL,
+    SYS_PROCESS_SPAWN, SYS_SLEEP, SYS_WAIT, SYS_WAIT_MANY, SYS_YIELD, Status, WAIT_MANY_MAX, WaitItem,
 };
 
 /// One system call: `int 0x80`, number in `RAX`, arguments in `RDI`, `RSI`,
@@ -284,6 +284,22 @@ pub fn console_read(console: u32, buf: &mut [u8]) -> Result<usize, Status> {
 pub fn input_read(input: u32, buf: &mut [u8]) -> Result<usize, Status> {
     let args = [u64::from(input), buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0];
     value(syscall(SYS_INPUT_READ, args).0).map(|count| count as usize)
+}
+
+/// Takes the bytes the model link has brought that nobody has read yet: at
+/// most `buf.len()` of them, and at most 4,096 with one call. Waits while
+/// there is none (docs/13 section 8.1).
+pub fn link_read(link: u32, buf: &mut [u8]) -> Result<usize, Status> {
+    let args = [u64::from(link), buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0];
+    value(syscall(SYS_LINK_READ, args).0).map(|count| count as usize)
+}
+
+/// Sends up to 256 bytes on the model link. Returns how many the port
+/// took: all of them, or fewer when it did not take one within its
+/// bounded wait.
+pub fn link_write(link: u32, bytes: &[u8]) -> Result<usize, Status> {
+    let args = [u64::from(link), bytes.as_ptr() as u64, bytes.len() as u64, 0, 0];
+    value(syscall(SYS_LINK_WRITE, args).0).map(|count| count as usize)
 }
 
 /// A new zeroed `Memory` object of `len` bytes, rounded up to whole pages.

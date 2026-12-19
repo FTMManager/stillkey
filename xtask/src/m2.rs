@@ -675,7 +675,7 @@ pub fn scenario(
     check: &dyn Fn(&[String], &[String]) -> Result<(), String>,
     audit: &dyn Fn(&[String], &str) -> Result<(), String>,
 ) -> Result<(), String> {
-    let boot = Boot { name, cmdline: &format!("qemu_exit=on test={name}"), script: &[] };
+    let boot = Boot { name, cmdline: &format!("qemu_exit=on test={name}"), script: &[], link: false };
     scenario_of(o, art, round, &boot, enough, check, audit)
 }
 
@@ -687,6 +687,9 @@ pub struct Boot<'a> {
     /// What the harness types on the serial console, which then reads from
     /// a named pipe; empty for a run nobody types in.
     pub script: &'a [Step],
+    /// Whether the machine has the model link (docs/13 section 6), whose
+    /// host end the caller has opened.
+    pub link: bool,
 }
 
 /// `scenario` for any boot options, with or without a script.
@@ -714,6 +717,7 @@ pub fn scenario_of(
         trace: false,
         gdb: false,
         keyboard: true,
+        link: boot.link,
     };
     let mut seen = Vec::new();
     let followed = follow::follow(
@@ -821,6 +825,7 @@ pub fn screen_boot(o: &TestOpts, art: &Artifacts) -> Result<(), String> {
             trace: false,
             gdb: false,
             keyboard: true,
+            link: false,
         },
         "SK:KERNEL:PANIC_END\r\n",
         &ppm,

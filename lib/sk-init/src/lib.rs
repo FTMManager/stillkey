@@ -43,6 +43,10 @@ pub enum Role {
     /// A System program of the tests (docs/13 section 9.9): no handle, and
     /// after its launch message the image entries it cannot look up itself.
     Probe,
+    /// The model's back end (docs/13 section 3, D-A-11): a second handle to
+    /// the `Link`, to read and to write, which it can neither copy nor send
+    /// on.
+    Modeld,
 }
 
 /// A program `init` started and listens to.

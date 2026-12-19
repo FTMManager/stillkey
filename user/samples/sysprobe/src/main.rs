@@ -6,17 +6,25 @@
 //! prints one line a check, `CHGRANT <check>=<status or number>`. It has one
 //! thread: that a thread which already waits is woken by a revocation is
 //! shown by the host tests of `sk-kcore`.
+//!
+//! Under `m4-link` it is started in the role of `modeld` and holds the model
+//! link. After a few calls the kernel must refuse it says `LINK ready` and
+//! sends back every byte it reads, 256 at a time, with `LINK echoed=<n>`
+//! each 16,384 bytes. After 65,536 it sleeps two seconds without reading,
+//! says how many bytes the kernel kept meanwhile, and reads on.
 
 #![no_std]
 #![no_main]
 
-use libstill::abi::msg::{MAX_MESSAGE, Msg, SCENARIO_M4_CHGRANT};
+use libstill::abi::msg::{MAX_MESSAGE, Msg, SCENARIO_M4_CHGRANT, SCENARIO_M4_LINK};
 use libstill::abi::rights::{DUPLICATE, READ, WRITE};
 use libstill::abi::signals::{PEER_CLOSED, READABLE};
-use libstill::abi::{DEADLINE_NEVER, DEADLINE_NOW, FIRST_HANDLE, HandleItem, Status, WaitItem, action, actor};
+use libstill::abi::{
+    DEADLINE_NEVER, DEADLINE_NOW, FIRST_HANDLE, HandleItem, LINK_RING, LINK_WRITE_MAX, Status, WaitItem, action, actor,
+};
 use libstill::{
     channel_create, channel_read, channel_write, file_read, file_stat, grant_create, grant_revoke, handle_close,
-    handle_duplicate, out, recv, wait, wait_many,
+    handle_duplicate, link_read, link_write, out, recv, sleep, wait, wait_many,
 };
 
 libstill::entry!(main);
@@ -156,14 +164,90 @@ fn chgrant(own: u32) -> Option<()> {
     Some(())
 }
 
+/// The bytes between two `LINK echoed` lines.
+const MARK: usize = 16_384;
+/// What the host sends at first, and what it sends while the probe sleeps
+/// (docs/13 section 9.9).
+const FIRST: usize = 65_536;
+const SECOND: usize = 16_384;
+/// The most one `link_write` takes.
+const BLOCK: usize = LINK_WRITE_MAX as usize;
+
+/// One line of a check of the link that ends in a status.
+fn link_line(check: &str, status: Status) {
+    out!("LINK {}={}", check, status.name());
+}
+
+/// One line of a wait for the link: the signals that are set, or why there
+/// are none.
+fn link_seen(check: &str, result: Result<u32, Status>) {
+    match result {
+        Ok(set) => out!("LINK {}={}", check, set),
+        Err(status) => link_line(check, status),
+    }
+}
+
+/// Sends the bytes back, 256 at a time. `None`: the port did not take one.
+fn send_back(link: u32, bytes: &[u8]) -> Option<()> {
+    bytes.chunks(BLOCK).all(|block| link_write(link, block) == Ok(block.len())).then_some(())
+}
+
+/// Reads and sends back until `until` bytes have gone back in all, with a
+/// line each time `MARK` more have.
+fn echo(link: u32, echoed: &mut usize, until: usize) -> Option<()> {
+    let mut block = [0u8; BLOCK];
+    while *echoed < until {
+        // No read goes over a mark: its line comes when exactly that many
+        // bytes are back, and no later byte is on its way.
+        let most = BLOCK.min(MARK - *echoed % MARK);
+        let count = link_read(link, &mut block[..most]).ok()?;
+        send_back(link, &block[..count])?;
+        *echoed += count;
+        if *echoed % MARK == 0 {
+            out!("LINK echoed={}", *echoed);
+        }
+    }
+    Some(())
+}
+
+/// The checks of `m4-link` (docs/13 sections 8.1 and 9.9). `link` is the
+/// handle `init` gives `modeld`: to read and to write, and no more.
+fn link(link: u32) -> Option<()> {
+    link_line("read_none", refused(link_read(link, &mut [])));
+    link_line("write_none", refused(link_write(link, &[])));
+    link_line("write_long", refused(link_write(link, &[0u8; BLOCK + 1])));
+    link_line("duplicate", refused(handle_duplicate(link, READ)));
+    link_seen("idle", wait(link, READABLE, DEADLINE_NOW));
+    // The host sends nothing before this line: a byte that arrived while
+    // the kernel checked the port would have made the port look absent.
+    out!("LINK ready");
+    link_seen("wait", wait(link, READABLE, DEADLINE_NEVER));
+    let mut items = [WaitItem { handle: link, signals: READABLE, observed: 0 }];
+    link_seen("wait_many", wait_many(&mut items, DEADLINE_NEVER).map(|_| items[0].observed));
+
+    let mut echoed = 0;
+    echo(link, &mut echoed, FIRST)?;
+    // Nothing is read for two seconds, in which the host sends on: the
+    // kernel's ring fills, and what does not fit waits outside it.
+    sleep(2_000_000_000);
+    let mut ring = [0u8; LINK_RING];
+    let count = link_read(link, &mut ring).ok()?;
+    out!("LINK slept ring={}", count);
+    send_back(link, &ring[..count])?;
+    echoed += count;
+    echo(link, &mut echoed, FIRST + SECOND)
+}
+
 fn main() -> i32 {
     let mut bytes = [0u8; MAX_MESSAGE];
-    let launch = match recv(BOOTSTRAP, &mut bytes, &mut []) {
-        Ok((Some(Msg::Launch { scenario, registry_id, .. }), _)) => Some((scenario, registry_id)),
+    let mut handles = [0u32; 1];
+    let launch = match recv(BOOTSTRAP, &mut bytes, &mut handles) {
+        Ok((Some(Msg::Launch { scenario, registry_id, .. }), count)) => Some((scenario, registry_id, count)),
         _ => None,
     };
     let done = match launch {
-        Some((SCENARIO_M4_CHGRANT, own)) => chgrant(own).is_some(),
+        Some((SCENARIO_M4_CHGRANT, own, 0)) => chgrant(own).is_some(),
+        Some((SCENARIO_M4_LINK, _, 1)) => link(handles[0]).is_some(),
         _ => false,
     };
     out!("PROBE_END done={}", u8::from(done));
