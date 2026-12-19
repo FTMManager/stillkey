@@ -9,7 +9,7 @@
 
 use sk_ui::buf::Buf;
 use stillkey_abi::keys::{ALT, BACKSPACE, CTRL, DELETE, DOWN, ENTER, ESC, LEFT, RIGHT, STATE_DOWN, STATE_UP, TAB, UP};
-use stillkey_abi::launcher::{REGISTRY, Row, WORKBENCH};
+use stillkey_abi::launcher::{REGISTRY, Row, WORKBENCH, startable};
 
 use crate::keys::KeyEvent;
 
@@ -114,10 +114,13 @@ struct Entry {
     /// The place of its row in `REGISTRY`.
     row: u32,
     starting: bool,
+    /// It was asked for through a delegation: its window does not come to
+    /// the front by itself (docs/13 section 8.5).
+    quiet: bool,
     crash: Option<Crash>,
 }
 
-const NO_ENTRY: Entry = Entry { id: 0, row: 0, starting: false, crash: None };
+const NO_ENTRY: Entry = Entry { id: 0, row: 0, starting: false, quiet: false, crash: None };
 const NO_TILE: Tile = Tile { pid: 0, id: 0, crashed: false, asking: 0, files: 0, surface: false };
 
 /// Whether `name` has `part` in it, whatever the case of the letters.
@@ -242,16 +245,21 @@ impl Launcher {
         true
     }
 
-    /// A program has a window. A program that was asked for comes to the
-    /// front when the launcher is in front and no sheet is open; any other
-    /// gets its tile only. `false`, and nothing changes, when there is no
-    /// room for a tile or the PID has one already.
+    /// A program has a window. A program a person asked for comes to the
+    /// front when the launcher is in front and no sheet is open; any other,
+    /// and one that was started through a delegation, gets its tile only.
+    /// `false`, and nothing changes, when there is no room for a tile or the
+    /// PID has one already.
     pub fn client(&mut self, pid: u64, id: u32, sheet_open: bool) -> bool {
         if pid == 0 || self.tile_count == TILES_MAX || self.tiles().iter().any(|tile| tile.pid == pid) {
             return false;
         }
         let asked = match self.entry_of(id) {
-            Some(at) => core::mem::take(&mut self.entries[at].starting),
+            Some(at) => {
+                let entry = &mut self.entries[at];
+                let quiet = core::mem::take(&mut entry.quiet);
+                core::mem::take(&mut entry.starting) && !quiet
+            }
             None => false,
         };
         let tile = Tile { pid, id, ..NO_TILE };
@@ -285,8 +293,35 @@ impl Launcher {
     /// `init` could not start the program.
     pub fn start_failed(&mut self, id: u32) {
         if let Some(at) = self.entry_of(id) {
-            self.entries[at].starting = false;
+            (self.entries[at].starting, self.entries[at].quiet) = (false, false);
             self.touch();
+        }
+    }
+
+    /// A start through a delegation (docs/13 section 8.5): the registry id
+    /// to ask `init` for, when the row is one `init` starts and its program
+    /// neither runs nor is starting. Its window will not come to the front,
+    /// unless a person asks for the program meanwhile.
+    pub fn quiet_start(&mut self, row: u32) -> Option<u32> {
+        let at = self.entries().iter().position(|entry| entry.row == row).filter(|_| startable(row))?;
+        let id = self.entries[at].id;
+        if !matches!(self.state_of(&self.entries[at]), State::Stopped | State::Crashed) {
+            return None;
+        }
+        self.begin(id);
+        self.entries[at].quiet = true;
+        self.touch();
+        Some(id)
+    }
+
+    /// A new start of the program `id`: it takes the place of the tile that
+    /// crashed.
+    fn begin(&mut self, id: u32) {
+        while let Some(at) = self.tiles().iter().position(|tile| tile.id == id && tile.crashed) {
+            self.remove(at);
+        }
+        if let Some(at) = self.entry_of(id) {
+            self.entries[at].starting = true;
         }
     }
 
@@ -413,15 +448,16 @@ impl Launcher {
                 self.front = Front::App(view.pid);
                 Act::None
             }
-            State::Starting => Act::None,
-            State::Stopped | State::Crashed => {
-                // A new start takes the place of the tile that crashed.
-                while let Some(at) = self.tiles().iter().position(|tile| tile.id == view.id && tile.crashed) {
-                    self.remove(at);
-                }
+            State::Starting => {
+                // `init` was asked already. A start that was quiet is now
+                // one the person asked for.
                 if let Some(at) = self.entry_of(view.id) {
-                    self.entries[at].starting = true;
+                    self.entries[at].quiet = false;
                 }
+                Act::None
+            }
+            State::Stopped | State::Crashed => {
+                self.begin(view.id);
                 Act::Start(view.id)
             }
         }
@@ -571,6 +607,18 @@ impl Launcher {
     /// The registry's row of a registry id, when `init` has named it.
     pub fn registry(&self, id: u32) -> Option<&'static Row> {
         self.entry_of(id).map(|at| &REGISTRY[self.entries[at].row as usize])
+    }
+
+    /// The registry id of the program at `row` of the registry, when
+    /// `init` has named it.
+    pub fn id_of_row(&self, row: u32) -> Option<u32> {
+        self.entries().iter().find(|entry| entry.row == row).map(|entry| entry.id)
+    }
+
+    /// The tile of the program at `row` of the registry, while it runs.
+    pub fn running_of(&self, row: u32) -> Option<&Tile> {
+        let id = self.id_of_row(row)?;
+        self.tiles().iter().rev().find(|tile| tile.id == id && !tile.crashed)
     }
 
     /// The PID of the Workbench, while it runs.

@@ -53,6 +53,14 @@ pub const SHEET_TEXT_LINES: u32 = 5;
 pub const BUTTON_WIDTH: u32 = 136;
 pub const BUTTON_ROWS: u32 = 32;
 const BUTTON_APART: u32 = 24;
+/// How many rows of a list sheet are on the screen at once.
+pub const LIST_ROWS: u32 = 12;
+/// The lines a list sheet has for what it says under its list.
+pub const LIST_NOTE_LINES: u32 = 2;
+/// The side of the box of a row's tick, and where it begins in its row:
+/// after the bar of the selection and a cell.
+const TICK: u32 = 12;
+const TICK_AT: u32 = 12;
 
 /// The share of the screen's width that the Workbench's table takes, in
 /// hundredths.
@@ -91,6 +99,22 @@ pub struct Sheet {
     pub title: Rect,
     pub facts: Rect,
     pub text: Rect,
+    pub deny: Rect,
+    pub allow: Rect,
+    pub hint: Rect,
+}
+
+/// The list sheet and the access sheet (docs/05 section 3.4): from the top
+/// its band, a title, who asks, the list, what is said under it, the two
+/// buttons and a line of hints. It is as high as its rows need.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ListSheet {
+    pub rect: Rect,
+    pub band: Rect,
+    pub title: Rect,
+    pub who: Rect,
+    pub list: Rect,
+    pub note: Rect,
     pub deny: Rect,
     pub allow: Rect,
     pub hint: Rect,
@@ -223,6 +247,35 @@ impl Layout {
         }
     }
 
+    /// The sheet of a list of `rows` rows, in the middle of what is below
+    /// the top bar: a row for each, one at least and [`LIST_ROWS`] at most.
+    pub fn list_sheet(&self, rows: u32) -> ListSheet {
+        let inner = SHEET_WIDTH - 2 * PADDING;
+        let list_rows = rows.clamp(1, LIST_ROWS) * ROW;
+        let below = self.screen.h.saturating_sub(TOP_BAR_ROWS);
+        let title = SHEET_BAND_ROWS + PADDING;
+        let who = title + 24 + 8;
+        let list = who + ROW + 4;
+        let note = list + list_rows + 8;
+        let buttons = note + LIST_NOTE_LINES * LINE + PADDING;
+        let hint = buttons + BUTTON_ROWS + 12;
+        let height = hint + ROW + 12;
+        let x = self.screen.x + self.screen.w.saturating_sub(SHEET_WIDTH) / 2;
+        let y = TOP_BAR_ROWS + below.saturating_sub(height) / 2;
+        let middle = x + SHEET_WIDTH / 2;
+        ListSheet {
+            rect: Rect::new(x, y, SHEET_WIDTH, height),
+            band: Rect::new(x, y, SHEET_WIDTH, SHEET_BAND_ROWS),
+            title: Rect::new(x + PADDING, y + title, inner, 24),
+            who: Rect::new(x + PADDING, y + who, inner, ROW),
+            list: Rect::new(x + 8, y + list, SHEET_WIDTH - 16, list_rows),
+            note: Rect::new(x + PADDING, y + note, inner, LIST_NOTE_LINES * LINE),
+            deny: Rect::new(middle - BUTTON_APART - BUTTON_WIDTH, y + buttons, BUTTON_WIDTH, BUTTON_ROWS),
+            allow: Rect::new(middle + BUTTON_APART, y + buttons, BUTTON_WIDTH, BUTTON_ROWS),
+            hint: Rect::new(x + PADDING, y + hint, inner, ROW),
+        }
+    }
+
     /// The Workbench, on the whole screen.
     pub fn bench(&self) -> Bench {
         let (width, height) = (self.screen.w, self.screen.h);
@@ -262,6 +315,20 @@ impl Sheet {
     /// The rectangle of line `index` of the facts.
     pub fn fact(&self, index: u32) -> Option<Rect> {
         row_of(self.facts, index)
+    }
+}
+
+impl ListSheet {
+    /// The rectangle of the list's row `index`, counted from the first row
+    /// that is on the screen; `None` beyond the rows the sheet has.
+    pub fn row(&self, index: u32) -> Option<Rect> {
+        row_of(self.list, index)
+    }
+
+    /// The box of the tick of that row.
+    pub fn tick(&self, index: u32) -> Option<Rect> {
+        let row = self.row(index)?;
+        Some(Rect::new(row.x + TICK_AT, row.y + (ROW - TICK) / 2, TICK, TICK))
     }
 }
 

@@ -1,7 +1,8 @@
 //! `desktop` (docs/12 section 9.3): the program that has the screen and the
 //! keyboard. One loop: the keyboard first, then what `init` and `permd` say,
-//! then the windows. After each turn it draws what changed into a buffer of
-//! its own, copies that to the screen, and writes the text copies of what is
+//! then the windows, then the control channels of the delegations (docs/13
+//! section 8.5). After each turn it draws what changed into a buffer of its
+//! own, copies that to the screen, and writes the text copies of what is
 //! there. What it decides is in `sk_desk`; this file reads, sends and draws.
 
 #![no_std]
@@ -9,24 +10,33 @@
 
 use core::{ptr, slice};
 
-use libstill::abi::assist::LARGE_MESSAGE;
+use libstill::abi::assist::{
+    Assist, CONTROL_DONE, CONTROL_DROPPED, CONTROL_NOT_RUNNING, LARGE_MESSAGE, LINES_MAX, LinesBuf, TAKE_MAX, TEXT_MAX,
+};
 use libstill::abi::diag::{
     CrashRecord, GRANT_ACTIVE, GrantRecord, KIND_CRASHES, KIND_GRANTS, KIND_PROCESSES, KIND_SCREEN, KIND_TOTALS,
     ProcessRecord, SCREEN_BGRX, SCREEN_RGBX, STATE_CRASHED, ScreenRecord, Totals, text_of,
 };
+use libstill::abi::keys::FLAG_INJECTED;
+use libstill::abi::launcher::{row as registry_row, row_of_process};
 use libstill::abi::msg::{LAUNCH_CONTRAST, LAUNCH_DEBUG, MAX_MESSAGE, Msg, SURFACE_RGBX};
 use libstill::abi::rights::{MAP, READ, WRITE};
 use libstill::abi::signals::{PEER_CLOSED, READABLE};
-use libstill::abi::{DEADLINE_NOW, FIRST_HANDLE, HandleItem, Status, WaitItem};
-use libstill::{
-    Mapping, Memory, Message, StaticCell, alloc_bytes, clock, debug_write, diag_read, handle_close, input_read, out,
-    recv, recv_large, send, wait, wait_many,
+use libstill::abi::{
+    DEADLINE_NOW, FIRST_HANDLE, GRANT_RECORDS, HandleItem, MESSAGE_MAX_BYTES, Status, WAIT_MANY_MAX, WaitItem, action,
 };
+use libstill::{
+    Mapping, Memory, Message, StaticCell, alloc_bytes, channel_create, channel_read, clock, debug_write, diag_read,
+    handle_close, input_read, out, recv, recv_large, send, send_assist, wait, wait_many,
+};
+use sk_desk::control::{CONTROLS_MAX, Control, Controls, Counts, Do, decide};
 use sk_desk::copies::Copies;
 use sk_desk::desk::{Bar, Desk, Effect};
 use sk_desk::launcher::{Crash, Front};
 use sk_desk::layout::{self, Layout};
-use sk_desk::view::{self, Asked};
+use sk_desk::prompt::{ACCESS_MAX, Held, Row, Sheet, Target as Over};
+use sk_desk::view::{self, Asked, Listed};
+use sk_ui::outline::{OUTLINE_MAX, valid};
 use sk_ui::tokens::Theme;
 use sk_ui::{Canvas, Order, PIXEL, Rect, Target};
 
@@ -38,10 +48,16 @@ const BOOTSTRAP: u32 = FIRST_HANDLE;
 /// The bytes of the keyboard read with one call.
 const KEYS: usize = 64;
 /// The programs that have a window at one time: the 15 that `init` listens
-/// to, less `permd` and this one. With the keyboard, the channel to `init`
-/// and the prompt channel they are the 16 things of one wait (docs/12
-/// section 4).
+/// to, less `permd` and this one (docs/12 section 4).
 const WINDOWS: usize = 13;
+/// The things of one wait: the keyboard, the channel to `init`, the prompt
+/// channel, the windows, and the control channels (docs/13 section 8.5).
+const WAITED: usize = 3 + WINDOWS + CONTROLS_MAX;
+const _: () = assert!(WAITED as u64 <= WAIT_MANY_MAX);
+// An outline that is kept is one that a control channel can carry.
+const _: () = assert!(OUTLINE_MAX == TEXT_MAX);
+/// The bytes of the label in the record of a grant.
+const LABEL: usize = 112;
 /// The messages taken from one channel in one turn, so that no program
 /// keeps the others waiting.
 const TURN: usize = 32;
@@ -51,6 +67,8 @@ const CRASHES: usize = 8;
 const MS_NS: u64 = 1_000_000;
 const SECOND_NS: u64 = 1_000_000_000;
 /// In the list of a wait: the channel to `init`, and the prompt channel.
+/// A window has the number of its slot, and a control channel that of its
+/// place after the last slot.
 const INIT: usize = usize::MAX;
 const PROMPT: usize = usize::MAX - 1;
 
@@ -129,6 +147,38 @@ struct Window {
     /// line was written for.
     seq: Option<u32>,
     shown: Option<u32>,
+}
+
+/// The newest outline that the program of each window sent (docs/13
+/// section 8.8), in memory of this program's own.
+struct Outlines {
+    text: &'static mut [u8],
+    len: [usize; WINDOWS],
+}
+
+impl Outlines {
+    fn new() -> Option<Outlines> {
+        Some(Outlines { text: alloc_bytes(WINDOWS * OUTLINE_MAX)?, len: [0; WINDOWS] })
+    }
+
+    /// Keeps `text` for the window in `slot`. One that is too long or is no
+    /// text of an outline's form is dropped, and the one before stays.
+    fn keep(&mut self, slot: usize, text: &[u8]) {
+        if text.len() <= OUTLINE_MAX && valid(text) {
+            self.text[slot * OUTLINE_MAX..][..text.len()].copy_from_slice(text);
+            self.len[slot] = text.len();
+        }
+    }
+
+    /// The outline of the window in `slot`: empty when its program sent
+    /// none.
+    fn of(&self, slot: usize) -> &[u8] {
+        &self.text[slot * OUTLINE_MAX..][..self.len[slot]]
+    }
+
+    fn forget(&mut self, slot: usize) {
+        self.len[slot] = 0;
+    }
 }
 
 /// The frame, in a buffer of this program's own, and the framebuffer it is
@@ -258,11 +308,26 @@ struct Desktop {
     stale: bool,
     /// The boot is in debug mode (`LAUNCH_DEBUG`).
     debug: bool,
+    /// The control channels that are served.
+    controls: Controls,
+    outlines: Outlines,
+    /// Room for what the grants of one program are over, when the access
+    /// sheet is made.
+    held: &'static mut [u8],
+    /// Room for the longest message a channel carries: whatever comes
+    /// through a control channel is taken, and answered.
+    scratch: &'static mut [u8],
 }
 
 impl Desktop {
     fn slot_of(&self, pid: u64) -> Option<usize> {
         self.windows.iter().position(|window| window.as_ref().is_some_and(|window| window.pid == pid))
+    }
+
+    /// The registry's row of the program with this registry id.
+    fn row_of(&self, registry_id: u32) -> u32 {
+        let row = self.desk.launcher().registry(registry_id);
+        row.and_then(|row| row_of_process(row.process.as_bytes())).unwrap_or(u32::MAX)
     }
 
     // ---- What `init` says -------------------------------------------------
@@ -281,6 +346,7 @@ impl Desktop {
                     Some(place) if self.desk.client(pid, registry_id) => {
                         let window = Window { pid, channel, surface: None, damage: None, seq: None, shown: None };
                         self.windows[place] = Some(window);
+                        self.outlines.forget(place);
                     }
                     // No place or no tile for it: the program finds its
                     // window channel closed.
@@ -341,22 +407,29 @@ impl Desktop {
                 // Nothing waits.
                 Err(_) => return,
             }
-            let mut bytes = [0u8; MAX_MESSAGE];
+            let mut bytes = [0u8; LARGE_MESSAGE];
             let mut handles = [0u32; 1];
-            let Ok((msg, came)) = recv(prompt, &mut bytes, &mut handles) else {
+            let Ok((msg, came)) = recv_large(prompt, &mut bytes, &mut handles) else {
                 return self.lose_prompt();
             };
             // No message of `permd` brings a handle.
             handles[..came].iter().for_each(|&handle| _ = handle_close(handle));
             self.stale = true;
             match msg {
-                Some(Msg::Ask { request_id, pid, registry_id, action, path }) => {
+                Some(Message::Msg(Msg::Ask { request_id, pid, registry_id, action, path })) => {
                     if let Some(effect) = self.desk.ask(request_id, pid, registry_id, action, path) {
                         self.apply(effect);
                     }
                 }
-                Some(Msg::Cancel { request_id }) => self.desk.cancel(request_id),
-                Some(Msg::Outcome { request_id, outcome }) => self.desk.outcome(request_id, outcome),
+                Some(Message::Msg(Msg::Cancel { request_id })) => self.desk.cancel(request_id),
+                Some(Message::Msg(Msg::Outcome { request_id, outcome })) => self.desk.outcome(request_id, outcome),
+                Some(Message::Assist(Assist::AskList { request_id, pid, registry_id, outside, lines })) => {
+                    let effect = self.desk.ask_list(request_id, pid, registry_id, outside != 0, lines);
+                    if let Some(effect) = effect {
+                        self.apply(effect);
+                    }
+                }
+                Some(Message::Assist(Assist::HandsOffDone { revoked })) => self.desk.hands_off_done(revoked),
                 _ => {}
             }
         }
@@ -417,6 +490,327 @@ impl Desktop {
                     self.lose_prompt();
                 }
                 self.stale = true;
+            }
+            Effect::AnswerList { request_id, allow } => self.answer_list(request_id, allow),
+            Effect::Access(pid) => self.open_access(pid),
+            Effect::Given(pid) => {
+                if !self.give(pid) {
+                    self.desk.unserved(pid);
+                }
+                self.marked();
+                self.stale = true;
+            }
+            Effect::HandsOff => self.hands_off(),
+        }
+    }
+
+    // ---- The delegations (docs/13 sections 8.5 and 8.6) -------------------
+
+    /// The top bar names the apps that a control channel is served for.
+    fn marked(&mut self) {
+        self.desk.set_mark(self.controls.mark());
+    }
+
+    /// A new control channel for one action of the program `holder` over
+    /// the app at `target` of the registry. This end is served from now;
+    /// the far end is for `permd`, which wraps it in a grant. Gives the
+    /// place of this end and the far end; `None` when the places are taken
+    /// or there is no memory for a channel.
+    fn control_for(&mut self, holder: u64, holder_row: u32, action: u32, target: u32) -> Option<(usize, u32)> {
+        if self.controls.len() == CONTROLS_MAX {
+            return None;
+        }
+        let (near, far) = channel_create().ok()?;
+        let place = self.controls.add(Control { channel: near, holder, holder_row, action, target });
+        if place.is_none() {
+            handle_close(near);
+            handle_close(far);
+        }
+        place.map(|place| (place, far))
+    }
+
+    /// Gives up the channels of a message that did not go: both ends.
+    fn unmake(&mut self, made: &[(usize, u32)]) {
+        for &(place, far) in made {
+            if let Some((control, _)) = self.controls.remove(place) {
+                handle_close(control.channel);
+            }
+            handle_close(far);
+        }
+    }
+
+    /// The person answered a list. For each row that is allowed and over
+    /// an app a control channel is made, and `permd` gets its far end with
+    /// the answer, in the order of the rows. A row there is no channel for
+    /// is marked as not served.
+    fn answer_list(&mut self, request_id: u64, allow: u8) {
+        let mut made = [(0usize, 0u32); LINES_MAX];
+        let mut items = [HandleItem::default(); LINES_MAX];
+        let (mut count, mut unserved) = (0, 0u32);
+        if let Some((holder, registry_id)) = self.desk.asker_of(request_id).filter(|_| allow != 0) {
+            let holder_row = self.row_of(registry_id);
+            // The rows are copied: a channel that is made changes the desk.
+            let mut rows = [None; LINES_MAX];
+            for (place, row) in rows.iter_mut().zip(self.desk.rows_of(request_id)) {
+                *place = Some(*row);
+            }
+            for (at, row) in rows.iter().enumerate().filter(|(at, _)| allow & 1 << at != 0) {
+                let Some(Row { action, target: Over::App(app), .. }) = *row else {
+                    continue;
+                };
+                match self.control_for(holder, holder_row, action, app) {
+                    Some((place, far)) => {
+                        (made[count], items[count]) = ((place, far), HandleItem { handle: far, rights: READ | WRITE });
+                        count += 1;
+                    }
+                    None => unserved |= 1 << at,
+                }
+            }
+        }
+        let answer = Assist::AnswerList { request_id, allow: u32::from(allow), unserved };
+        // An answer that does not go ends the channel: `permd` refuses what
+        // waits when it finds this end closed.
+        if !self.prompt.is_some_and(|prompt| send_assist(prompt, &answer, &items[..count]) == Status::Ok) {
+            self.unmake(&made[..count]);
+            self.lose_prompt();
+        }
+        self.marked();
+        self.stale = true;
+    }
+
+    /// `F8` before an Outside program: what the kernel's records say the
+    /// program holds and held is read, and the access sheet opens with it.
+    fn open_access(&mut self, pid: u64) {
+        let mut held = [Held { id: 0, action: 0, target: &[], active: false }; GRANT_RECORDS];
+        let mut count = 0;
+        let mut rest = &mut self.held[..];
+        let mut raw = [0u8; GRANTS * GrantRecord::SIZE];
+        let mut cursor = 0;
+        loop {
+            let (ret, next) = diag_read(self.diag, KIND_GRANTS, cursor, raw.as_mut_ptr(), raw.len());
+            if ret > raw.len() as u64 {
+                return;
+            }
+            let records = raw[..ret as usize].chunks_exact(GrantRecord::SIZE).filter_map(GrantRecord::decode);
+            for record in records.filter(|record| record.grantee_pid == pid) {
+                // The label is the word of the action, a space, and what
+                // the grant is over.
+                let label = text_of(&record.label);
+                let over = label.iter().position(|&byte| byte == b' ').map_or(&[][..], |space| &label[space + 1..]);
+                if count == held.len() || rest.len() < over.len() {
+                    break;
+                }
+                let (place, tail) = core::mem::take(&mut rest).split_at_mut(over.len());
+                rest = tail;
+                place.copy_from_slice(over);
+                let active = record.state == GRANT_ACTIVE;
+                held[count] = Held { id: record.id, action: record.action, target: place, active };
+                count += 1;
+            }
+            if next == 0 {
+                break;
+            }
+            cursor = next;
+        }
+        self.desk.access(pid, &held[..count]);
+    }
+
+    /// Sends one `Give` with the far ends of the channels in `made`.
+    /// `false` when it did not go: the channels are given up, and the
+    /// prompt channel with them.
+    fn send_give(&mut self, pid: u64, lines: &LinesBuf, made: &[(usize, u32)]) -> bool {
+        let mut items = [HandleItem::default(); LINES_MAX];
+        for (item, &(_, far)) in items.iter_mut().zip(made) {
+            *item = HandleItem { handle: far, rights: READ | WRITE };
+        }
+        let give = Assist::Give { pid, lines: lines.lines() };
+        let sent = self.prompt.is_some_and(|prompt| send_assist(prompt, &give, &items[..made.len()]) == Status::Ok);
+        if !sent {
+            self.unmake(made);
+            self.lose_prompt();
+        }
+        sent
+    }
+
+    /// Allow on the access sheet of the program `pid`. The rows that were
+    /// ticked go to `permd` as `Give`, eight lines a message at most, each
+    /// row over an app with the far end of a new control channel; the
+    /// grants of the rows whose tick was removed go as `Take`. `false`
+    /// when not every row could be given: one with no channel is left out.
+    fn give(&mut self, pid: u64) -> bool {
+        let holder_row = self.desk.launcher().tile_of(pid).map_or(u32::MAX, |tile| self.row_of(tile.id));
+        // What the sheet says is copied: the desk changes while it is sent.
+        let mut rows = [None; ACCESS_MAX];
+        for (place, row) in rows.iter_mut().zip(self.desk.given()) {
+            *place = Some(row);
+        }
+        let mut ids = [0u64; GRANT_RECORDS];
+        let mut taken = 0;
+        for (place, id) in ids.iter_mut().zip(self.desk.taken()) {
+            *place = id;
+            taken += 1;
+        }
+
+        let mut lines = LinesBuf::new(LINES_MAX);
+        let mut made = [(0usize, 0u32); LINES_MAX];
+        let (mut count, mut all) = (0, true);
+        for row in rows.iter().flatten() {
+            let end = match row.target {
+                Over::App(app) => match self.control_for(pid, holder_row, row.action, app) {
+                    Some(end) => Some(end),
+                    None => {
+                        all = false;
+                        continue;
+                    }
+                },
+                _ => None,
+            };
+            let target = row.text().as_bytes();
+            // A message that is full goes, and this line begins the next.
+            if !lines.push(row.action, target) {
+                if !self.send_give(pid, &lines, &made[..count]) {
+                    end.iter().for_each(|&end| self.unmake(&[end]));
+                    return false;
+                }
+                lines.clear();
+                count = 0;
+                lines.push(row.action, target);
+            }
+            if let Some(end) = end {
+                made[count] = end;
+                count += 1;
+            }
+        }
+        if !lines.lines().is_empty() && !self.send_give(pid, &lines, &made[..count]) {
+            return false;
+        }
+        for chunk in ids[..taken].chunks(TAKE_MAX) {
+            let mut some = [0u64; TAKE_MAX];
+            some[..chunk.len()].copy_from_slice(chunk);
+            let take = Assist::Take { count: chunk.len() as u32, ids: some };
+            if !self.prompt.is_some_and(|prompt| send_assist(prompt, &take, &[]) == Status::Ok) {
+                self.lose_prompt();
+                return false;
+            }
+        }
+        all
+    }
+
+    /// `F10`: every control channel is closed, each with its last line,
+    /// and `permd` is told to end what the Outside programs hold.
+    fn hands_off(&mut self) {
+        for place in 0..CONTROLS_MAX {
+            self.control_ended(place);
+        }
+        if let Some(prompt) = self.prompt
+            && send_assist(prompt, &Assist::HandsOff, &[]) != Status::Ok
+        {
+            self.lose_prompt();
+        }
+        self.stale = true;
+    }
+
+    /// The answers that were given on one control channel since it was
+    /// made, as a line.
+    fn control_line(&mut self, control: &Control, counts: Counts) {
+        self.copies.event(format_args!(
+            concat!(
+                "SK:DESKTOP:CONTROL holder={} action={} target={}",
+                " done={} dropped={} not_allowed={} not_running={}"
+            ),
+            control.holder,
+            action::name(control.action).unwrap_or("-"),
+            registry_row(control.target).map_or("-", |row| row.process),
+            counts.done,
+            counts.dropped,
+            counts.not_allowed,
+            counts.not_running
+        ));
+    }
+
+    /// The control channel at `place` is over: it is closed with what its
+    /// queue holds, and its answers are written once more.
+    fn control_ended(&mut self, place: usize) {
+        if let Some((control, counts)) = self.controls.remove(place) {
+            handle_close(control.channel);
+            self.control_line(&control, counts);
+            self.marked();
+            self.stale = true;
+        }
+    }
+
+    /// Does what was decided about one message of a control channel, and
+    /// answers it: with the outline that was asked for, else with the
+    /// result. An answer that cannot be sent is dropped. Gives the result,
+    /// which is counted.
+    fn carry_out(&mut self, control: &Control, what: Do) -> u32 {
+        let app = control.target;
+        let result = match what {
+            Do::Answer(result) => result,
+            // The start is the launcher's own, and the window stays behind.
+            Do::Start => match self.desk.control_start(app) {
+                Some(Effect::Start(id)) if send(BOOTSTRAP, &Msg::Start { registry_id: id }, &[]) != Status::Ok => {
+                    self.desk.start_failed(id);
+                    CONTROL_NOT_RUNNING
+                }
+                _ => CONTROL_DONE,
+            },
+            Do::Outline => {
+                let slot = self.desk.pid_of(app).and_then(|pid| self.slot_of(pid));
+                let text = slot.map_or(&[][..], |slot| self.outlines.of(slot));
+                let _ = send_assist(control.channel, &Assist::Outline { text }, &[]);
+                return CONTROL_DONE;
+            }
+            // The key does not pass the routing of the keys of the keyboard.
+            Do::Key(event) => {
+                let slot = self.desk.pid_of(app).and_then(|pid| self.slot_of(pid));
+                let key = Msg::Key { key: event.key, mods: event.mods, state: event.state, flags: FLAG_INJECTED };
+                match slot.and_then(|slot| self.windows[slot].as_ref()) {
+                    Some(window) if send(window.channel, &key, &[]) == Status::Ok => CONTROL_DONE,
+                    // The app's queue is full: the key is dropped, as one
+                    // of the keyboard is.
+                    Some(_) => CONTROL_DROPPED,
+                    None => CONTROL_NOT_RUNNING,
+                }
+            }
+            Do::End => match self.desk.pid_of(app) {
+                Some(pid) if send(BOOTSTRAP, &Msg::EndProcess { pid }, &[]) == Status::Ok => CONTROL_DONE,
+                _ => CONTROL_NOT_RUNNING,
+            },
+        };
+        let _ = send_assist(control.channel, &Assist::ControlReply { result }, &[]);
+        result
+    }
+
+    /// Takes what waits on the control channel at `place`: each message
+    /// gets one answer, in the order they came.
+    fn control(&mut self, place: usize) {
+        for _ in 0..TURN {
+            let Some(control) = self.controls.get(place).copied() else {
+                return;
+            };
+            match wait(control.channel, READABLE | PEER_CLOSED, DEADLINE_NOW) {
+                // The grant is over: what the queue still holds is not
+                // read.
+                Ok(set) if set & PEER_CLOSED != 0 => return self.control_ended(place),
+                Ok(set) if set & READABLE != 0 => {}
+                // Nothing waits.
+                _ => return,
+            }
+            let mut handles = [0u32; 1];
+            let Ok((len, came)) = channel_read(control.channel, self.scratch, &mut handles) else {
+                // A message that cannot be taken: the channel is of no
+                // more use.
+                return self.control_ended(place);
+            };
+            handles[..came].iter().for_each(|&handle| _ = handle_close(handle));
+            // A message that brought something is none of the service's.
+            let msg = Assist::decode(&self.scratch[..len]).filter(|_| came == 0);
+            let what = decide(control.action, msg, self.desk.seen(control.target));
+            let result = self.carry_out(&control, what);
+            self.stale = true;
+            if let Some(counts) = self.controls.counted(place, result, clock() / MS_NS) {
+                self.control_line(&control, counts);
             }
         }
     }
@@ -479,7 +873,8 @@ impl Desktop {
                     // What the Workbench did may have changed the counts.
                     self.stale = true;
                 }
-                // An outline is taken and dropped: nothing reads one yet.
+                // The newest outline is kept for who may see the app.
+                Some(Message::Assist(Assist::Outline { text })) => self.outlines.keep(slot, text),
                 _ => {}
             }
         }
@@ -544,6 +939,7 @@ impl Desktop {
     fn gone(&mut self, slot: usize) {
         if let Some(window) = self.windows[slot].take() {
             handle_close(window.channel);
+            self.outlines.forget(slot);
             let crashed = self.crashed(window.pid);
             self.desk.gone(window.pid, crashed);
             // The kernel keeps so many crash records and no more: their
@@ -668,17 +1064,29 @@ impl Desktop {
                 view::strip(&mut screen.canvas, theme, &layout, strip.kind, name, strip.path.as_str());
             }
             view::shelf(&mut screen.canvas, theme, &layout, desk.launcher());
+            // The note of the top bar: what hands off ended, while that is
+            // said, else the apps that can be acted on.
+            let (notice, mark) = (desk.notice().map(view::notice_text), view::mark_text(&desk.mark()));
+            let note = notice.as_ref().map_or(mark.as_str(), |notice| notice.as_str());
+            let asking = desk.asking();
             match desk.sheet() {
-                None => view::top_bar(&mut screen.canvas, theme, &layout, desk.launcher(), bar, desk.asking()),
+                None => view::top_bar_with(&mut screen.canvas, theme, &layout, desk.launcher(), bar, asking, note),
                 Some(open) => {
                     let (request, top) = (open.request, layout.top_bar);
                     let name = desk.display_of(request.registry);
                     let below = Rect::new(top.x, top.bottom(), top.w, layout.screen.h.saturating_sub(top.bottom()));
                     screen.canvas.dim(below, theme);
-                    view::trusted_bar(&mut screen.canvas, theme, &layout, name, desk.asking(), bar.debug);
-                    let path = request.path.as_str();
-                    let asked = Asked { name, pid: request.pid, path, action: request.action, focus: open.focus };
-                    view::sheet(&mut screen.canvas, theme, &layout, &asked);
+                    view::trusted_bar_with(&mut screen.canvas, theme, &layout, name, asking, bar.debug, note);
+                    if matches!(open.sheet, Sheet::List | Sheet::Access) {
+                        let (rows, first, access) = (desk.rows(), desk.first(), open.sheet == Sheet::Access);
+                        let (pid, outside, focus) = (request.pid, open.outside, open.focus);
+                        let listed = Listed { name, pid, outside, access, rows, first, focus };
+                        view::list_sheet(&mut screen.canvas, theme, &layout, &listed);
+                    } else {
+                        let path = request.path.as_str();
+                        let asked = Asked { name, pid: request.pid, path, action: request.action, focus: open.focus };
+                        view::sheet(&mut screen.canvas, theme, &layout, &asked);
+                    }
                 }
             }
         }
@@ -755,7 +1163,15 @@ impl Desktop {
                 return Err(("copy", Status::InvalidArgs));
             }
         }
-        // The lines follow the frame they describe.
+        // The lines follow the frame they describe. The sheet of a list is
+        // as tall as its rows.
+        let sheet = match self.desk.sheet() {
+            Some(open) if matches!(open.sheet, Sheet::List | Sheet::Access) => {
+                layout.list_sheet(self.desk.rows().len() as u32).rect
+            }
+            _ => layout.sheet().rect,
+        };
+        self.desk.set_sheet(sheet);
         self.desk.report(&bar, shown, self.copies);
         Ok(())
     }
@@ -784,10 +1200,11 @@ impl Desktop {
     // ---- The loop ---------------------------------------------------------
 
     /// Waits until there is something to do, and does it: the keyboard
-    /// first, then `init` and `permd`, then the windows.
+    /// first, then `init` and `permd`, then the windows, then the control
+    /// channels.
     fn turn(&mut self) -> Result<(), Failed> {
-        let mut items = [WaitItem::default(); WINDOWS + 3];
-        let mut slots = [INIT; WINDOWS + 3];
+        let mut items = [WaitItem::default(); WAITED];
+        let mut slots = [INIT; WAITED];
         items[0] = WaitItem { handle: self.input, signals: READABLE, observed: 0 };
         let mut count = 1;
         if self.listening {
@@ -806,11 +1223,19 @@ impl Desktop {
                 count += 1;
             }
         }
+        for place in 0..CONTROLS_MAX {
+            if let Some(control) = self.controls.get(place) {
+                items[count] = WaitItem { handle: control.channel, signals: READABLE | PEER_CLOSED, observed: 0 };
+                slots[count] = WINDOWS + place;
+                count += 1;
+            }
+        }
         // The top bar counts the seconds. Lines that wait for the next
         // second are written when it begins, a guard ends at its time, and
-        // so does a strip.
+        // so do a strip and the note of hands off; the answers of a control
+        // channel that were counted and not written wait half a second.
         let second = (clock() / SECOND_NS + 1) * SECOND_NS;
-        let wakes = [self.copies.wake(), self.desk.wake()];
+        let wakes = [self.copies.wake(), self.desk.wake(), self.controls.next_line_ms()];
         let deadline = wakes.into_iter().flatten().fold(second, |soonest, ms| soonest.min(ms.saturating_mul(MS_NS)));
         match wait_many(&mut items[..count], deadline) {
             Ok(_) | Err(Status::TimedOut) => {}
@@ -827,7 +1252,13 @@ impl Desktop {
                 (0, _) => {}
                 (seen, INIT) => self.listening = seen & READABLE != 0 && self.hear().is_ok(),
                 (_, PROMPT) => self.asked(),
+                (_, slot) if slot >= WINDOWS => self.control(slot - WINDOWS),
                 (_, slot) => self.window(slot),
+            }
+        }
+        while let Some((place, counts)) = self.controls.overdue(now) {
+            if let Some(control) = self.controls.get(place).copied() {
+                self.control_line(&control, counts);
             }
         }
         self.sync_bench();
@@ -857,6 +1288,13 @@ fn too_small(mut screen: Screen, record: &ScreenRecord, theme: Theme) -> Failed 
     }
 }
 
+/// Makes the desk that of a start with Contrast+. A desk is a third of
+/// the stack, so the new one is made in a frame that ends here.
+#[inline(never)]
+fn with_contrast(desk: &mut Desk) {
+    *desk = Desk::new(true);
+}
+
 fn run() -> Result<core::convert::Infallible, Failed> {
     let gifts = launch()?;
     let record = mode(gifts.diag)?;
@@ -868,9 +1306,11 @@ fn run() -> Result<core::convert::Infallible, Failed> {
     let State { desk, copies } = STATE.take().ok_or(("state", Status::InvalidArgs))?;
     let (contrast, debug) = (gifts.flags & LAUNCH_CONTRAST != 0, gifts.flags & LAUNCH_DEBUG != 0);
     if contrast {
-        *desk = Desk::new(true);
+        with_contrast(desk);
     }
-    desk.set_sheet(screen.layout.sheet().rect);
+    let outlines = Outlines::new().ok_or(("outlines", Status::NoMemory))?;
+    let held = alloc_bytes(GRANT_RECORDS * LABEL).ok_or(("held", Status::NoMemory))?;
+    let scratch = alloc_bytes(MESSAGE_MAX_BYTES as usize).ok_or(("scratch", Status::NoMemory))?;
     let mut desktop = Desktop {
         input: gifts.input,
         diag: gifts.diag,
@@ -885,6 +1325,10 @@ fn run() -> Result<core::convert::Infallible, Failed> {
         counted: Counted::default(),
         stale: true,
         debug,
+        controls: Controls::new(),
+        outlines,
+        held,
+        scratch,
     };
 
     // The first frame shows the launcher with its rows and the shelf with

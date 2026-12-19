@@ -1,8 +1,9 @@
-//! What `desktop` draws of its own (docs/05 sections 3.1 and 3.3): the
+//! What `desktop` draws of its own (docs/05 sections 3.1, 3.3 and 3.4): the
 //! ground, the top bar, the shelf and the launcher, and for a request the
-//! trusted band, the sheet and the result strip. Each call draws in its
-//! rectangle of the layout and nowhere else, and never where the clip does
-//! not let it.
+//! trusted band, the sheet and the result strip; for an assistant the list
+//! sheet, the access sheet and the note of the top bar. Each call draws in
+//! its rectangle of the layout and nowhere else, and never where the clip
+//! does not let it.
 
 use core::fmt::Write;
 
@@ -12,11 +13,15 @@ use sk_ui::tokens::{Theme, Token};
 use sk_ui::widgets::{self, PADDING};
 use sk_ui::{Canvas, Rect, icons};
 use stillkey_abi::action;
+use stillkey_abi::launcher::row as registry_row;
 
+use crate::control::Mark;
 use crate::desk::Bar;
 use crate::launcher::{Focus, Front, Launcher, RowView, State, Tile};
-use crate::layout::{LAUNCHER_ROWS, LINE, Launcher as Panel, Layout, SHEET_PATH_LINES, SHEET_TEXT_LINES};
-use crate::prompt::{Focus as Button, Kind};
+use crate::layout::{
+    LAUNCHER_ROWS, LINE, LIST_NOTE_LINES, LIST_ROWS, Launcher as Panel, Layout, SHEET_PATH_LINES, SHEET_TEXT_LINES,
+};
+use crate::prompt::{Focus as Button, Kind, Row, Target};
 
 /// The width of a cell of body text.
 pub(crate) const CELL: u32 = 8;
@@ -105,12 +110,46 @@ pub fn ground(canvas: &mut Canvas, theme: Theme, rect: Rect) {
     canvas.fill(rect, theme.rgb(Token::Void));
 }
 
+/// Hides items of a bar until those that are shown fit between `left` and
+/// `end`: the first, as [`from_right`] does, and then the last ones, which
+/// stand leftmost.
+fn give_way(items: &mut [(Buf<24>, Token, bool)], left: u32, end: u32) {
+    let room = end.saturating_sub(left);
+    let fits = |items: &[(Buf<24>, Token, bool)]| {
+        let shown = items.iter().filter(|item| item.2);
+        shown.map(|item| Size::Body.of(item.0.as_str()).saturating_add(GAP)).sum::<u32>().saturating_sub(GAP) <= room
+    };
+    for at in core::iter::once(0).chain((1..items.len()).rev()) {
+        if fits(items) {
+            return;
+        }
+        items[at].2 = false;
+    }
+}
+
 /// The top bar while no sheet is open: the system's name and what is in
 /// front on the left, and on the right what runs, what is granted, what
 /// crashed, the `asking` requests that wait for an answer, the time and the
 /// Workbench's key. Its text is in the rows 8 to 23; the rows above and
 /// below stay `base` from edge to edge.
 pub fn top_bar(canvas: &mut Canvas, theme: Theme, layout: &Layout, launcher: &Launcher, bar: &Bar, asking: u32) {
+    top_bar_with(canvas, theme, layout, launcher, bar, asking, "");
+}
+
+/// The top bar with a note in `amber` (docs/05 section 3.4): which apps the
+/// assistant can act on, or what hands off ended. The note stands where the
+/// debug marker does, and three cells after the marker in debug mode. It is
+/// never shortened for what the bar counts: those items give way to it
+/// whole, the leftmost first. Without a note it is [`top_bar`].
+pub fn top_bar_with(
+    canvas: &mut Canvas,
+    theme: Theme,
+    layout: &Layout,
+    launcher: &Launcher,
+    bar: &Bar,
+    asking: u32,
+    note: &str,
+) {
     let rect = layout.top_bar;
     within(canvas, rect, |canvas| {
         canvas.fill(rect, theme.rgb(Token::Base));
@@ -132,13 +171,22 @@ pub fn top_bar(canvas: &mut Canvas, theme: Theme, layout: &Layout, launcher: &La
         if bar.debug {
             label(canvas, marker, marker.x, marker.y, theme.rgb(Token::Amber), "Debug: registers");
         }
+        let end = rect.right().saturating_sub(PADDING);
+        let mut taken = marker.right();
+        if !note.is_empty() {
+            let x = if bar.debug { marker.right().saturating_add(GAP) } else { marker.x };
+            let place = Rect::new(x, marker.y, end.saturating_sub(x), marker.h);
+            label(canvas, place, x, marker.y, theme.rgb(Token::Amber), note);
+            taken = x.saturating_add(Size::Body.of(note));
+        }
+        let left = taken.saturating_add(GAP);
 
         // From the right edge to the left. The hint is left out when there
         // is no room for all of it.
         let crashes = if bar.crashes > 0 { Token::Red } else { Token::Text2 };
         let mut hint = Buf::<24>::new();
         hint.push_str("F12 Workbench");
-        let items = [
+        let mut items = [
             (hint, Token::Muted, true),
             (uptime(bar.up_s), Token::Text2, true),
             (counted(asking, "asking", "asking"), Token::Amber, asking > 0),
@@ -146,8 +194,10 @@ pub fn top_bar(canvas: &mut Canvas, theme: Theme, layout: &Layout, launcher: &La
             (counted(bar.grants, "grant active", "grants active"), Token::Text, true),
             (counted(launcher.running(), "running", "running"), Token::Text, true),
         ];
-        let end = rect.right().saturating_sub(PADDING);
-        from_right(canvas, theme, &items, marker.right().saturating_add(GAP), end, y);
+        if !note.is_empty() {
+            give_way(&mut items, left, end);
+        }
+        from_right(canvas, theme, &items, left, end, y);
     });
 }
 
@@ -256,6 +306,9 @@ fn row(canvas: &mut Canvas, theme: Theme, at: Rect, view: &RowView, selected: Op
                 canvas.text(cell(STATE_CELL), y, Size::Body, red, "Crashed");
             }
         }
+        // Of an Outside program every grant counts, whatever it is over,
+        // and the word that says what it is stands last, whole.
+        let (one, many) = if view.row.outside { ("grant", "grants") } else { ("file", "files") };
         let mut access = Buf::<24>::new();
         let ink = match (view.row.system, view.files) {
             (true, _) => {
@@ -266,12 +319,17 @@ fn row(canvas: &mut Canvas, theme: Theme, at: Rect, view: &RowView, selected: Op
                 access.push_str("No access");
                 text2
             }
-            (false, files) => {
-                let _ = write!(access, "{files} {}", if files == 1 { "file" } else { "files" });
+            (false, count) => {
+                let _ = write!(access, "{count} {}", if count == 1 { one } else { many });
                 text
             }
         };
-        canvas.text_end(at.right().saturating_sub(PADDING), y, Size::Body, ink, access.as_str());
+        let mut end = at.right().saturating_sub(PADDING);
+        if view.row.outside {
+            end = canvas.text_end(end, y, Size::Body, theme.rgb(Token::Amber), "Outside");
+            access.push_str(" \u{b7} ");
+        }
+        canvas.text_end(end, y, Size::Body, ink, access.as_str());
     });
 }
 
@@ -361,19 +419,35 @@ pub fn launcher(canvas: &mut Canvas, theme: Theme, layout: &Layout, launcher: &L
 /// `amber` on a ground of `base`, since `amber` on the band is not read: at
 /// the top bar's place, or one cell after a name that reaches it.
 pub fn trusted_bar(canvas: &mut Canvas, theme: Theme, layout: &Layout, name: &str, asking: u32, debug: bool) {
+    trusted_bar_with(canvas, theme, layout, name, asking, debug, "");
+}
+
+/// The trusted band with the note of the top bar (docs/05 section 3.4),
+/// which is in `amber` on a ground of `base` as the debug marker is, and
+/// stands after it. Without a note it is [`trusted_bar`].
+pub fn trusted_bar_with(
+    canvas: &mut Canvas,
+    theme: Theme,
+    layout: &Layout,
+    name: &str,
+    asking: u32,
+    debug: bool,
+    note: &str,
+) {
     let rect = layout.top_bar;
     within(canvas, rect, |canvas| {
         let mut text = Buf::<64>::new();
         let _ = write!(text, "Stillkey asks \u{b7} {name}");
         let mut after = widgets::band(canvas, theme, rect, Size::Body, text.as_str());
         let y = widgets::middle(rect, Size::Body);
-        if debug {
-            let marker = layout.marker();
-            let x = marker.x.max(after.saturating_add(CELL));
-            let ground = Rect::new(x.saturating_sub(CELL / 2), marker.y, marker.w.saturating_add(CELL), marker.h);
+        let marker = layout.marker();
+        let shown = [(debug, "Debug: registers"), (!note.is_empty(), note)];
+        for (_, words) in shown.into_iter().filter(|(shown, _)| *shown) {
+            let (x, width) = (marker.x.max(after.saturating_add(CELL)), Size::Body.of(words));
+            let ground = Rect::new(x.saturating_sub(CELL / 2), marker.y, width.saturating_add(CELL), marker.h);
             canvas.fill(ground, theme.rgb(Token::Base));
-            let place = Rect::new(x, marker.y, marker.w, marker.h);
-            label(canvas, place, x, marker.y, theme.rgb(Token::Amber), "Debug: registers");
+            let place = Rect::new(x, marker.y, width, marker.h);
+            label(canvas, place, x, marker.y, theme.rgb(Token::Amber), words);
             after = ground.right();
         }
         let waiting = counted(asking, "asking", "asking");
@@ -455,6 +529,29 @@ fn fact(canvas: &mut Canvas, theme: Theme, at: Option<Rect>, label: &str, value:
     });
 }
 
+/// What every sheet begins with: its panel with an outline, and its band
+/// with the key, the words and the Workbench's key.
+fn ground_of_sheet(canvas: &mut Canvas, theme: Theme, rect: Rect, band: Rect) {
+    widgets::panel(canvas, theme, rect);
+    canvas.frame(rect, 1, theme.rgb(Token::BorderStrong));
+    widgets::band(canvas, theme, band, Size::Heading, "Stillkey asks");
+    let end = band.right().saturating_sub(PADDING);
+    let y = widgets::middle(band, Size::Body);
+    canvas.text_end(end, y, Size::Body, theme.rgb(Token::Void), "F12 Workbench");
+}
+
+/// Who asks, as every sheet says it: the app's name, its PID and that it is
+/// not trusted. Gives the column after the last of it.
+fn who_asks(canvas: &mut Canvas, theme: Theme, at: Rect, name: &str, pid: u64) -> u32 {
+    fact(canvas, theme, Some(at), "App", name, Token::Text);
+    let mut note = Buf::<48>::new();
+    let _ = write!(note, "PID {pid} \u{b7} untrusted app");
+    let cell = NOTE_CELL.max(VALUE_CELL + name.chars().count() as u32 + 2);
+    let x = at.x.saturating_add(cell.saturating_mul(CELL));
+    label_in(canvas, at, x, theme.rgb(Token::Text2), note.as_str());
+    x.saturating_add(Size::Body.of(note.as_str()))
+}
+
 /// The request sheet (docs/05 section 3.3): its band, who asks for what, the
 /// three facts in their order, what allowing means, the two buttons with the
 /// focus mark on one, and the keys. A path that is longer than a line goes
@@ -463,12 +560,7 @@ pub fn sheet(canvas: &mut Canvas, theme: Theme, layout: &Layout, asked: &Asked) 
     let sheet = layout.sheet();
     let (name, (does, act)) = (asked.name, verb(asked.action));
     within(canvas, sheet.rect, |canvas| {
-        widgets::panel(canvas, theme, sheet.rect);
-        canvas.frame(sheet.rect, 1, theme.rgb(Token::BorderStrong));
-        widgets::band(canvas, theme, sheet.band, Size::Heading, "Stillkey asks");
-        let end = sheet.band.right().saturating_sub(PADDING);
-        let y = widgets::middle(sheet.band, Size::Body);
-        canvas.text_end(end, y, Size::Body, theme.rgb(Token::Void), "F12 Workbench");
+        ground_of_sheet(canvas, theme, sheet.rect, sheet.band);
 
         let mut title = Buf::<64>::new();
         let _ = write!(title, "{name} wants to {does} one file");
@@ -479,13 +571,8 @@ pub fn sheet(canvas: &mut Canvas, theme: Theme, layout: &Layout, asked: &Asked) 
 
         // App, then the lines of the path and the volume under them, then
         // Action.
-        fact(canvas, theme, sheet.fact(0), "App", name, Token::Text);
         if let Some(at) = sheet.fact(0) {
-            let mut note = Buf::<48>::new();
-            let _ = write!(note, "PID {} \u{b7} untrusted app", asked.pid);
-            let cell = NOTE_CELL.max(VALUE_CELL + name.chars().count() as u32 + 2);
-            let x = at.x.saturating_add(cell.saturating_mul(CELL));
-            label_in(canvas, at, x, theme.rgb(Token::Text2), note.as_str());
+            who_asks(canvas, theme, at, name, asked.pid);
         }
         let per_line = (sheet.facts.w / CELL).saturating_sub(VALUE_CELL) as usize;
         let (mut row, mut rest) = (1, asked.path);
@@ -523,17 +610,154 @@ pub fn sheet(canvas: &mut Canvas, theme: Theme, layout: &Layout, asked: &Asked) 
     });
 }
 
+/// What a list sheet or the access sheet shows.
+#[derive(Clone, Copy, Debug)]
+pub struct Listed<'a> {
+    /// The name the registry has for the app.
+    pub name: &'a str,
+    pub pid: u64,
+    /// The app talks to a model outside the machine.
+    pub outside: bool,
+    /// It is the access sheet, which the person opened.
+    pub access: bool,
+    /// Every row, with its tick as it is now.
+    pub rows: &'a [Row],
+    /// The first row that is on the screen.
+    pub first: usize,
+    pub focus: Button,
+}
+
+/// What a row of a list would allow, in words.
+pub fn line_text(row: &Row) -> Buf<96> {
+    let does = match row.action {
+        action::START => "Start",
+        action::SEE => "See",
+        action::TYPE => "Type in",
+        action::END => "End",
+        action::READ => "Read",
+        _ => "Use",
+    };
+    let what = match &row.target {
+        Target::App(app) => registry_row(*app).map_or("App", |row| row.name),
+        Target::File(path) => path.as_str(),
+    };
+    let mut text = Buf::new();
+    let _ = write!(text, "{does} {what}");
+    text
+}
+
+/// What the top bar says while an app can be acted on (docs/05 section
+/// 3.4): at most two names, then how many more. Nothing without an app.
+pub fn mark_text(mark: &Mark) -> Buf<64> {
+    let mut text = Buf::new();
+    for (at, app) in mark.rows.iter().take(mark.shown).enumerate() {
+        let name = registry_row(*app).map_or("App", |row| row.name);
+        let _ = write!(text, "{}{name}", if at == 0 { "Assistant controls " } else { ", " });
+    }
+    if mark.shown > 0 && mark.more > 0 {
+        let _ = write!(text, " +{}", mark.more);
+    }
+    text
+}
+
+/// What the top bar says after hands off.
+pub fn notice_text(grants: u32) -> Buf<40> {
+    let mut text = Buf::new();
+    let _ = write!(text, "Hands off: {grants} {} ended", if grants == 1 { "grant" } else { "grants" });
+    text
+}
+
+/// The list sheet and the access sheet (docs/05 section 3.4): the band of
+/// every sheet, what is asked, who asks, the rows that are on the screen
+/// with their ticks, what may leave the machine, the two buttons, and the
+/// keys. The focus is on one button or on one row.
+pub fn list_sheet(canvas: &mut Canvas, theme: Theme, layout: &Layout, listed: &Listed) {
+    let total = listed.rows.len();
+    let shown = total.min(LIST_ROWS as usize);
+    let first = listed.first.min(total - shown);
+    let sheet = layout.list_sheet(shown as u32);
+    let name = listed.name;
+    let (text, text2, amber) = (theme.rgb(Token::Text), theme.rgb(Token::Text2), theme.rgb(Token::Amber));
+    within(canvas, sheet.rect, |canvas| {
+        ground_of_sheet(canvas, theme, sheet.rect, sheet.band);
+
+        let mut title = Buf::<64>::new();
+        let _ = match listed.access {
+            true => write!(title, "What {name} may do"),
+            false => write!(title, "{name} asks for {total} {}", if total == 1 { "thing" } else { "things" }),
+        };
+        within(canvas, sheet.title, |canvas| {
+            let y = widgets::middle(sheet.title, Size::Heading);
+            canvas.text(sheet.title.x, y, Size::Heading, text, title.as_str());
+            // Which rows of how many, when not all of them are on the screen.
+            if total > shown {
+                let mut range = Buf::<48>::new();
+                let _ = write!(range, "{}-{} of {total}", first + 1, first + shown);
+                let y = widgets::middle(sheet.title, Size::Body);
+                canvas.text_end(sheet.title.right(), y, Size::Body, text2, range.as_str());
+            }
+        });
+
+        let after = who_asks(canvas, theme, sheet.who, name, listed.pid);
+        if listed.outside {
+            label_in(canvas, sheet.who, after.saturating_add(2 * CELL), amber, "Outside");
+        }
+
+        for (place, (at, row)) in listed.rows.iter().enumerate().skip(first).take(shown).enumerate() {
+            let (Some(rect), Some(tick)) = (sheet.row(place as u32), sheet.tick(place as u32)) else {
+                break;
+            };
+            if listed.focus == Button::List(at) {
+                widgets::selection(canvas, theme, rect);
+            }
+            // The tick is a box, and a mark in it: never a colour alone.
+            canvas.frame(tick, 1, text);
+            if row.tick {
+                canvas.fill(tick.inset(3), text);
+            }
+            let x = rect.x.saturating_add(4 * CELL);
+            let words = Rect::new(x, rect.y, rect.right().saturating_sub(PADDING).saturating_sub(x), rect.h);
+            label_in(canvas, words, x, text, line_text(row).as_str());
+        }
+
+        if listed.outside {
+            let mut note = Buf::<160>::new();
+            let _ = write!(note, "What {name} can read or see it may send to the model outside this machine.");
+            within(canvas, sheet.note, |canvas| {
+                wrapped(note.as_str(), (sheet.note.w / CELL) as usize, LIST_NOTE_LINES, |index, line| {
+                    let y = sheet.note.y.saturating_add(index * LINE).saturating_add((LINE - Size::Body.height()) / 2);
+                    canvas.text(sheet.note.x, y, Size::Body, amber, line);
+                });
+            });
+        }
+
+        // On the access sheet the person decides for themself: nobody asks.
+        let (deny, allow, esc) =
+            if listed.access { ("Cancel", "Apply", "cancel") } else { ("Deny", "Allow ticked", "deny") };
+        widgets::button(canvas, theme, sheet.deny, deny, listed.focus == Button::Deny);
+        widgets::button(canvas, theme, sheet.allow, allow, listed.focus == Button::Allow);
+
+        let mut keys = Buf::<96>::new();
+        let _ = write!(keys, "Tab list/buttons   Up/Down row   Space tick   Enter confirm   Esc {esc}");
+        label_in(canvas, sheet.hint, sheet.hint.x, theme.rgb(Token::Muted), keys.as_str());
+    });
+}
+
 /// What the result strip says (docs/05 section 3.3). `name` is the name the
 /// registry has for the app; `path` is empty when the strip is about no
-/// path.
+/// path: a list, a window or a start.
 pub fn strip_text(kind: Kind, name: &str, path: &str) -> Buf<160> {
     let mut text = Buf::new();
     let _ = match (kind, path.is_empty()) {
-        (Kind::Allowed, _) => write!(text, "{name} can now read {path} \u{b7} F12 to manage"),
-        (Kind::Denied, _) => write!(text, "{name} was not given {path}"),
-        (Kind::NoFile, _) => write!(text, "{path} does not exist; nothing was shared"),
+        (Kind::Allowed, false) => write!(text, "{name} can now read {path} \u{b7} F12 to manage"),
+        (Kind::Allowed, true) => write!(text, "{name} was given what you allowed \u{b7} F12 to manage"),
+        (Kind::Denied, false) => write!(text, "{name} was not given {path}"),
+        (Kind::Denied, true) => write!(text, "{name} was given nothing"),
+        (Kind::NoFile, false) => write!(text, "{path} does not exist; nothing was shared"),
+        (Kind::NoFile, true) => write!(text, "What {name} asked for does not exist; nothing was shared"),
         (Kind::Failed, false) => write!(text, "{name} could not be given {path}"),
         (Kind::Failed, true) => write!(text, "{name} could not get a window"),
+        (Kind::NotAll, _) => write!(text, "{name} was not given all that you allowed \u{b7} F12 to see"),
         (Kind::StartFailed, _) => write!(text, "{name} could not be started"),
     };
     text

@@ -2,7 +2,9 @@
 
 use sk_desk::keys::KeyEvent;
 use sk_desk::route::{GUARD_MS, Place, Route, Router};
-use stillkey_abi::keys::{ALT, CTRL, ENTER, F9, F10, F11, F12, RIGHT, SHIFT, STATE_DOWN, STATE_REPEAT, STATE_UP, TAB};
+use stillkey_abi::keys::{
+    ALT, CTRL, ENTER, F8, F9, F10, F11, F12, RIGHT, SHIFT, STATE_DOWN, STATE_REPEAT, STATE_UP, TAB,
+};
 
 const A: u32 = b'a' as u32;
 const PLACES: [Place; 4] = [Place::Sheet, Place::Launcher, Place::Program(5), Place::Program(4)];
@@ -32,7 +34,7 @@ fn reached(route: Route) -> bool {
 fn a_reserved_key_reaches_nothing_in_any_place_with_any_modifier() {
     for place in PLACES {
         for mods in 0..8 {
-            for key in [F9, F11, F12] {
+            for key in [F8, F9, F10, F11, F12] {
                 let mut router = Router::new();
                 for state in [STATE_DOWN, STATE_REPEAT, STATE_REPEAT, STATE_UP] {
                     assert!(!reached(router.key(event(key, mods, state), place)), "{key:#x} {mods} {place:?}");
@@ -71,8 +73,9 @@ fn a_reserved_key_acts_on_its_first_press_only() {
     assert_eq!(router.key(event(F12, CTRL, STATE_DOWN), Place::Launcher), Route::None);
     router.key(up(F12), place);
     assert_eq!(router.key(event(F12, CTRL | SHIFT | ALT, STATE_DOWN), Place::Sheet), Route::Contrast);
-    // F10 is nobody's.
-    assert_eq!(router.key(down(F10), place), Route::Program(5, down(F10)));
+    // F10 and F8 are `desktop`'s too (docs/13 section 8.6).
+    assert_eq!(router.key(down(F10), place), Route::HandsOff);
+    assert_eq!(router.key(down(F8), place), Route::Access);
 }
 
 #[test]
@@ -241,4 +244,67 @@ fn more_keys_than_can_be_noted_lose_their_release_and_nothing_else() {
     assert_eq!(router.key(up(first), Place::Program(5)), Route::Program(5, up(first)));
     let last = first + 39;
     assert_eq!(router.key(up(last), Place::Program(5)), Route::None);
+}
+
+// ---- F8 and F10 (docs/13 section 8.6) ---------------------------------------
+//
+// The API these tests ask for: `Route::HandsOff` for the first press of F10
+// in every place, and `Route::Access` for the first press of F8 before a
+// program. Neither key reaches a program, the launcher or a sheet.
+
+#[test]
+fn f10_is_hands_off_in_every_place_on_its_first_press() {
+    for place in PLACES {
+        for mods in 0..8 {
+            let mut router = Router::new();
+            assert_eq!(router.key(event(F10, mods, STATE_DOWN), place), Route::HandsOff, "{mods} {place:?}");
+            assert_eq!(router.key(event(F10, mods, STATE_REPEAT), place), Route::None);
+            assert_eq!(router.key(event(F10, mods, STATE_UP), place), Route::None);
+            assert_eq!(router.key(event(F10, mods, STATE_DOWN), place), Route::HandsOff, "and on the next");
+        }
+    }
+}
+
+#[test]
+fn f10_acts_under_the_guard_of_a_sheet_and_is_no_press_the_sheet_dropped() {
+    let mut router = Router::new();
+    router.sheet_shown();
+    // Before the sheet's frame is out, and after.
+    assert_eq!(router.key(down(F10), Place::Sheet), Route::HandsOff);
+    router.key(up(F10), Place::Sheet);
+    router.guard_from(0);
+    assert_eq!(router.key(down(F10), Place::Sheet), Route::HandsOff);
+    assert_eq!(router.guard_over(GUARD_MS), Some(0));
+}
+
+#[test]
+fn f8_asks_for_the_access_sheet_before_a_program_and_does_nothing_elsewhere() {
+    for mods in 0..8 {
+        let mut router = Router::new();
+        assert_eq!(router.key(event(F8, mods, STATE_DOWN), Place::Program(5)), Route::Access, "{mods}");
+        assert_eq!(router.key(event(F8, mods, STATE_REPEAT), Place::Program(5)), Route::None);
+        assert_eq!(router.key(event(F8, mods, STATE_UP), Place::Program(5)), Route::None);
+        for place in [Place::Sheet, Place::Launcher] {
+            let mut router = Router::new();
+            for state in [STATE_DOWN, STATE_REPEAT, STATE_UP] {
+                assert_eq!(router.key(event(F8, mods, state), place), Route::None, "{mods} {place:?}");
+            }
+        }
+    }
+    // Under a guard it is no press the sheet dropped.
+    let mut router = Router::new();
+    router.sheet_shown();
+    router.guard_from(0);
+    router.key(down(F8), Place::Sheet);
+    assert_eq!(router.guard_over(GUARD_MS), Some(0));
+}
+
+#[test]
+fn the_two_new_keys_leave_the_keys_that_are_down_where_they_were() {
+    let mut router = Router::new();
+    assert_eq!(router.key(down(A), Place::Program(5)), Route::Program(5, down(A)));
+    assert_eq!(router.key(down(F10), Place::Program(5)), Route::HandsOff);
+    assert_eq!(router.key(down(F8), Place::Program(5)), Route::Access);
+    assert_eq!(router.key(repeat(A), Place::Program(5)), Route::Program(5, repeat(A)));
+    assert_eq!(router.key(up(A), Place::Program(5)), Route::Program(5, up(A)));
 }

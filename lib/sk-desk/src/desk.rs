@@ -1,7 +1,7 @@
-//! `desktop`'s decisions in one place (docs/12 sections 8.6, 8.7 and 9.3):
-//! the keyboard's bytes and what `permd` says go in, and what `desktop` must
-//! do comes out. The program around it reads, sends and draws, and decides
-//! nothing.
+//! `desktop`'s decisions in one place (docs/12 sections 8.6, 8.7 and 9.3,
+//! docs/13 sections 8.5 to 8.7): the keyboard's bytes and what `permd` says
+//! go in, and what `desktop` must do comes out. The program around it reads,
+//! sends and draws, and decides nothing.
 //!
 //! Every key event is taken to its end before the next is looked at: when
 //! one changes what is in front or opens a sheet, the next goes to the new
@@ -11,17 +11,26 @@ use core::fmt;
 
 use sk_ui::Rect;
 use stillkey_abi::action;
+use stillkey_abi::assist::{LINES_MAX, Lines};
+use stillkey_abi::launcher::{REGISTRY, delegable, row as registry_row};
 use stillkey_abi::msg::{OUTCOME_GRANTED, OUTCOME_NO_FILE};
 
+use crate::control::{Mark, Seen};
 use crate::copies::Copies;
 use crate::keys::{Decoder, KeyEvent};
 use crate::launcher::{Act, Front, Launcher};
 use crate::layout::LAUNCHER_ROWS;
-use crate::prompt::{Focus, How, Kind, Open, Path, Prompt, Request, Strip};
+use crate::prompt::{
+    ACCESS_MAX, Focus, Held, How, Kind, NO_ROW, Open, Path, Prompt, ROWS_SHOWN, Request, Row, Sheet, Strip, Target,
+};
 use crate::route::{Place, Route, Router};
 
 /// How long the result strip is shown.
 pub const STRIP_MS: u64 = 4000;
+/// How long the top bar says how many grants hands off ended.
+pub const HANDS_OFF_MS: u64 = 2000;
+/// How many `HANDSOFF` lines can wait for the next frame.
+const OWED_MAX: usize = 4;
 
 /// What `desktop` must do after a key or a message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,6 +43,17 @@ pub enum Effect {
     Theme,
     /// Answer `permd`'s request of this number.
     Answer { request_id: u64, allow: bool },
+    /// Answer `permd`'s list of this number: a bit for each row that is
+    /// allowed. The rows are [`Desk::rows_of`] until the result is known.
+    AnswerList { request_id: u64, allow: u8 },
+    /// `F8` before an Outside program: read what the program of this PID
+    /// holds, then call [`Desk::access`].
+    Access(u64),
+    /// Allow on the access sheet of the program of this PID: give it
+    /// [`Desk::given`] and take [`Desk::taken`].
+    Given(u64),
+    /// `F10`: close every control channel and tell `permd`.
+    HandsOff,
 }
 
 /// What the top bar shows that `desktop` reads from the kernel.
@@ -55,20 +75,55 @@ const SLOT_LAUNCHER: usize = 0;
 const SLOT_BAR: usize = 1;
 const SLOT_ROW: usize = 2;
 
-/// What a program reaches, as the text copy says it.
+/// What a program reaches, as the text copy says it. Of an Outside
+/// program every grant counts, whatever it is over.
 struct Access {
     system: bool,
-    files: u32,
+    outside: bool,
+    count: u32,
 }
 
 impl fmt::Display for Access {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match (self.system, self.files) {
-            (true, _) => f.write_str("system"),
-            (false, 0) => f.write_str("none"),
-            (false, files) => write!(f, "files:{files}"),
+        match (self.system, self.outside, self.count) {
+            (true, _, _) => f.write_str("system"),
+            (false, _, 0) => f.write_str("none"),
+            (false, true, grants) => write!(f, "grants:{grants}"),
+            (false, false, files) => write!(f, "files:{files}"),
         }
     }
+}
+
+/// The apps the mark of the top bar names, as the `BAR` line says them:
+/// nothing without one, else ` controls=<name>[,<name>][+<n>]`.
+struct Marked(Mark);
+
+impl fmt::Display for Marked {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Mark { rows, shown, more } = self.0;
+        for (at, row) in rows.iter().take(shown).enumerate() {
+            let name = registry_row(*row).map_or("unknown", |row| row.process);
+            write!(f, "{}{name}", if at == 0 { " controls=" } else { "," })?;
+        }
+        if shown > 0 && more > 0 {
+            write!(f, "+{more}")?;
+        }
+        Ok(())
+    }
+}
+
+/// What hands off ended, as the top bar says it.
+#[derive(Clone, Copy)]
+struct Notice {
+    grants: u32,
+    /// When it leaves.
+    until: u64,
+}
+
+/// How the strip says that what was allowed could not be granted. A list
+/// is a request without an action of its own.
+fn failed(request: &Request) -> Kind {
+    if request.action == 0 { Kind::NotAll } else { Kind::Failed }
 }
 
 /// The strip that is shown.
@@ -104,6 +159,18 @@ pub struct Desk {
     left: Option<How>,
     /// The number of the strip that had its line.
     reported_strip: Option<u32>,
+    /// What hands off ended, while the bar says it.
+    notice: Option<Notice>,
+    /// The counts of the `HANDSOFF` lines the next frame owes.
+    owed: [u32; OWED_MAX],
+    owed_count: usize,
+    /// The apps that can be acted on through a control channel now.
+    mark: Mark,
+    /// A number that changes with the notice and the mark.
+    changes: u32,
+    /// What the last `LINE` of each row of the open sheet said: 0 for a
+    /// row that is not on the screen, 1 for no tick, 2 for a tick.
+    lined: [u8; ACCESS_MAX],
 }
 
 impl Desk {
@@ -124,6 +191,12 @@ impl Desk {
             reported_sheet: None,
             left: None,
             reported_strip: None,
+            notice: None,
+            owed: [0; OWED_MAX],
+            owed_count: 0,
+            mark: Mark { rows: [0; 2], shown: 0, more: 0 },
+            changes: 0,
+            lined: [0; ACCESS_MAX],
         }
     }
 
@@ -155,10 +228,54 @@ impl Desk {
         self.prompt.asking()
     }
 
-    /// A number that changes whenever the sheet, its focus or the strip
-    /// does.
+    /// The rows of the list sheet or the access sheet that is open, with
+    /// their ticks as they are now.
+    pub fn rows(&self) -> &[Row] {
+        self.prompt.rows()
+    }
+
+    /// The first row of the open sheet that is on the screen.
+    pub const fn first(&self) -> usize {
+        self.prompt.first()
+    }
+
+    /// The rows of the list `id` for as long as it is kept; once it was
+    /// allowed, with the ticks of the answer.
+    pub fn rows_of(&self, id: u64) -> &[Row] {
+        self.prompt.rows_of(id)
+    }
+
+    /// The PID and the registry id of the program whose request has the
+    /// number `id`, until the result of the request is known: the program
+    /// the control channels of an allowed list are made for.
+    pub fn asker_of(&self, id: u64) -> Option<(u64, u32)> {
+        self.prompt.asker_of(id)
+    }
+
+    /// After [`Effect::Given`]: the rows to give.
+    pub fn given(&self) -> impl Iterator<Item = Row> + '_ {
+        self.prompt.given()
+    }
+
+    /// After [`Effect::Given`]: the grants to take.
+    pub fn taken(&self) -> impl Iterator<Item = u64> + '_ {
+        self.prompt.taken()
+    }
+
+    /// How many grants hands off ended, while the bar says it.
+    pub fn notice(&self) -> Option<u32> {
+        self.notice.map(|notice| notice.grants)
+    }
+
+    /// The apps the bar names as ones that can be acted on.
+    pub const fn mark(&self) -> Mark {
+        self.mark
+    }
+
+    /// A number that changes whenever the sheet, its focus or its ticks,
+    /// the strip, the notice or the mark does.
     pub const fn stamp(&self) -> u32 {
-        self.prompt.stamp().wrapping_add(self.strips)
+        self.prompt.stamp().wrapping_add(self.strips).wrapping_add(self.changes)
     }
 
     /// Where the layout has the sheet, for the text copy.
@@ -259,6 +376,16 @@ impl Desk {
                 self.launcher.next_app();
                 None
             }
+            Route::HandsOff => {
+                // `permd` refuses the lists that wait when it is told: no
+                // answer goes for them, and no strip says they were denied.
+                self.prompt.hands_off();
+                Some(Effect::HandsOff)
+            }
+            Route::Access => match before {
+                Front::App(pid) if self.outside(pid) => Some(Effect::Access(pid)),
+                _ => None,
+            },
             Route::Launch(event) => match self.launcher.key(event) {
                 Act::None => None,
                 Act::Start(id) => Some(Effect::Start(id)),
@@ -275,11 +402,31 @@ impl Desk {
 
     /// A press that reached the open sheet.
     fn sheet_key(&mut self, key: u32) -> Option<Effect> {
+        let sheet = self.prompt.open()?.sheet;
         let (request, allow) = self.prompt.key(key)?;
-        if !allow {
-            self.show_strip(Kind::Denied, request.registry, request.path);
+        match sheet {
+            Sheet::File => {
+                if !allow {
+                    self.show_strip(Kind::Denied, request.registry, request.path);
+                }
+                Some(Effect::Answer { request_id: request.id, allow })
+            }
+            Sheet::List => {
+                let bits = self.prompt.allowed(request.id);
+                if bits == 0 {
+                    self.show_strip(Kind::Denied, request.registry, Path::new());
+                }
+                Some(Effect::AnswerList { request_id: request.id, allow: bits })
+            }
+            // What became of it is in the Workbench and on the next sheet.
+            Sheet::Access => allow.then_some(Effect::Given(request.pid)),
         }
-        Some(Effect::Answer { request_id: request.id, allow })
+    }
+
+    /// Whether the program `pid` talks to a model outside the machine.
+    fn outside(&self, pid: u64) -> bool {
+        let row = self.launcher.tile_of(pid).and_then(|tile| self.launcher.registry(tile.id));
+        row.is_some_and(|row| row.outside)
     }
 
     // ---- What `init` and the programs say -------------------------------
@@ -364,12 +511,120 @@ impl Desk {
         (!kept).then_some(Effect::Answer { request_id: id, allow: false })
     }
 
+    /// `permd` asks with a list (docs/13 section 8.6). A list that cannot
+    /// be kept, or that a sheet could not show whole and as it is, is
+    /// answered with no row allowed at once: one with a line whose action
+    /// has no word, whose app cannot be delegated or was not named by
+    /// `init`, or whose path is none.
+    pub fn ask_list(&mut self, id: u64, pid: u64, registry: u32, outside: bool, lines: Lines<'_>) -> Option<Effect> {
+        let before = self.launcher.front();
+        let mut rows = [NO_ROW; LINES_MAX];
+        let mut count = 0;
+        for line in lines.iter() {
+            let row = Row::of(line.action, line.target).filter(|row| match row.target {
+                Target::App(app) => self.launcher.id_of_row(app).is_some(),
+                Target::File(_) => true,
+            });
+            let (Some(row), Some(place)) = (row, rows.get_mut(count)) else {
+                break;
+            };
+            *place = row;
+            count += 1;
+        }
+        // A list with a line that is no row is one of no row: the request
+        // that had its number is forgotten all the same.
+        let whole = count == lines.count() as usize;
+        let kept = self.prompt.ask_list(id, pid, registry, outside, if whole { &rows[..count] } else { &[] });
+        self.settle(before);
+        (!kept).then_some(Effect::AnswerList { request_id: id, allow: 0 })
+    }
+
+    /// What the program `pid` holds was read, after [`Effect::Access`]: the
+    /// access sheet opens, with the apps that can be delegated and that
+    /// `init` named, in the order of the registry. `false`, and nothing
+    /// changes, when the program is not Outside or not in front any more,
+    /// or when a sheet is open.
+    pub fn access(&mut self, pid: u64, held: &[Held]) -> bool {
+        if self.launcher.front() != Front::App(pid) || !self.outside(pid) {
+            return false;
+        }
+        let Some(registry) = self.launcher.tile_of(pid).map(|tile| tile.id) else {
+            return false;
+        };
+        let mut apps = [0; REGISTRY.len()];
+        let mut count = 0;
+        for row in (0..REGISTRY.len() as u32).filter(|&row| delegable(row) && self.launcher.id_of_row(row).is_some()) {
+            apps[count] = row;
+            count += 1;
+        }
+        let opened = self.prompt.access(pid, registry, &apps[..count], held);
+        if opened {
+            self.router.sheet_shown();
+        }
+        opened
+    }
+
+    /// A row that was ticked on the access sheet of the program `pid` could
+    /// not be served: `desktop` had no place or no memory for its channel.
+    /// The strip says what it says of a list that was not granted whole.
+    pub fn unserved(&mut self, pid: u64) {
+        if let Some(id) = self.launcher.tile_of(pid).map(|tile| tile.id) {
+            self.show_strip(Kind::NotAll, id, Path::new());
+        }
+    }
+
+    /// `permd` says that hands off is done and how many grants it ended:
+    /// the bar says so for [`HANDS_OFF_MS`].
+    pub fn hands_off_done(&mut self, grants: u32) {
+        self.notice = Some(Notice { grants, until: self.clock.saturating_add(HANDS_OFF_MS) });
+        self.changes = self.changes.wrapping_add(1);
+        if self.owed_count == OWED_MAX {
+            self.owed.copy_within(1.., 0);
+            self.owed_count -= 1;
+        }
+        self.owed[self.owed_count] = grants;
+        self.owed_count += 1;
+    }
+
+    /// The apps that can be acted on through a control channel now.
+    pub fn set_mark(&mut self, mark: Mark) {
+        if self.mark != mark {
+            self.mark = mark;
+            self.changes = self.changes.wrapping_add(1);
+        }
+    }
+
+    // ---- What the control service asks (docs/13 section 8.5) ----------------
+
+    /// What the control service must know of the app at `row` of the
+    /// registry before it answers.
+    pub fn seen(&self, row: u32) -> Seen {
+        let tile = self.launcher.running_of(row);
+        Seen {
+            sheet: self.prompt.open().is_some(),
+            running: tile.is_some(),
+            window: tile.is_some_and(|tile| tile.surface),
+        }
+    }
+
+    /// The PID of the app at `row` of the registry, while it runs.
+    pub fn pid_of(&self, row: u32) -> Option<u64> {
+        self.launcher.running_of(row).map(|tile| tile.pid)
+    }
+
+    /// A start through a delegation: the start to ask `init` for, when the
+    /// app neither runs nor is starting. Its window gets its tile and does
+    /// not come to the front.
+    pub fn control_start(&mut self, row: u32) -> Option<Effect> {
+        self.launcher.quiet_start(row).map(Effect::Start)
+    }
+
     /// `permd` took a request back. In the place of a result it says that
     /// what was allowed could not be granted.
     pub fn cancel(&mut self, id: u64) {
         let before = self.launcher.front();
         if let Some(request) = self.prompt.cancel(id) {
-            self.show_strip(Kind::Failed, request.registry, request.path);
+            self.show_strip(failed(&request), request.registry, request.path);
         }
         self.settle(before);
     }
@@ -392,7 +647,7 @@ impl Desk {
     pub fn reset(&mut self) {
         let before = self.launcher.front();
         if let Some(request) = self.prompt.reset() {
-            self.show_strip(Kind::Failed, request.registry, request.path);
+            self.show_strip(failed(&request), request.registry, request.path);
         }
         self.settle(before);
     }
@@ -417,15 +672,17 @@ impl Desk {
             self.strip = None;
             self.strips = self.strips.wrapping_add(1);
         }
+        if self.notice.is_some_and(|notice| now_ms >= notice.until) {
+            self.notice = None;
+            self.changes = self.changes.wrapping_add(1);
+        }
     }
 
     /// When [`Desk::tick`] has something to do next.
     pub fn wake(&self) -> Option<u64> {
         let strip = self.strip.map(|shown| shown.until);
-        match (self.router.guard_end(), strip) {
-            (Some(guard), Some(strip)) => Some(guard.min(strip)),
-            (guard, strip) => guard.or(strip),
-        }
+        let notice = self.notice.map(|notice| notice.until);
+        [self.router.guard_end(), strip, notice].into_iter().flatten().min()
     }
 
     /// Whether the sheet of the frame that was reported last waits for its
@@ -479,14 +736,15 @@ impl Desk {
                 let Some(view) = launcher.row(index) else {
                     break;
                 };
-                let access = Access { system: view.row.system, files: view.files };
+                let access = Access { system: view.row.system, outside: view.row.outside, count: view.files };
                 copies.state(
                     SLOT_ROW + index,
                     format_args!(
-                        "SK:DESKTOP:ROW i={index} id={} name={} access={access} state={}",
+                        "SK:DESKTOP:ROW i={index} id={} name={} access={access} state={}{}",
                         view.id,
                         view.row.process,
-                        view.state.word()
+                        view.state.word(),
+                        if view.row.outside { " outside=1" } else { "" }
                     ),
                 );
             }
@@ -528,12 +786,13 @@ impl Desk {
             copies.state(
                 SLOT_BAR,
                 format_args!(
-                    "SK:DESKTOP:BAR band={band} running={} grants={} crashes={} asking={} debug={} app={app}",
+                    "SK:DESKTOP:BAR band={band} running={} grants={} crashes={} asking={} debug={} app={app}{}",
                     launcher.running(),
                     bar.grants,
                     bar.crashes,
                     self.prompt.asking(),
-                    u32::from(bar.debug)
+                    u32::from(bar.debug),
+                    Marked(self.mark)
                 ),
             );
         }
@@ -548,25 +807,46 @@ impl Desk {
         if let Some(open) = open {
             let request = open.request;
             let known = self.reported_sheet.is_some_and(|reported| reported.0 == open.serial);
+            let rows = self.prompt.rows();
             if !known {
-                copies.event(format_args!(
-                    "SK:DESKTOP:PROMPT app={} path={} action={}",
-                    self.process_of(request.registry),
-                    request.path.as_str(),
-                    action::name(request.action).unwrap_or("-")
-                ));
+                let app = self.process_of(request.registry);
+                match open.sheet {
+                    Sheet::File => copies.event(format_args!(
+                        "SK:DESKTOP:PROMPT app={app} path={} action={}",
+                        request.path.as_str(),
+                        action::name(request.action).unwrap_or("-")
+                    )),
+                    sheet => copies.event(format_args!(
+                        "SK:DESKTOP:PROMPT app={app} lines={} outside={}{}",
+                        rows.len(),
+                        u32::from(open.outside),
+                        if sheet == Sheet::Access { " access=1" } else { "" }
+                    )),
+                }
+                self.lined = [0; ACCESS_MAX];
+            }
+            // A row has its line when it comes on the screen, and when its
+            // tick is not what its last line said.
+            let first = self.prompt.first();
+            for (at, (row, lined)) in rows.iter().zip(&mut self.lined).enumerate() {
+                let on_screen = (first..first.saturating_add(ROWS_SHOWN)).contains(&at);
+                let now = if on_screen { 1 + u8::from(row.tick) } else { 0 };
+                if now != 0 && now != *lined {
+                    copies.event(format_args!(
+                        "SK:DESKTOP:LINE request={} i={at} action={} target={} tick={}",
+                        request.id,
+                        action::name(row.action).unwrap_or("-"),
+                        row.text(),
+                        u32::from(row.tick)
+                    ));
+                }
+                *lined = now;
             }
             if self.reported_sheet.is_none_or(|reported| reported.2 != open.focus) {
                 let at = self.sheet;
                 copies.event(format_args!(
                     "SK:DESKTOP:SHEET request={} pid={} x={} y={} w={} h={} focus={}",
-                    request.id,
-                    request.pid,
-                    at.x,
-                    at.y,
-                    at.w,
-                    at.h,
-                    open.focus.word()
+                    request.id, request.pid, at.x, at.y, at.w, at.h, open.focus
                 ));
             }
             self.reported_sheet = Some((open.serial, request.id, open.focus));
@@ -588,6 +868,11 @@ impl Desk {
                 }
                 _ => {}
             }
+        }
+        // Each hands off has its line, also under the Workbench, which has
+        // the whole screen.
+        for grants in &self.owed[..core::mem::take(&mut self.owed_count)] {
+            copies.event(format_args!("SK:DESKTOP:HANDSOFF grants={grants}"));
         }
         if let Some((pid, seq)) = shown {
             copies.shown(pid, seq);

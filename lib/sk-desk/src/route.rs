@@ -5,7 +5,7 @@
 //! so a press that was dropped cannot act later: only a new press does, and
 //! there is none before the release.
 
-use stillkey_abi::keys::{ALT, CTRL, F9, F11, F12, STATE_DOWN, STATE_UP, TAB};
+use stillkey_abi::keys::{ALT, CTRL, F8, F9, F10, F11, F12, STATE_DOWN, STATE_UP, TAB};
 
 use crate::keys::KeyEvent;
 
@@ -37,6 +37,11 @@ pub enum Route {
     Launcher,
     /// `F9` or `Alt+Tab`: the next app comes to the front.
     NextApp,
+    /// `F10`: hands off (docs/13 section 8.6). In every place, a sheet
+    /// and its guard included.
+    HandsOff,
+    /// `F8` before a program: the sheet of what it may do.
+    Access,
     /// A press for the open sheet.
     Sheet(KeyEvent),
     /// A press or a repeat for the launcher or the shelf.
@@ -86,7 +91,7 @@ impl Router {
             }
             return Route::None;
         }
-        let function = matches!(key, F9 | F11 | F12);
+        let function = matches!(key, F8 | F9 | F10 | F11 | F12);
         if function || (key == TAB && mods & ALT != 0 && state == STATE_DOWN) {
             if state != STATE_DOWN {
                 return Route::None;
@@ -98,6 +103,9 @@ impl Router {
                 F12 if mods & CTRL != 0 => Route::Contrast,
                 F12 => Route::Workbench,
                 F11 => Route::Launcher,
+                F10 => Route::HandsOff,
+                F8 if matches!(place, Place::Program(_)) => Route::Access,
+                F8 => Route::None,
                 _ if place == Place::Sheet => Route::None,
                 _ => Route::NextApp,
             };

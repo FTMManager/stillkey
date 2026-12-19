@@ -665,7 +665,7 @@ fn the_focus_mark_is_on_one_button_of_the_sheet() {
             view::sheet(&mut canvas, theme, &layout, &Asked { focus, ..ASKED });
             let (marked, plain) = match focus {
                 Button::Deny => (sheet.deny, sheet.allow),
-                Button::Allow => (sheet.allow, sheet.deny),
+                _ => (sheet.allow, sheet.deny),
             };
             // Two pixels of cyan, three outside the button.
             assert_eq!(canvas.at(marked.x - 3, marked.y - 3), Some(cyan), "{theme:?} {focus:?}");
