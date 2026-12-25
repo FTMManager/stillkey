@@ -576,12 +576,12 @@ fn what_was_applied_is_there_to_read_when_a_list_waits_behind_the_sheet() {
     let start = Row { action: START, target: Target::App(NOTES), tick: true, grant: 0 };
     assert_eq!(desk.given().collect::<Vec<_>>(), [start]);
     assert_eq!(desk.taken().collect::<Vec<_>>(), [3]);
-    // Once that is read, the list that waited has its sheet, with a guard of its own.
+    // Once that is read, and with no key more, the list that waited has its sheet, with a guard of its own.
     desk.given_read();
-    assert_eq!(desk.key(up(ENTER)), None);
     let open = desk.sheet().unwrap();
     assert_eq!((open.sheet, open.request.id, open.focus), (Sheet::List, 2, Focus::Deny));
     assert_eq!((desk.rows().len(), desk.asking()), (3, 1));
+    assert_eq!(desk.key(up(ENTER)), None);
     assert!(frame(&mut desk, &mut copies).contains(&"SK:DESKTOP:CLOSED request=0 how=allow".to_string()));
     assert!(desk.guard_pending());
 }
