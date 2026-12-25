@@ -1,6 +1,6 @@
 # 13 · Milestone 4, stage 4b specification: the assistant
 
-Status: **specified; not started.** Written on 2026-12-05 from [03 §5.9](03-kernel-and-interfaces.md#59-assistant-stage-4b), [04 §11](04-security-and-permissions.md#11-delegation-to-an-assistant-stage-4b), [05 §3.4](05-ui-design.md#34-assistant-stage-4b) and the stage 4b section of [06](06-milestones.md#stage-4b--assistant), and from the code of stage 4a as it stands. It has had the author's own check against those documents (section 13). Choices this document adds are marked **D-A-10 … D-A-16**, **D-K-36 … D-K-38**, **D-K-45**, **D-S-13**, **D-S-14**, **D-UI-13**, **D-UI-14** and **D-W-15 … D-W-17** and are listed in [01 §3](01-overview-and-architecture.md#3-design-decisions). Section 16 lists the ones most open to question.
+Status: **built; passes its tests** ([11.1](#111-result-2026-12-24)). No person has reviewed it. Written on 2026-12-05 from [03 §5.9](03-kernel-and-interfaces.md#59-assistant-stage-4b), [04 §11](04-security-and-permissions.md#11-delegation-to-an-assistant-stage-4b), [05 §3.4](05-ui-design.md#34-assistant-stage-4b) and the stage 4b section of [06](06-milestones.md#stage-4b--assistant), and from the code of stage 4a as it stands. It has had the author's own check against those documents (section 13). Choices this document adds are marked **D-A-10 … D-A-16**, **D-K-36 … D-K-38**, **D-K-45**, **D-S-13**, **D-S-14**, **D-UI-13**, **D-UI-14** and **D-W-15 … D-W-17** and are listed in [01 §3](01-overview-and-architecture.md#3-design-decisions). Section 16 lists the ones most open to question.
 
 > **For whoever implements this:** work the steps of section 11 in order, test first. Never run two `cargo xtask test` commands at once. Everything stays in the VM. No API key is ever typed, stored, printed or put in a file of this repository; the provider back end of section 9.8 reads it from the host's environment and is run by the machine's owner only.
 
@@ -546,6 +546,23 @@ Each step ends with its tests passing and a commit. A step that changes the kern
 | K | `assist-probe`; the three scenarios and their checkers | `test m4-assist`, `m4-assist-hostile`, `m4-assist-nolink` |
 | L | The provider back end: `xtask/src/provider.rs` and `json.rs` | Host tests only (9.8): the request, each kind of reply, every reason, `curl`'s configuration, the key |
 | M | Faults on purpose and `tools/mutate.py` over the new pure modules; one review by fresh reviewers; one fix pass; `tools/acceptance.sh 20`; the records | The matrix |
+
+### 11.1 Result (2026-12-24)
+
+Every step of section 11 is built, with one commit or more for each on the branch `milestone-4b`. Step M made faults on purpose, by hand against the host tests and against the VM, and with `tools/mutate.py`, and had four reviewers with a fresh context read the branch. What they found, what was fixed with a test that failed first, and what was left with its reason is in [records/milestone-4b-review.md](records/milestone-4b-review.md).
+
+**Acceptance.** Every test of `cargo xtask test all --repeat 20` on commit `3352800`, in the four rows of D-W-5 ([records/milestone-4b-matrix.txt](records/milestone-4b-matrix.txt)):
+
+| Row | Results | Failed | Seconds |
+|---|---|---|---|
+| `dev-kvm` | 881 | 0 | 4379 |
+| `dev-tcg` | 881 | 0 | 4692 |
+| `release-kvm` | 881 | 0 | 4357 |
+| `release-tcg` | 881 | 0 | 4556 |
+
+Each row has 881 results: 41 of what runs once and 42 of the boots of each of twenty rounds. The build machine ended every session after 90 seconds that day, so the tests were started one by one and not by `tools/acceptance.sh` in one go: the number of rounds is that of `--repeat 20`, the builds that are made twice ran first, and the four rows ran side by side, each in a clone of the commit of its own. The seconds are those of the tests alone.
+
+**Left to a person.** The screenshots of `m4-assist`, `m4-assist-hostile` and `m4-assist-nolink`, whose words no test reads. A run against a real model with `cargo xtask run --model anthropic`, which needs `curl` and a key in the environment of whoever runs it: the provider back end has host tests only, and nothing of this stage was tested against a provider.
 
 ## 12. What to review hardest
 

@@ -1,0 +1,51 @@
+NOTE Not the output of tools/acceptance.sh: the tests of `cargo xtask test all --repeat 20` started one by one by a script, in sessions of 82 seconds, the four rows side by side, each in a clone, a target folder and a home folder of its own (milestone-4b-review.md, section 5). RUNS gives, for each test, the results of the four rows together. A CUT line is a test that the end of a session stopped and that was run again whole.
+COMMIT 3352800229aa0c1a47a7fe36155cb5367b415dc8 changed_files=0
+ROW dev-kvm status=0 results=881 fails=0 seconds=4379 runs=728 cut=0
+ROW dev-tcg status=0 results=881 fails=0 seconds=4692 runs=728 cut=0
+ROW release-kvm status=0 results=881 fails=0 seconds=4357 runs=728 cut=0
+ROW release-tcg status=0 results=881 fails=0 seconds=4556 runs=728 cut=0
+RUNS m1-unit results=20
+RUNS m1-repro results=8
+RUNS m1-screen results=4
+RUNS m1-boot results=80
+RUNS m1-panic results=80
+RUNS m1-pge results=80
+RUNS m1-reject results=400
+RUNS m1-serial results=80
+RUNS m1-stalekey results=80
+RUNS m2-unit results=28
+RUNS m2-repro results=4
+RUNS m2-screen results=4
+RUNS m2-hello results=80
+RUNS m2-crash results=80
+RUNS m2-preempt results=80
+RUNS m2-prober results=80
+RUNS m2-kwrite results=80
+RUNS m2-kexec results=80
+RUNS m2-badfs results=80
+RUNS m3-unit results=36
+RUNS m3-grant results=80
+RUNS m3-dup results=80
+RUNS m3-prober results=80
+RUNS m3-brokerkill results=80
+RUNS m3-brokerloop results=80
+RUNS m3-table results=80
+RUNS m3-initexit results=80
+RUNS m3-shell results=80
+RUNS m3-frames results=80
+RUNS m4-unit results=60
+RUNS m4-nokbd results=80
+RUNS m4-walk results=80
+RUNS m4-contrast results=80
+RUNS m4-debug results=80
+RUNS m4-twogrants results=80
+RUNS m4-imposter results=80
+RUNS m4-wbprobe results=80
+RUNS m4-desktopkill results=160
+RUNS m4-mode results=160
+RUNS m4-chgrant results=80
+RUNS m4-link results=80
+RUNS m4-assist results=80
+RUNS m4-assist-hostile results=80
+RUNS m4-assist-nolink results=80
+MATRIX repeat=20 result=pass
