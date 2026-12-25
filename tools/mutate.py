@@ -143,11 +143,16 @@ def candidates(lines, end):
     return found
 
 
+# A mutant can make a test take memory without end. Each test program has 8 GiB
+# of address space; one that asks for more fails, and the mutant is killed.
+LIMITED = dict(os.environ, CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="prlimit --as=8589934592")
+
+
 def run(crate):
     try:
         done = subprocess.run(
             ["timeout", "240", "cargo", "test", "--locked", "-q", "-p", crate],
-            cwd=ROOT, capture_output=True, text=True,
+            cwd=ROOT, capture_output=True, text=True, env=LIMITED,
         )
     except Exception as error:  # noqa: BLE001
         return "ERROR " + str(error)

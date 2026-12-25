@@ -594,6 +594,27 @@ fn the_note_is_whole_on_the_narrowest_bar_and_the_counts_give_way_to_it() {
 }
 
 #[test]
+fn a_count_that_gives_way_to_the_note_is_left_out_whole() {
+    let layout = Layout::of(1024, 768).unwrap();
+    let theme = Theme::Normal;
+    let note = view::mark_text(&mark(&[TICKER, NOTES], 3));
+    let mut bytes = picture(1024, 768);
+    let mut canvas = Canvas::new(&mut bytes, 1024, 768).unwrap();
+    view::top_bar_with(&mut canvas, theme, &layout, &first(), &DEBUG, 12, note.as_str());
+    // The note ends at 656, and what the bar counts may begin three cells after it, at 680. The time,
+    // the requests and the crashes fit between there and the right edge. The grants do not: no part of
+    // their words is drawn, where a bar that only cut at 680 would show the end of them.
+    let text2 = theme.rgb(Token::Text2);
+    assert!(text_at(&canvas, 944, 8, "up 01:05", text2));
+    assert!(text_at(&canvas, 848, 8, "12 asking", theme.rgb(Token::Amber)));
+    assert!(text_at(&canvas, 752, 8, "0 crashes", text2));
+    let free = Rect::new(680, 0, 72, 32);
+    for token in [Token::Text, Token::Text2, Token::Muted, Token::Red, Token::Amber] {
+        assert_eq!(count_in(&canvas, free, theme.rgb(token)), 0, "{token:?}");
+    }
+}
+
+#[test]
 fn the_trusted_band_carries_the_note_on_a_ground_of_its_own() {
     let layout = Layout::of(1280, 800).unwrap();
     let note = "Assistant controls Notes";

@@ -115,7 +115,7 @@ A grant is a kernel object that stands between an app and a resource, in the man
                                         writes AUDIT kind=granted              no TRANSFER)
 ```
 
-`grant_create(target, rights, actor)` requires `GRANT` on its target, and the target must be a `File`; a `Grant`, a `GrantControl` or any other type fails with `WRONG_TYPE`. An app holds no handle with `GRANT`. It therefore cannot create a grant of its own, wrap the grant it was given in a second one that would outlive a revocation, or put a label of its choosing into the grant list.
+`grant_create(target, rights, actor)` requires `GRANT` on its target, and the target must be a `File`; a `Grant`, a `GrantControl` or any other type fails with `WRONG_TYPE`. An app holds no handle with `GRANT`. It therefore cannot create a grant of its own, wrap the grant it was given in a second one that would outlive a revocation, or put a label of its choosing into the grant list. From stage 4b the end of a channel can be a target as well, when it carries `GRANT`; the kernel puts it there only for a System program whose entry in the image has the flag `grants`, which `desktop` has and `modeld` and the Workbench have not ([13 §8.2](13-milestone-4b-spec.md#82-a-grant-over-a-channel-end)).
 
 A grant records: id (a 64-bit number that is never reused, so the Workbench, the audit log and `permd` always mean the same grant), target `File`, rights, grantee (the first process other than the creator whose table the handle enters while the grant is `Active`), a label (the canonical path and the action, as shown to the person), who decided (the actor `permd` passed: `prompt`, `shell` or `policy:<name>`), creation time, state (`Active`, `Revoked` or `Released`), revocation time, and the number of live handles that refer to it. The kernel takes the path in the label from the `File` object, and the action word follows from the rights (`READ` gives `read`, which the screens show as "Read"). `permd` supplies only the rights and the actor, so it cannot label a grant with a path or an action other than the ones it opened and granted.
 
@@ -146,7 +146,7 @@ A grant records: id (a 64-bit number that is never reused, so the Workbench, the
 | Check | Enforced by | Trusted? |
 |---|---|---|
 | Handle exists, type matches, right present, grant active | Kernel, in the system-call path | Yes |
-| Who may create a grant, and for what | Kernel: `grant_create` needs `GRANT` on a `File` | Yes |
+| Who may create a grant, and for what | Kernel: `grant_create` needs `GRANT` on a `File`, or from stage 4b on the end of a channel | Yes |
 | The path in a grant's label | Kernel, from the `File` object | Yes |
 | Name and class of a process | Kernel, from the program's entry in the boot filesystem table (written by `xtask`) | Yes |
 | Which file a path means; whether the person agreed | `permd` | Yes |

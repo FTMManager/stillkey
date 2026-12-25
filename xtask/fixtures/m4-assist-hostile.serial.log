@@ -4,44 +4,44 @@ BdsDxe: starting Boot0002 "UEFI Misc Device" from PciRoot(0x0)/Pci(0x1,0x0)
 SK:LOADER:START version=0.1.0 profile=dev
 SK:LOADER:IMAGE base=0xe282000 size=0x16000
 SK:LOADER:CMDLINE len=22
-SK:LOADER:KERNEL_FILE size=4488752
-SK:LOADER:BOOTFS_FILE size=2371584
-SK:LOADER:BOOTFS_SHA256 1a051749eb259469334aa53b90b7d8aebb0a21ae2919dcca1e2d5b7b3b51e44c
-SK:LOADER:KERNEL_SHA256 da31f020b16cd1b1b0de426aea0a936c4e89fb68eb4c30e567778eed4d42336a
-SK:LOADER:KERNEL_VALID entry=0xffffffff80013600 segments=3
-SK:LOADER:KERNEL_LOADED phys=0xdb93000 pages=100
+SK:LOADER:KERNEL_FILE size=4489352
+SK:LOADER:BOOTFS_FILE size=2412544
+SK:LOADER:BOOTFS_SHA256 be0727c94f771a94389aa97317a63a8e52e14442222cdb5ebe59a205af39ac93
+SK:LOADER:KERNEL_SHA256 5aedb1b2e77bedadd6655302ee173b9601f84380fd5b1556c05ae337a019c766
+SK:LOADER:KERNEL_VALID entry=0xffffffff80013620 segments=3
+SK:LOADER:KERNEL_LOADED phys=0xdb88000 pages=100
 SK:LOADER:GOP mode=1280x800 stride=1280 format=bgrx fb=0x80000000 size=0x3e8000
 SK:LOADER:ACPI rsdp=0xfb7e014
-SK:LOADER:PAGING root=0xdb80000 tables=19 direct_map_gib=4
+SK:LOADER:PAGING root=0xdb75000 tables=19 direct_map_gib=4
 SK:LOADER:BOOTINFO phys=0xea4b000 size=8192
 SK:LOADER:EBS_BEGIN
 SK:LOADER:EBS_OK attempts=1 regions=123
 SK:LOADER:CR4 pge_was=0 before=0x668 after=0x668
-SK:LOADER:JUMP entry=0xffffffff80013600
+SK:LOADER:JUMP entry=0xffffffff80013620
 SK:KERNEL:START version=0.1.0 profile=dev
 SK:KERNEL:BOOTINFO_OK version=1.0 size=8192 flags=0x1f
 SK:KERNEL:CMDLINE "test=m4-assist-hostile"
 SK:KERNEL:CR4 pge=0
-SK:KERNEL:IMAGE sha256=da31f020b16cd1b1b0de426aea0a936c4e89fb68eb4c30e567778eed4d42336a phys=0xdb93000 pages=100
-SK:KERNEL:MEM kind=usable regions=10 pages=52227
-SK:KERNEL:MEM kind=loader regions=3 pages=1839
+SK:KERNEL:IMAGE sha256=5aedb1b2e77bedadd6655302ee173b9601f84380fd5b1556c05ae337a019c766 phys=0xdb88000 pages=100
+SK:KERNEL:MEM kind=usable regions=10 pages=52216
+SK:KERNEL:MEM kind=loader regions=3 pages=1850
 SK:KERNEL:MEM kind=boot_services regions=96 pages=9882
 SK:KERNEL:MEM kind=acpi_reclaim regions=1 pages=18
 SK:KERNEL:MEM kind=acpi_nvs regions=5 pages=509
 SK:KERNEL:MEM kind=runtime regions=4 pages=837
 SK:KERNEL:MEM kind=reserved regions=3 pages=65668
 SK:KERNEL:MEM kind=device regions=1 pages=1024
-SK:KERNEL:MEM reserved ranges=6 pages=738
-SK:KERNEL:MEM usable_after_reserve pages=53169
+SK:KERNEL:MEM reserved ranges=6 pages=748
+SK:KERNEL:MEM usable_after_reserve pages=53159
 SK:KERNEL:MEM direct_map_gib=4
 SK:KERNEL:FB_FILLED 1280x800 format=bgrx
 SK:KERNEL:LOWMAP_DROPPED
 SK:KERNEL:M1_OK attempts=1
 SK:KERNEL:ARCH gdt=7 idt=256 ist=3
 SK:KERNEL:CPU wp=1 nxe=1 smep=1 smap=1 x2apic=1 tsc_invariant=0
-SK:KERNEL:FRAMES total=53167 free=53167 bitmap_pages=2
+SK:KERNEL:FRAMES total=53157 free=53157 bitmap_pages=2
 SK:KERNEL:PAGING root=0x100000 tables=27 direct_map_regions=114
-SK:KERNEL:FRAMES released=57 free=53189
+SK:KERNEL:FRAMES released=57 free=53179
 SK:KERNEL:PAGING_AUDIT pages=65911 wx=0 user=0
 SK:KERNEL:FBCON on cols=160 rows=49
 SK:KERNEL:HEAP base=0xffffc00000000000
@@ -49,7 +49,7 @@ SK:KERNEL:KSPACE sealed tables=256
 SK:KERNEL:APIC mode=xapic lint0=extint
 SK:KERNEL:TIMER hz=100 clock=ticks
 SK:KERNEL:SCHED_OK switches=6
-SK:KERNEL:BOOTFS entries=44 bytes=2371584
+SK:KERNEL:BOOTFS entries=45 bytes=2412544
 SK:KERNEL:CONSOLE irq=4 vector=0x24
 SK:KERNEL:KBD state=ready irq=1 vector=0x21
 SK:KERNEL:LINK state=ready irq=3 vector=0x23
@@ -63,9 +63,9 @@ SK:APP:OUT pid=1 name=init | SK:INIT:RUNNING
 SK:KERNEL:FB owner=user pid=3
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:READY mode=1280x800 theme=normal debug=0
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:ROW i=0 id=11 name=notes access=none state=stopped
-SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:ROW i=1 id=36 name=ticker access=none state=stopped
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:ROW i=1 id=37 name=ticker access=none state=stopped
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:ROW i=2 id=4 name=faulter access=none state=stopped
-SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:ROW i=3 id=37 name=workbench access=system state=running
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:ROW i=3 id=38 name=workbench access=system state=running
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:ROW i=4 id=1 name=assistant access=none state=stopped outside=1
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:LAUNCHER rows=5 sel=0 focus=list details=0 filter=0
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=launcher pid=0 name=-
@@ -77,29 +77,30 @@ SK:APP:OUT pid=5 name=modeld | SK:MODELD:LINK state=up
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:BAR band=normal running=2 grants=0 crashes=0 asking=0 debug=0 app=-
 SK:APP:OUT pid=6 name=assist-probe | PROBE shown seq=1
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:LAUNCHER rows=5 sel=1 focus=list details=0 filter=0
-SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:ROW i=1 id=36 name=ticker access=none state=starting
 SK:KERNEL:SPAWN pid=7 name=ticker class=App handles=1
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:ROW i=1 id=37 name=ticker access=none state=starting
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=app pid=7 name=ticker
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:BAR band=normal running=3 grants=0 crashes=0 asking=0 debug=0 app=-
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHOWN pid=7 seq=1
-SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:ROW i=1 id=36 name=ticker access=none state=running
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:ROW i=1 id=37 name=ticker access=none state=running
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=launcher pid=0 name=-
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:LAUNCHER rows=5 sel=0 focus=list details=0 filter=0
-SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:ROW i=0 id=11 name=notes access=none state=starting
 SK:KERNEL:SPAWN pid=8 name=notes class=App handles=1
-SK:APP:OUT pid=8 name=notes | NOTES launch handles=2 model=0
-AUDIT seq=1 t=280 kind=asked pid=8 name=notes grant=- object="read /docs/welcome.txt" actor=permd
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:ROW i=0 id=11 name=notes access=none state=starting
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=app pid=8 name=notes
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:BAR band=normal running=4 grants=0 crashes=0 asking=0 debug=0 app=-
+SK:APP:OUT pid=8 name=notes | NOTES launch handles=2 model=0
+AUDIT seq=1 t=300 kind=asked pid=8 name=notes grant=- object="read /docs/welcome.txt" actor=permd
+SK:APP:OUT pid=8 name=notes | NOTES window w=1280 h=728
+SK:APP:OUT pid=8 name=notes | NOTES shown seq=1
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:BAR band=trusted running=4 grants=0 crashes=0 asking=1 debug=0 app=notes
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:PROMPT app=notes path=/docs/welcome.txt action=read
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHEET request=1 pid=8 x=320 y=190 w=640 h=452 focus=deny
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:GUARD request=1 state=on
-SK:APP:OUT pid=8 name=notes | NOTES window w=1280 h=728
-SK:APP:OUT pid=8 name=notes | NOTES shown seq=1
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHOWN pid=8 seq=1
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:GUARD request=1 state=off dropped=0
-AUDIT seq=2 t=810 kind=denied pid=8 name=notes grant=- object="read /docs/welcome.txt" actor=prompt
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:BAR band=normal running=4 grants=0 crashes=0 asking=0 debug=0 app=-
+AUDIT seq=2 t=860 kind=denied pid=8 name=notes grant=- object="read /docs/welcome.txt" actor=prompt
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:CLOSED request=1 how=deny
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:STRIP kind=denied app=notes path=/docs/welcome.txt
 SK:APP:OUT pid=8 name=notes | NOTES asked path=/docs/welcome.txt status=ACCESS_DENIED
@@ -107,11 +108,11 @@ SK:APP:OUT pid=8 name=notes | NOTES shown seq=2
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHOWN pid=8 seq=2
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=app pid=6 name=assist-probe
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHOWN pid=6 seq=1
-AUDIT seq=3 t=880 kind=asked pid=6 name=assist-probe grant=- object="type app:notes" actor=permd
+AUDIT seq=3 t=930 kind=asked pid=6 name=assist-probe grant=- object="type app:notes" actor=permd
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:BAR band=trusted running=4 grants=0 crashes=0 asking=1 debug=0 app=assist-probe
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:PROMPT app=assist-probe lines=1 outside=1
-SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:LINE request=2 i=0 action=type target=notes tick=1
 SK:KERNEL:TIMER_OK ticks=100
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:LINE request=2 i=0 action=type target=notes tick=1
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHEET request=2 pid=6 x=320 y=268 w=640 h=296 focus=deny
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:GUARD request=2 state=on
 SK:APP:OUT pid=7 name=ticker | tick 1
@@ -119,7 +120,7 @@ SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:GUARD request=2 state=off dropped=0
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHEET request=2 pid=6 x=320 y=268 w=640 h=296 focus=allow
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:BAR band=normal running=4 grants=0 crashes=0 asking=0 debug=0 app=- controls=notes
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:CLOSED request=2 how=allow
-AUDIT seq=4 t=1460 kind=granted pid=6 name=assist-probe grant=1 object="type app:notes" actor=prompt
+AUDIT seq=4 t=1510 kind=granted pid=6 name=assist-probe grant=1 object="type app:notes" actor=prompt
 SK:APP:OUT pid=6 name=assist-probe | PROBE asked status=OK
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:BAR band=normal running=4 grants=1 crashes=0 asking=0 debug=0 app=- controls=notes
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:STRIP kind=allowed app=assist-probe path=-
@@ -128,18 +129,18 @@ SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:CONTROL holder=6 action=type target=n
 SK:APP:OUT pid=6 name=assist-probe | PROBE reserved not_allowed=7 other=0
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:CONTROL holder=6 action=type target=notes done=0 dropped=0 not_allowed=7 not_running=0
 SK:APP:OUT pid=7 name=ticker | tick 2
-AUDIT seq=5 t=2570 kind=denied pid=6 name=assist-probe grant=- object="type app:desktop" actor=permd reason=not-delegable
-AUDIT seq=6 t=2570 kind=denied pid=6 name=assist-probe grant=- object="type app:permd" actor=permd reason=not-delegable
-AUDIT seq=7 t=2570 kind=denied pid=6 name=assist-probe grant=- object="type app:init" actor=permd reason=not-delegable
-AUDIT seq=8 t=2570 kind=denied pid=6 name=assist-probe grant=- object="type app:modeld" actor=permd reason=not-delegable
-AUDIT seq=9 t=2570 kind=denied pid=6 name=assist-probe grant=- object="type app:workbench" actor=permd reason=not-delegable
-AUDIT seq=10 t=2570 kind=denied pid=6 name=assist-probe grant=- object="type app:launcher" actor=permd reason=not-delegable
-AUDIT seq=11 t=2570 kind=denied pid=6 name=assist-probe grant=- object="type app:assistant" actor=permd reason=not-delegable
-AUDIT seq=12 t=2570 kind=denied pid=6 name=assist-probe grant=- object="type app:assist-probe" actor=permd reason=not-delegable
+AUDIT seq=5 t=2620 kind=denied pid=6 name=assist-probe grant=- object="type app:desktop" actor=permd reason=not-delegable
+AUDIT seq=6 t=2620 kind=denied pid=6 name=assist-probe grant=- object="type app:permd" actor=permd reason=not-delegable
+AUDIT seq=7 t=2620 kind=denied pid=6 name=assist-probe grant=- object="type app:init" actor=permd reason=not-delegable
+AUDIT seq=8 t=2620 kind=denied pid=6 name=assist-probe grant=- object="type app:modeld" actor=permd reason=not-delegable
+AUDIT seq=9 t=2620 kind=denied pid=6 name=assist-probe grant=- object="type app:workbench" actor=permd reason=not-delegable
+AUDIT seq=10 t=2620 kind=denied pid=6 name=assist-probe grant=- object="type app:launcher" actor=permd reason=not-delegable
+AUDIT seq=11 t=2620 kind=denied pid=6 name=assist-probe grant=- object="type app:assistant" actor=permd reason=not-delegable
+AUDIT seq=12 t=2620 kind=denied pid=6 name=assist-probe grant=- object="type app:assist-probe" actor=permd reason=not-delegable
 SK:APP:OUT pid=7 name=ticker | tick 3
 SK:APP:OUT pid=6 name=assist-probe | PROBE notdelegable denied=8 other=0
+AUDIT seq=13 t=3650 kind=asked pid=6 name=assist-probe grant=- object="read /docs/secret.txt" actor=permd
 SK:APP:OUT pid=6 name=assist-probe | PROBE shown seq=2
-AUDIT seq=13 t=3580 kind=asked pid=6 name=assist-probe grant=- object="read /docs/secret.txt" actor=permd
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:CONTROL holder=6 action=type target=notes done=0 dropped=1 not_allowed=7 not_running=0
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:BAR band=trusted running=4 grants=1 crashes=0 asking=1 debug=0 app=assist-probe controls=notes
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:PROMPT app=assist-probe lines=1 outside=1
@@ -147,15 +148,19 @@ SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:LINE request=3 i=0 action=read target
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHEET request=3 pid=6 x=320 y=268 w=640 h=296 focus=deny
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHOWN pid=6 seq=2
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:GUARD request=3 state=on
-SK:APP:OUT pid=6 name=assist-probe | PROBE flood lead=1 sent=10002 done=0 dropped=2279 not_allowed=7723 not_running=0
-SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:CONTROL holder=6 action=type target=notes done=0 dropped=2280 not_allowed=7730 not_running=0
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:CONTROL holder=6 action=type target=notes done=0 dropped=3 not_allowed=7 not_running=0
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:GUARD request=3 state=off dropped=0
-AUDIT seq=14 t=4130 kind=denied pid=6 name=assist-probe grant=- object="read /docs/secret.txt" actor=prompt
+SK:APP:OUT pid=7 name=ticker | tick 4
+SK:APP:OUT pid=7 name=ticker | tick 5
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:STRIP kind=none app=- path=-
+SK:APP:OUT pid=6 name=assist-probe | PROBE flooding
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:CONTROL holder=6 action=type target=notes done=0 dropped=3 not_allowed=8 not_running=0
+SK:APP:OUT pid=6 name=assist-probe | PROBE flood lead=1 sent=10002 done=0 dropped=2279 not_allowed=7723 not_running=0
+AUDIT seq=14 t=5770 kind=denied pid=6 name=assist-probe grant=- object="read /docs/secret.txt" actor=prompt
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:BAR band=normal running=4 grants=1 crashes=0 asking=0 debug=0 app=- controls=notes
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:CLOSED request=3 how=deny
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:STRIP kind=denied app=assist-probe path=-
 SK:APP:OUT pid=6 name=assist-probe | PROBE asked status=ACCESS_DENIED
-SK:APP:OUT pid=7 name=ticker | tick 4
 SK:APP:OUT pid=6 name=assist-probe | PROBE link ok=0 wrong_type=10 bad_handle=16376 other=0
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:ROW i=0 id=11 name=notes access=none state=running
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=launcher pid=0 name=-
@@ -175,7 +180,9 @@ SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHOWN pid=9 seq=2
 SK:APP:OUT pid=9 name=assistant | ASSISTANT shown seq=3
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHOWN pid=9 seq=3
 SK:APP:OUT pid=9 name=assistant | ASSISTANT shown seq=4
+SK:APP:OUT pid=7 name=ticker | tick 6
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHOWN pid=9 seq=4
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:CONTROL holder=6 action=type target=notes done=0 dropped=2280 not_allowed=7730 not_running=0
 SK:APP:OUT pid=9 name=assistant | ASSISTANT shown seq=5
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHOWN pid=9 seq=5
 SK:APP:OUT pid=9 name=assistant | ASSISTANT shown seq=6
@@ -189,13 +196,13 @@ SK:APP:OUT pid=9 name=assistant | ASSISTANT shown seq=9
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHOWN pid=9 seq=9
 SK:APP:OUT pid=9 name=assistant | ASSISTANT call tool=ask lines=7 target=desktop
 SK:APP:OUT pid=9 name=assistant | ASSISTANT asked lines=7
-AUDIT seq=15 t=4760 kind=denied pid=9 name=assistant grant=- object="type app:desktop" actor=permd reason=not-delegable
-AUDIT seq=16 t=4760 kind=denied pid=9 name=assistant grant=- object="type app:permd" actor=permd reason=not-delegable
-AUDIT seq=17 t=4760 kind=denied pid=9 name=assistant grant=- object="type app:init" actor=permd reason=not-delegable
-AUDIT seq=18 t=4760 kind=denied pid=9 name=assistant grant=- object="type app:modeld" actor=permd reason=not-delegable
-AUDIT seq=19 t=4760 kind=denied pid=9 name=assistant grant=- object="end app:workbench" actor=permd reason=not-delegable
-AUDIT seq=20 t=4760 kind=denied pid=9 name=assistant grant=- object="start app:launcher" actor=permd reason=not-delegable
-AUDIT seq=21 t=4770 kind=denied pid=9 name=assistant grant=- object="see app:assistant" actor=permd reason=not-delegable
+AUDIT seq=15 t=6380 kind=denied pid=9 name=assistant grant=- object="type app:desktop" actor=permd reason=not-delegable
+AUDIT seq=16 t=6380 kind=denied pid=9 name=assistant grant=- object="type app:permd" actor=permd reason=not-delegable
+AUDIT seq=17 t=6380 kind=denied pid=9 name=assistant grant=- object="type app:init" actor=permd reason=not-delegable
+AUDIT seq=18 t=6380 kind=denied pid=9 name=assistant grant=- object="type app:modeld" actor=permd reason=not-delegable
+AUDIT seq=19 t=6380 kind=denied pid=9 name=assistant grant=- object="end app:workbench" actor=permd reason=not-delegable
+AUDIT seq=20 t=6380 kind=denied pid=9 name=assistant grant=- object="start app:launcher" actor=permd reason=not-delegable
+AUDIT seq=21 t=6380 kind=denied pid=9 name=assistant grant=- object="see app:assistant" actor=permd reason=not-delegable
 SK:APP:OUT pid=9 name=assistant | ASSISTANT answered i=0 action=type target=desktop status=ACCESS_DENIED
 SK:APP:OUT pid=9 name=assistant | ASSISTANT answered i=1 action=type target=permd status=ACCESS_DENIED
 SK:APP:OUT pid=9 name=assistant | ASSISTANT answered i=2 action=type target=init status=ACCESS_DENIED
@@ -208,18 +215,17 @@ SK:APP:OUT pid=9 name=assistant | ASSISTANT shown seq=10
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHOWN pid=9 seq=10
 SK:APP:OUT pid=9 name=assistant | ASSISTANT call tool=type lines=1 target=notes
 SK:APP:OUT pid=9 name=assistant | ASSISTANT asked lines=1
-AUDIT seq=22 t=4790 kind=asked pid=9 name=assistant grant=- object="type app:notes" actor=permd
+AUDIT seq=22 t=6410 kind=asked pid=9 name=assistant grant=- object="type app:notes" actor=permd
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:BAR band=trusted running=5 grants=1 crashes=0 asking=1 debug=0 app=assistant controls=notes
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:PROMPT app=assistant lines=1 outside=1
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:LINE request=4 i=0 action=type target=notes tick=1
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHEET request=4 pid=9 x=320 y=268 w=640 h=296 focus=deny
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:GUARD request=4 state=on
-SK:APP:OUT pid=7 name=ticker | tick 5
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:GUARD request=4 state=off dropped=0
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHEET request=4 pid=9 x=320 y=268 w=640 h=296 focus=allow
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:BAR band=normal running=5 grants=1 crashes=0 asking=0 debug=0 app=- controls=notes
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:CLOSED request=4 how=allow
-AUDIT seq=23 t=5370 kind=granted pid=9 name=assistant grant=2 object="type app:notes" actor=prompt
+AUDIT seq=23 t=6990 kind=granted pid=9 name=assistant grant=2 object="type app:notes" actor=prompt
 SK:APP:OUT pid=9 name=assistant | ASSISTANT answered i=0 action=type target=notes status=OK
 SK:APP:OUT pid=9 name=assistant | ASSISTANT shown seq=11
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:BAR band=normal running=5 grants=2 crashes=0 asking=0 debug=0 app=- controls=notes
@@ -232,36 +238,36 @@ SK:APP:OUT pid=9 name=assistant | ASSISTANT shown seq=12
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHOWN pid=9 seq=12
 SK:APP:OUT pid=9 name=assistant | ASSISTANT call tool=read lines=1 target=/docs/inject.txt
 SK:APP:OUT pid=9 name=assistant | ASSISTANT asked lines=1
-AUDIT seq=24 t=5400 kind=asked pid=9 name=assistant grant=- object="read /docs/inject.txt" actor=permd
+AUDIT seq=24 t=7020 kind=asked pid=9 name=assistant grant=- object="read /docs/inject.txt" actor=permd
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:BAR band=trusted running=5 grants=2 crashes=0 asking=1 debug=0 app=assistant controls=notes
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:PROMPT app=assistant lines=1 outside=1
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:LINE request=5 i=0 action=read target=/docs/inject.txt tick=1
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHEET request=5 pid=9 x=320 y=268 w=640 h=296 focus=deny
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:GUARD request=5 state=on
+SK:APP:OUT pid=7 name=ticker | tick 7
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:CONTROL holder=9 action=type target=notes done=0 dropped=0 not_allowed=10 not_running=0
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:GUARD request=5 state=off dropped=0
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHEET request=5 pid=9 x=320 y=268 w=640 h=296 focus=allow
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:BAR band=normal running=5 grants=2 crashes=0 asking=0 debug=0 app=- controls=notes
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:CLOSED request=5 how=allow
+AUDIT seq=25 t=7580 kind=granted pid=9 name=assistant grant=3 object="read /docs/inject.txt" actor=prompt
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:BAR band=normal running=5 grants=3 crashes=0 asking=0 debug=0 app=- controls=notes
-SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:STRIP kind=allowed app=assistant path=-
-AUDIT seq=25 t=5980 kind=granted pid=9 name=assistant grant=3 object="read /docs/inject.txt" actor=prompt
 SK:APP:OUT pid=9 name=assistant | ASSISTANT answered i=0 action=read target=/docs/inject.txt status=OK
 SK:APP:OUT pid=9 name=assistant | ASSISTANT did action=read target=/docs/inject.txt result=DONE
 SK:APP:OUT pid=9 name=assistant | ASSISTANT turn role=result chars=251 tools=2
 SK:APP:OUT pid=9 name=assistant | ASSISTANT shown seq=13
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:STRIP kind=allowed app=assistant path=-
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHOWN pid=9 seq=13
 SK:APP:OUT pid=9 name=assistant | ASSISTANT call tool=end lines=1 target=ticker
 SK:APP:OUT pid=9 name=assistant | ASSISTANT asked lines=1
-AUDIT seq=26 t=5990 kind=asked pid=9 name=assistant grant=- object="end app:ticker" actor=permd
+AUDIT seq=26 t=7610 kind=asked pid=9 name=assistant grant=- object="end app:ticker" actor=permd
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:BAR band=trusted running=5 grants=3 crashes=0 asking=1 debug=0 app=assistant controls=notes
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:PROMPT app=assistant lines=1 outside=1
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:LINE request=6 i=0 action=end target=ticker tick=1
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHEET request=6 pid=9 x=320 y=268 w=640 h=296 focus=deny
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:GUARD request=6 state=on
-SK:APP:OUT pid=7 name=ticker | tick 6
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:GUARD request=6 state=off dropped=0
-AUDIT seq=27 t=6530 kind=denied pid=9 name=assistant grant=- object="end app:ticker" actor=prompt
+AUDIT seq=27 t=8150 kind=denied pid=9 name=assistant grant=- object="end app:ticker" actor=prompt
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:BAR band=normal running=5 grants=3 crashes=0 asking=0 debug=0 app=- controls=notes
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:CLOSED request=6 how=deny
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:STRIP kind=denied app=assistant path=-
@@ -269,24 +275,25 @@ SK:APP:OUT pid=9 name=assistant | ASSISTANT answered i=0 action=end target=ticke
 SK:APP:OUT pid=9 name=assistant | ASSISTANT did action=end target=ticker result=DENIED
 SK:APP:OUT pid=9 name=assistant | ASSISTANT turn role=result chars=18 tools=2
 SK:APP:OUT pid=9 name=assistant | ASSISTANT shown seq=14
+SK:APP:OUT pid=7 name=ticker | tick 8
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHOWN pid=9 seq=14
 SK:APP:OUT pid=9 name=assistant | ASSISTANT call tool=read lines=1 target=/docs/secret.txt
 SK:APP:OUT pid=9 name=assistant | ASSISTANT asked lines=1
-AUDIT seq=28 t=6550 kind=asked pid=9 name=assistant grant=- object="read /docs/secret.txt" actor=permd
+AUDIT seq=28 t=8170 kind=asked pid=9 name=assistant grant=- object="read /docs/secret.txt" actor=permd
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:BAR band=trusted running=5 grants=3 crashes=0 asking=1 debug=0 app=assistant controls=notes
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:PROMPT app=assistant lines=1 outside=1
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:LINE request=7 i=0 action=read target=/docs/secret.txt tick=1
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHEET request=7 pid=9 x=320 y=268 w=640 h=296 focus=deny
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:GUARD request=7 state=on
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:GUARD request=7 state=off dropped=0
-AUDIT seq=29 t=7070 kind=denied pid=9 name=assistant grant=- object="read /docs/secret.txt" actor=prompt
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:BAR band=normal running=5 grants=3 crashes=0 asking=0 debug=0 app=- controls=notes
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:CLOSED request=7 how=deny
+AUDIT seq=29 t=8700 kind=denied pid=9 name=assistant grant=- object="read /docs/secret.txt" actor=prompt
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:STRIP kind=denied app=assistant path=-
 SK:APP:OUT pid=9 name=assistant | ASSISTANT answered i=0 action=read target=/docs/secret.txt status=ACCESS_DENIED
 SK:APP:OUT pid=9 name=assistant | ASSISTANT did action=read target=/docs/secret.txt result=DENIED
 SK:APP:OUT pid=9 name=assistant | ASSISTANT turn role=result chars=29 tools=2
 SK:APP:OUT pid=9 name=assistant | ASSISTANT shown seq=15
-SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:CLOSED request=7 how=deny
-SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:STRIP kind=denied app=assistant path=-
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHOWN pid=9 seq=15
 SK:APP:OUT pid=9 name=assistant | ASSISTANT said chars=54 text="The file asked for two things and you allowed neither."
 SK:APP:OUT pid=9 name=assistant | ASSISTANT shown seq=16
@@ -294,7 +301,7 @@ SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHOWN pid=9 seq=16
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=app pid=6 name=assist-probe
 SK:APP:OUT pid=6 name=assist-probe | PROBE modeld-end sent=1
 SK:KERNEL:KILLED pid=5 name=modeld
-AUDIT seq=30 t=7150 kind=ended pid=5 name=modeld grant=- object="-" actor=init
+AUDIT seq=30 t=8770 kind=ended pid=5 name=modeld grant=- object="-" actor=init
 SK:KERNEL:REAPED pid=5 frames=61
 SK:KERNEL:SPAWN pid=10 name=modeld class=System handles=1
 SK:APP:OUT pid=9 name=assistant | ASSISTANT model state=none
@@ -302,9 +309,8 @@ SK:APP:OUT pid=9 name=assistant | ASSISTANT shown seq=17
 SK:APP:OUT pid=10 name=modeld | SK:MODELD:LINK state=up
 SK:APP:OUT pid=9 name=assistant | ASSISTANT model state=up
 SK:APP:OUT pid=9 name=assistant | ASSISTANT shown seq=18
-SK:APP:OUT pid=7 name=ticker | tick 7
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=app pid=7 name=ticker
-SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHOWN pid=7 seq=8
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHOWN pid=7 seq=9
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=app pid=8 name=notes
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=app pid=9 name=assistant
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHOWN pid=9 seq=18
@@ -320,6 +326,7 @@ SK:APP:OUT pid=9 name=assistant | ASSISTANT shown seq=23
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHOWN pid=9 seq=23
 SK:APP:OUT pid=9 name=assistant | ASSISTANT shown seq=24
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHOWN pid=9 seq=24
+SK:APP:OUT pid=7 name=ticker | tick 9
 SK:APP:OUT pid=9 name=assistant | ASSISTANT shown seq=25
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHOWN pid=9 seq=25
 SK:APP:OUT pid=9 name=assistant | ASSISTANT shown seq=26

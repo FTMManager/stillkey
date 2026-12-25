@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 use sk_bootfs::build::Source;
-use sk_bootfs::{CLASS_APP, CLASS_SYSTEM, FLAG_CRITICAL, FLAG_DISPLAY, KIND_FILE, KIND_PROGRAM};
+use sk_bootfs::{CLASS_APP, CLASS_SYSTEM, FLAG_CRITICAL, FLAG_DISPLAY, FLAG_GRANTS, KIND_FILE, KIND_PROGRAM};
 
 use crate::inspect::{self, Corruption};
 use crate::util::workspace_root;
@@ -89,11 +89,12 @@ fn parse_line(line: &str) -> Result<Row, String> {
             bits |= match flag.trim() {
                 "critical" => FLAG_CRITICAL,
                 "display" => FLAG_DISPLAY,
+                "grants" => FLAG_GRANTS,
                 "corrupt:wx" => {
                     corrupt_wx = true;
                     0
                 }
-                other => return Err(format!("flag `{other}` is none of critical, display, corrupt:wx")),
+                other => return Err(format!("flag `{other}` is none of critical, display, grants, corrupt:wx")),
             };
         }
     }
@@ -221,6 +222,20 @@ mod tests {
         assert_eq!(rows[1].flags, FLAG_CRITICAL | FLAG_DISPLAY);
         assert_eq!(programs(&rows), ["hello"]);
         assert!(!rows[0].corrupt_wx && !rows[1].corrupt_wx);
+    }
+
+    #[test]
+    fn two_programs_of_the_image_may_put_grants_over_channel_ends() {
+        let one = "bin/a | program:a | a | A | system | 0 | grants\n";
+        assert_eq!(parse_manifest(one).unwrap()[0].flags, FLAG_GRANTS);
+        // `desktop`, which makes the control channels, and the program that tests the rule; the
+        // same program under an entry without the flag is refused by the kernel (`m4-chgrant`).
+        let rows = read_manifest().unwrap();
+        let may = |row: &&Row| row.flags & FLAG_GRANTS != 0;
+        let named: Vec<(&str, u32)> = rows.iter().filter(may).map(|row| (row.name.as_str(), row.class)).collect();
+        assert_eq!(named, [("desktop", CLASS_SYSTEM), ("sysprobe", CLASS_SYSTEM)]);
+        let plain = rows.iter().find(|row| row.name == "sysprobe-plain").unwrap();
+        assert_eq!((&plain.from, plain.class, plain.flags), (&From::Program("sysprobe".to_string()), CLASS_SYSTEM, 0));
     }
 
     #[test]

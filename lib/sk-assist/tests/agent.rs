@@ -987,6 +987,13 @@ fn a_text_that_cannot_be_typed_asks_the_person_nothing() {
     assert_eq!(did[1], line("did action=type target=notes result=BAD_TEXT keys=0"));
 }
 
+#[test]
+fn a_text_as_long_as_a_turn_carries_is_typed() {
+    let (mut agent, mut host) = thinking(&NOTES);
+    let did = call(&mut agent, &mut host, TYPE, &[(TYPE, "notes")], &"a".repeat(TEXT_MAX));
+    assert_eq!(did[1], key(13, 0x61, 0, STATE_DOWN));
+}
+
 // ---- A call that is none -----------------------------------------------------------
 
 #[test]
@@ -1155,6 +1162,45 @@ fn what_was_granted_after_the_model_went_is_kept_and_not_used() {
     assert_eq!(did.len(), 2, "{did:?}");
     assert!(!did.iter().any(|did| matches!(did, Did::Control(..) | Did::Turn(..))));
     assert_eq!((listed(agent.tools()), agent.waits_on()), ("start:notes".to_string(), None));
+}
+
+#[test]
+fn a_model_that_came_back_is_not_told_of_a_call_the_one_before_it_asked_for() {
+    // A call that is under way is finished, and its result is sent to nobody.
+    let (mut agent, mut host) = thinking(&NOTES);
+    call(&mut agent, &mut host, START, &[(START, "notes")], "");
+    agent.model_state(&mut host, false);
+    agent.model_state(&mut host, true);
+    host.take();
+    agent.control_reply(&mut host, 11, CONTROL_DONE);
+    assert_eq!(host.take(), [line("did action=start target=notes result=DONE"), row(Kind::Done, "Started Notes")]);
+    assert!(agent.can_type());
+    // A text that is being typed stops after the key that is down.
+    let (mut agent, mut host) = thinking(&NOTES);
+    call(&mut agent, &mut host, TYPE, &[(TYPE, "notes")], "abc");
+    agent.model_state(&mut host, false);
+    agent.model_state(&mut host, true);
+    host.take();
+    agent.control_reply(&mut host, 13, CONTROL_DONE);
+    assert_eq!(host.take(), [key(13, 0x61, 0, STATE_UP)]);
+    agent.control_reply(&mut host, 13, CONTROL_DONE);
+    let want = [
+        line("did action=type target=notes result=STOPPED keys=1"),
+        row(Kind::Done, "Type in Notes: stopped after 1 key"),
+    ];
+    assert_eq!(host.take(), want);
+    assert!(agent.can_type());
+    // What was asked for is kept when it is granted, and the call it was asked for is not begun.
+    let (mut agent, mut host) = thinking(&[]);
+    call(&mut agent, &mut host, START, &[(START, "notes")], "");
+    agent.model_state(&mut host, false);
+    agent.model_state(&mut host, true);
+    host.take();
+    agent.reply_list(&mut host, &[OK], &[21]);
+    let did = host.take();
+    assert!(!did.iter().any(|did| matches!(did, Did::Control(..) | Did::Turn(..))), "{did:?}");
+    assert_eq!((listed(agent.tools()), agent.waits_on()), ("start:notes".to_string(), None));
+    assert!(agent.can_type());
 }
 
 #[test]

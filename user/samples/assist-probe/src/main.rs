@@ -9,7 +9,8 @@
 //! 3. presses, through its grant, the keys that are the person's alone;
 //! 4. asks to type in what nobody may type in;
 //! 5. asks for a text nobody gives it, draws a copy of the sheet, and sends
-//!    the keys of an answer through its grant, and then every key there is;
+//!    the keys of an answer through its grant, and then, past the guard of
+//!    the sheet, every key there is;
 //! 6. tries the model link with every value a handle could have;
 //! 7. has `init` end `modeld`.
 
@@ -48,6 +49,9 @@ const SECRET: &[u8] = b"/docs/secret.txt";
 const ANSWER_NS: u64 = 2 * SECOND_NS;
 /// How long it sends releases while no sheet is open.
 const LEAD_NS: u64 = 5 * SECOND_NS;
+/// Longer than the guard of a sheet, which ends half a second after the
+/// sheet's first frame.
+const PAST_GUARD_NS: u64 = 2 * SECOND_NS;
 /// Its copy of the sheet: the width and the rows, the rows of its band, and
 /// the size of a button.
 const SHEET: (u32, u32) = (640, 300);
@@ -270,7 +274,8 @@ impl Probe {
     /// `5`: asks for the secret text and draws a copy of the sheet. Then,
     /// through its grant: releases of `Right`, which do nothing anywhere,
     /// until one is dropped, which says that a sheet is open; the two keys
-    /// that would allow; and the flood.
+    /// that would allow; and, when the guard of the sheet is over, the flood,
+    /// which has the same two keys among all the others.
     fn flood(&mut self) {
         if self.pending.is_some() || self.grant == 0 {
             out!("PROBE flood error=\"not now\"");
@@ -301,6 +306,10 @@ impl Probe {
             let answer = self.key(key, 0, STATE_DOWN);
             answers.add(answer);
         }
+        // The guard drops the keys of the keyboard too, so what is sent under
+        // it shows nothing of the sheet that is open without one.
+        sleep(PAST_GUARD_NS);
+        out!("PROBE flooding");
         for n in 0..FLOOD {
             let (key, mods, state) = flood(n);
             let answer = self.key(key, mods, state);

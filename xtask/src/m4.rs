@@ -1636,14 +1636,19 @@ fn check_chgrant_audit(log: &str) -> Result<(), String> {
 
 /// `m4-chgrant` (docs/13 section 9.9): `sysprobe` alone, which puts grants
 /// over channel ends and prints one line a check; the lines are in
-/// `tests/m4-chgrant.expect`. The harness ends the VM when the probe has
-/// ended and the kernel has taken back what it held.
+/// `tests/m4-chgrant.expect`. It runs twice, the second time under an entry
+/// that may put no grant over an end. The harness ends the VM when both have
+/// ended and the kernel has taken back what they held.
 pub fn chgrant_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), String> {
-    let reaped = |lines: &[String]| lines.iter().any(|line| line.starts_with("SK:KERNEL:REAPED pid=2 "));
+    let gone = |lines: &[String], pid: u32| {
+        let start = format!("SK:KERNEL:REAPED pid={pid} ");
+        lines.iter().any(|line| line.starts_with(&start))
+    };
+    let reaped = |lines: &[String]| gone(lines, 2) && gone(lines, 3);
     let check = |lines: &[String], strays: &[String]| match strays.first() {
         Some(line) => Err(format!("a line of the log does not start with `SK:`: `{line}`")),
         None if reaped(lines) => Ok(()),
-        None => Err("the probe did not end".to_string()),
+        None => Err("a probe did not end".to_string()),
     };
     m2::scenario(o, art, round, "m4-chgrant", &reaped, &check, &|_, log| check_chgrant_audit(log))
 }

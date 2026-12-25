@@ -76,7 +76,10 @@ pub fn pack(files: &[Source]) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CLASS_APP, CLASS_SYSTEM, KIND_FILE, KIND_PROGRAM, Opened, Reject, parse};
+    use crate::{
+        CLASS_APP, CLASS_SYSTEM, FLAG_CRITICAL, FLAG_DISPLAY, FLAG_GRANTS, KIND_FILE, KIND_PROGRAM, Opened, Reject,
+        parse,
+    };
 
     fn source(path: &str, name: &str, data: &[u8]) -> Source {
         Source {
@@ -203,12 +206,31 @@ mod tests {
         assert_eq!(broken(&|i| i[at(0, 63)] = b'x'), Reject::Name); // text after the zero
         assert_eq!(broken(&|i| i[at(0, 112)] = b'_'), Reject::Name);
         assert_eq!(broken(&|i| i[at(0, 160)] = 3), Reject::Field);
-        assert_eq!(broken(&|i| i[at(0, 168)] = 4), Reject::Field);
+        assert_eq!(broken(&|i| i[at(0, 168)] = 8), Reject::Field);
         assert_eq!(broken(&|i| i[at(0, 172)] = 0), Reject::Field);
         assert_eq!(broken(&|i| i[at(0, 191)] = 1), Reject::Field);
         assert_eq!(broken(&|i| i[at(0, 64)] = 8), Reject::Range); // offset 4104
         assert_eq!(broken(&|i| i[at(0, 72)] = 0), Reject::Range); // length 0
         assert_eq!(broken(&|i| i[at(2, 74)] = 0xFF), Reject::Range); // past the end
+    }
+
+    #[test]
+    fn a_channel_end_can_be_granted_only_by_a_system_program_whose_entry_says_so() {
+        let every = FLAG_CRITICAL | FLAG_DISPLAY | FLAG_GRANTS;
+        for (class, flags, want) in [
+            (CLASS_SYSTEM, FLAG_GRANTS, true),
+            (CLASS_SYSTEM, every, true),
+            (CLASS_SYSTEM, 0, false),
+            (CLASS_SYSTEM, FLAG_CRITICAL | FLAG_DISPLAY, false),
+            (CLASS_APP, FLAG_GRANTS, false),
+            (CLASS_APP, every, false),
+        ] {
+            let mut file = source("bin/a", "a", b"a");
+            (file.class, file.flags) = (class, flags);
+            let image = pack(&[file]).unwrap();
+            let entry = parse(&image).unwrap().entry(0).unwrap();
+            assert_eq!((entry.flags, entry.grants_ends()), (flags, want), "class {class} flags {flags}");
+        }
     }
 
     #[test]

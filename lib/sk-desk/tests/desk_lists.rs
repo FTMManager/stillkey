@@ -14,6 +14,7 @@
 //!   Desk::rows(&self) -> &[Row]     Desk::first(&self) -> usize     the open sheet
 //!   Desk::rows_of(&self, id) -> &[Row]
 //!   Desk::given(&self) -> impl Iterator<Item = Row>     Desk::taken(&self) -> impl Iterator<Item = u64>
+//!   Desk::given_read(&mut self)     both were read: what waited behind the access sheet may open
 //!   Desk::hands_off_done(&mut self, grants: u32)        Desk::notice(&self) -> Option<u32>
 //!   Desk::set_mark(&mut self, mark: Mark)
 //!   Desk::seen(&self, row: u32) -> Seen                 Desk::pid_of(&self, row: u32) -> Option<u64>
@@ -548,6 +549,7 @@ fn allow_on_the_access_sheet_says_whose_grants_change_and_deny_says_nothing() {
         [Row { action: START, target: Target::App(NOTES), tick: true, grant: 0 }]
     );
     assert_eq!(desk.taken().collect::<Vec<_>>(), [3]);
+    desk.given_read();
     let said = frame(&mut desk, &mut copies);
     assert_eq!(said.last().map(String::as_str), Some("SK:DESKTOP:CLOSED request=0 how=allow"));
     assert!(
@@ -563,6 +565,25 @@ fn allow_on_the_access_sheet_says_whose_grants_change_and_deny_says_nothing() {
         let said = frame(&mut desk, &mut copies);
         assert_eq!(said.last().map(String::as_str), Some("SK:DESKTOP:CLOSED request=0 how=deny"));
     }
+}
+
+#[test]
+fn what_was_applied_is_there_to_read_when_a_list_waits_behind_the_sheet() {
+    let (mut desk, mut copies) = access();
+    assert_eq!(desk.ask_list(2, HELPER, ID_ASSISTANT, true, three().lines()), None);
+    taps(&mut desk, &[TAB, TAB, SPACE, DOWN, DOWN, SPACE, RIGHT]);
+    assert_eq!(desk.key(down(ENTER)), Some(Effect::Given(HELPER)));
+    let start = Row { action: START, target: Target::App(NOTES), tick: true, grant: 0 };
+    assert_eq!(desk.given().collect::<Vec<_>>(), [start]);
+    assert_eq!(desk.taken().collect::<Vec<_>>(), [3]);
+    // Once that is read, the list that waited has its sheet, with a guard of its own.
+    desk.given_read();
+    assert_eq!(desk.key(up(ENTER)), None);
+    let open = desk.sheet().unwrap();
+    assert_eq!((open.sheet, open.request.id, open.focus), (Sheet::List, 2, Focus::Deny));
+    assert_eq!((desk.rows().len(), desk.asking()), (3, 1));
+    assert!(frame(&mut desk, &mut copies).contains(&"SK:DESKTOP:CLOSED request=0 how=allow".to_string()));
+    assert!(desk.guard_pending());
 }
 
 #[test]
@@ -725,6 +746,9 @@ fn the_control_service_sees_whether_a_sheet_is_open_and_whether_the_app_runs_and
     assert_eq!(desk.ask_list(2, HELPER, ID_ASSISTANT, true, three().lines()), None);
     assert_eq!(desk.seen(NOTES), Seen { sheet: true, ..quiet });
     assert_eq!(desk.seen(TICKER), Seen { sheet: true, ..stopped });
+    // It is seen as well when its guard is over and it takes the keys of the person.
+    past_guard(&mut desk, &mut Copies::new("SK:DESKTOP"));
+    assert_eq!(desk.seen(NOTES), Seen { sheet: true, ..quiet });
     // A row the registry or this boot does not have.
     assert_eq!((desk.seen(99), desk.pid_of(99)), (Seen { sheet: true, ..stopped }, None));
 }

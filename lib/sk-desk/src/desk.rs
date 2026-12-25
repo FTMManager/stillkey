@@ -262,6 +262,12 @@ impl Desk {
         self.prompt.taken()
     }
 
+    /// `desktop` has read `given` and `taken`: the request that waited behind
+    /// the access sheet may be shown now.
+    pub fn given_read(&mut self) {
+        self.settle(self.launcher.front());
+    }
+
     /// How many grants hands off ended, while the bar says it.
     pub fn notice(&self) -> Option<u32> {
         self.notice.map(|notice| notice.grants)
@@ -396,7 +402,12 @@ impl Desk {
             },
             Route::Program(pid, event) => Some(Effect::Key(pid, event)),
         };
-        self.settle(before);
+        // What was applied on the access sheet stands in its rows, and the
+        // sheet of a request that waits would take their place: `given_read`
+        // goes on from here.
+        if !matches!(effect, Some(Effect::Given(_))) {
+            self.settle(before);
+        }
         effect
     }
 

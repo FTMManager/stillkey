@@ -498,7 +498,9 @@ impl Desktop {
             Effect::AnswerList { request_id, allow } => self.answer_list(request_id, allow),
             Effect::Access(pid) => self.open_access(pid),
             Effect::Given(pid) => {
-                if !self.give(pid) {
+                let all = self.give(pid);
+                self.desk.given_read();
+                if !all {
                     self.desk.unserved(pid);
                 }
                 self.marked();

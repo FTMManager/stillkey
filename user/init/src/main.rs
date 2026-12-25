@@ -146,10 +146,11 @@ const ROWS: &[Row] = &[
     // The desktop in the mode that `mode=` asks the loader for (docs/12 section 10).
     Row { name: "m4-mode", scenario: SCENARIO_M4_MODE, programs: DESKTOP_RUN, later: &[] },
     // The probe alone: it puts grants over channel ends (docs/13 section 9.9).
+    // The same program under an entry without the flag for that is refused.
     Row {
         name: "m4-chgrant",
         scenario: SCENARIO_M4_CHGRANT,
-        programs: &[program("bin/sysprobe", Role::Probe)],
+        programs: &[program("bin/sysprobe", Role::Probe), program("bin/sysprobe-plain", Role::Probe)],
         later: &[],
     },
     // The probe alone, in the role of `modeld`: it sends back what the link

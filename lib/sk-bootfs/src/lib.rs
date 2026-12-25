@@ -24,6 +24,9 @@ pub const KIND_PROGRAM: u32 = 1;
 pub const KIND_FILE: u32 = 2;
 pub const FLAG_CRITICAL: u32 = 1 << 0;
 pub const FLAG_DISPLAY: u32 = 1 << 1;
+/// The program may put grants over the ends of the channels it makes
+/// (docs/13 section 8.2).
+pub const FLAG_GRANTS: u32 = 1 << 2;
 
 /// Offsets inside an entry.
 const PATH: usize = 0;
@@ -84,6 +87,13 @@ pub struct Entry<'a> {
     pub mem_limit_mib: u32,
     pub flags: u32,
     pub kind: u32,
+}
+
+impl Entry<'_> {
+    /// Whether the ends of the channels this program makes carry `GRANT`.
+    pub const fn grants_ends(&self) -> bool {
+        self.class == CLASS_SYSTEM && self.flags & FLAG_GRANTS != 0
+    }
 }
 
 /// What a name below a directory of the image is.
@@ -153,7 +163,7 @@ fn entry_at(bytes: &[u8], index: usize, data_offset: u64) -> Result<Entry<'_>, R
     let kind = u32_at(raw, KIND).ok_or(Reject::Field)?;
     if !matches!(class, CLASS_APP | CLASS_SYSTEM)
         || !matches!(kind, KIND_PROGRAM | KIND_FILE)
-        || flags & !(FLAG_CRITICAL | FLAG_DISPLAY) != 0
+        || flags & !(FLAG_CRITICAL | FLAG_DISPLAY | FLAG_GRANTS) != 0
         || raw[RESERVED..].iter().any(|&b| b != 0)
     {
         return Err(Reject::Field);

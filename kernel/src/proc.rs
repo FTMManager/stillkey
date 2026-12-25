@@ -50,6 +50,9 @@ pub struct Process {
     /// The system cannot be without this process: its end is a kernel panic
     /// (docs/11 section 8.10).
     critical: bool,
+    /// The ends of the channels it makes carry `GRANT` (docs/13 section
+    /// 8.2).
+    pub grants_ends: bool,
 }
 
 impl Process {
@@ -284,6 +287,7 @@ pub fn spawn(index: u32, bootstrap: End) -> Result<u32, &'static str> {
         digest,
         wait: diag::WAIT_NONE,
         critical: entry.flags & sk_bootfs::FLAG_CRITICAL != 0,
+        grants_ends: entry.grants_ends(),
     };
     if reserve(&mut process, 1, 0).is_err() {
         destroy(&space);

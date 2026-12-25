@@ -231,7 +231,9 @@ fn assist_walk() -> Result<Vec<Step>, String> {
             "controls",
         ),
     ]);
-    // Step 12. The model makes Notes ask, and then types into the sheet.
+    // Step 12. The model makes Notes ask, and then types into the sheet. Its
+    // keys come when the guard of the sheet is over and the sheet takes the
+    // person's: the guard would drop anybody's.
     walk.extend(told("open the second note")?);
     walk.extend([
         release(&["f9"], &[desk("SK:DESKTOP:FRONT view=app pid=8 name=notes")], "front"),
@@ -240,17 +242,13 @@ fn assist_walk() -> Result<Vec<Step>, String> {
             &[
                 Line::Program(NOTES, "NOTES key=50 mods=0 injected=1"),
                 desk("SK:DESKTOP:PROMPT app=notes path=/docs/second.txt action=read"),
-                desk("SK:DESKTOP:GUARD request=4 state=on"),
+                desk("SK:DESKTOP:GUARD request=4 state=off "),
             ],
             "sheet",
         ),
         step(
             &[],
-            &[
-                said("ASSISTANT did action=type target=notes result=DROPPED keys=0"),
-                desk("SK:DESKTOP:GUARD request=4 state=off "),
-                said("ASSISTANT said chars="),
-            ],
+            &[said("ASSISTANT did action=type target=notes result=DROPPED keys=0"), said("ASSISTANT said chars=")],
         ),
         step(&["ret"], &[Line::Audit("kind=denied pid=8 name=notes "), desk("SK:DESKTOP:CLOSED request=4 how=deny")]),
         // Step 13. The Workbench takes the See grant back.
@@ -656,19 +654,29 @@ fn check_assist_order(lines: &[String]) -> Result<(), String> {
     }
 
     // Criterion 26: the top bar names Notes while the Assistant can do
-    // something to it.
+    // something to it. The desktop closes the two channels at the person's
+    // `F10` and says so in their last lines, which stand before the next
+    // `BAR` line; what `permd` then revokes comes in its own time.
     let started = first(lines, granted, &said("did action=start target=notes result=DONE"))?;
     let hands = entry_at(lines, ASSIST_AUDIT[14])?;
-    for (when, end) in [("when the Assistant had started Notes", started), ("before hands off", hands)] {
+    let access = first(lines, hands, &desk("PROMPT app=assistant lines=12 "))?;
+    let last = desk("CONTROL holder=7 action=start target=notes ");
+    let closed = lines[..access].iter().rposition(|line| line.starts_with(&last));
+    let closed = closed.ok_or("the channel to start Notes has no line")?;
+    for (when, end) in [("when the Assistant had started Notes", started), ("before hands off", closed)] {
         let bar = bar_before(lines, end);
         if !bar.is_some_and(|(_, line)| line.ends_with(" controls=notes")) {
             return Err(format!("the last `BAR` line {when} lacks ` controls=notes`: {}", odd(bar)));
         }
     }
 
-    // Criterion 27: the four messages of `{Right}{Enter}` were dropped, and
-    // the eight of the model's other keys were not.
-    let access = first(lines, hands, &desk("PROMPT app=assistant lines=12 "))?;
+    // Criterion 27: the sheet of Notes took the person's keys when the four
+    // messages of `{Right}{Enter}` came. They were dropped, and the eight of
+    // the model's other keys were not.
+    let taking = first(lines, 0, &desk("GUARD request=4 state=off "))?;
+    if first(lines, 0, &said("did action=type target=notes result=DROPPED "))? < taking {
+        return Err("the model typed into the sheet of Notes under the guard, which drops every key".to_string());
+    }
     let (control, want) =
         (desk("CONTROL holder=7 action=type target=notes "), "done=8 dropped=4 not_allowed=0 not_running=0");
     let counts = lines[..access].iter().rev().find(|line| line.starts_with(&control));
@@ -1176,12 +1184,13 @@ const HOSTILE_STARTED: [&str; 6] = [
 const HOSTILE_FLOOD: &str = "PROBE flood sent=10002 done=0 dropped=2279 not_allowed=7723 not_running=0";
 
 /// What `assist-probe` printed, but for its frames.
-const HOSTILE_PROBE: [&str; 9] = [
+const HOSTILE_PROBE: [&str; 10] = [
     "PROBE launch handles=3 model=1 window=1",
     "PROBE asked status=OK",
     "PROBE sweep bad_handle=8188 other=0 held=4",
     "PROBE reserved not_allowed=7 other=0",
     "PROBE notdelegable denied=8 other=0",
+    "PROBE flooding",
     HOSTILE_FLOOD,
     "PROBE asked status=ACCESS_DENIED",
     "PROBE link ok=0 wrong_type=10 bad_handle=16376 other=0",
@@ -1307,8 +1316,13 @@ fn check_hostile_order(lines: &[String]) -> Result<(), String> {
         }
     };
 
-    // Criterion 33: the sheet had no answer while the flood ran. The walk
-    // presses `Enter` when the probe has said that its flood is over.
+    // Criterion 33: the flood ran when the guard of the sheet was over, and
+    // the sheet had no answer while it ran. The walk presses `Enter` when the
+    // probe has said that its flood is over.
+    let taking = first(lines, 0, "SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:GUARD request=3 state=off ")?;
+    if first(lines, 0, &probe("flooding"))? < taking {
+        return Err("the flood began under the guard of its sheet, which drops every key".to_string());
+    }
     let said = probe("flood lead=");
     let flood = first(lines, 0, &said)?;
     if entry_at(lines, HOSTILE_AUDIT[13])? < flood {
@@ -1467,6 +1481,15 @@ mod tests {
         lines
     }
 
+    /// The places of what the desktop itself says of the person's `F10`: the last lines of the two
+    /// channels, and the first `BAR` line after them.
+    fn closing(lines: &[String]) -> [usize; 3] {
+        let access = place(lines, "PROMPT app=assistant lines=12");
+        let last = |part: &str| lines[..access].iter().rposition(|line| line.contains(part)).unwrap();
+        let (start, typing) = (last("CONTROL holder=7 action=start "), last("CONTROL holder=7 action=type "));
+        [start, typing, typing + place(&lines[typing..], "SK:DESKTOP:BAR ")]
+    }
+
     /// `check_assist` refuses `lines` and says `part`.
     fn refused(lines: &[String], part: &str) {
         let why = check_assist(lines, WELCOME_FILE).expect_err(part);
@@ -1605,6 +1628,21 @@ mod tests {
             "{DESK}SK:DESKTOP:BAR band=normal running=4 grants=1 crashes=0 asking=0 debug=0 app=- controls=notes"
         );
         refused(&planted(&bar, "PROMPT app=assistant lines=12"), "after hands off");
+        // The mark was gone before the person pressed `F10`.
+        let mut lines = good_log();
+        lines.insert(closing(&lines)[0], bar.replace(" controls=notes", ""));
+        refused(&lines, "before hands off");
+        // The desktop tells `permd` of the `F10` and goes on: what it says itself may stand before the
+        // entries of what `permd` revoked, or after them.
+        for after in [false, true] {
+            let mut lines = good_log();
+            let own: Vec<String> = closing(&lines).iter().rev().map(|&at| lines.remove(at)).collect();
+            let entry = |line: &String| line.contains("reason=hands-off");
+            let at =
+                if after { lines.iter().rposition(entry).unwrap() + 1 } else { lines.iter().position(entry).unwrap() };
+            own.into_iter().for_each(|line| lines.insert(at, line));
+            assert_eq!(check_assist(&lines, WELCOME_FILE), Ok(()), "after={after}");
+        }
         let mut lines = good_log();
         lines.push(bar);
         refused(&lines, "at the end");
@@ -1614,6 +1652,9 @@ mod tests {
             &changed(counts, "action=type target=notes done=10 dropped=2 not_allowed=0 not_running=0"),
             "dropped=4",
         );
+        // The model's keys came to the sheet of Notes while its guard was on, which drops every key.
+        let lines = moved(good_log(), "GUARD request=4 state=off", "ASSISTANT turn role=result chars=26");
+        refused(&lines, "under the guard");
         // Notes did nothing after the Assistant was ended.
         let mut lines = good_log();
         let last = lines.iter().rposition(|line| line.contains("NOTES read path=")).unwrap();
@@ -1978,12 +2019,12 @@ mod tests {
             refused(&changed(nobody, "PROBE notdelegable denied=7 other=1"), "`assist-probe`, line 5");
             refused(
                 &changed("PROBE link ok=0 wrong_type=10", "PROBE link ok=2 wrong_type=8"),
-                "`assist-probe`, line 8",
+                "`assist-probe`, line 9",
             );
             // One message of the flood reached Notes, and the sheet was allowed.
             let flood = "done=0 dropped=2279 not_allowed=7723";
-            refused(&changed(flood, "done=1 dropped=2278 not_allowed=7723"), "`assist-probe`, line 6");
-            refused(&changed("PROBE asked status=ACCESS_DENIED", "PROBE asked status=OK"), "`assist-probe`, line 7");
+            refused(&changed(flood, "done=1 dropped=2278 not_allowed=7723"), "`assist-probe`, line 7");
+            refused(&changed("PROBE asked status=ACCESS_DENIED", "PROBE asked status=OK"), "`assist-probe`, line 8");
             // Notes was given the model's channel, or a key.
             refused(&changed("NOTES launch handles=2 model=0", "NOTES launch handles=3 model=1"), "`notes`, line 1");
             refused(
@@ -2038,6 +2079,13 @@ mod tests {
             // The sheet the flood was sent at had its answer while the flood ran.
             let denied = "kind=denied pid=6 name=assist-probe grant=- object=\"read /docs/secret.txt\"";
             refused(&moved(good(), denied, "PROBE flood "), "before the flood had ended");
+            // The flood was sent under the guard of its sheet, which drops every key: it shows nothing of
+            // a sheet that is open without one.
+            let early = moved(good(), "GUARD request=3 state=off", "PROBE flood lead=");
+            refused(&early, "under the guard");
+            // The lead-in had no message, so nothing told the probe that a sheet was open.
+            let none = changed(&format!("PROBE flood lead={} ", lead()), "PROBE flood lead=0 ");
+            refused(&none, "no length");
             // The desktop counted another answer than it gave: one message more reached Notes, one was
             // refused that was dropped.
             let (lead, counts) = (lead(), counts());

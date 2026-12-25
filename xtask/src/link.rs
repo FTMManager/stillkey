@@ -1512,6 +1512,10 @@ reply nomodel timeout
         // A second hello, after `modeld` was started again, is answered like the first.
         let again = core.read(&encoded(&Frame::Hello { version: VERSION }));
         assert_eq!(answer(&again), encoded(&Frame::HelloAck { version: VERSION }));
+        // The answer has the bridge's version, whatever the guest says its own is.
+        let other = core.read(&encoded(&Frame::Hello { version: VERSION + 1 }));
+        assert_eq!(answer(&other), encoded(&Frame::HelloAck { version: VERSION }));
+        assert_eq!(notes(&other), ["HELLO version=2"]);
     }
 
     #[test]
@@ -1638,11 +1642,14 @@ reply nomodel timeout
 
     #[test]
     fn a_name_released_before_its_turn_came_holds_nothing() {
-        let mut core = bridge("turn\nwait front\nreply text now\n");
+        let mut core = bridge("turn\nwait front\nreply text now\nturn\nwait sheet\nreply text then\n");
         assert_eq!(sent(&core.release("front")).len(), 0);
+        assert_eq!(sent(&core.release("sheet")).len(), 0);
         let out = core.read(&turn_frame(7, ROLE_USER, &[], "task"));
         assert_eq!(answer(&out), encoded(&Frame::Text { client: 7, text: b"now" }));
         assert_eq!(notes(&out)[1], "REPLY turn=1 client=7 text bytes=3");
+        let out = core.read(&turn_frame(7, ROLE_USER, &[], "task"));
+        assert_eq!(answer(&out), encoded(&Frame::Text { client: 7, text: b"then" }), "nor the second name");
     }
 
     #[test]

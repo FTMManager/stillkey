@@ -111,6 +111,12 @@ fn a_text_that_just_fits_has_no_cut_line_and_one_byte_more_has() {
     assert_eq!(fits.len(), OUTLINE_MAX - 4);
     assert!(!fits.contains("cut"));
     assert_eq!(one(OUTLINE_MAX - 3), "cut\n");
+    // After a line that leaves that room and no byte more, `cut` is written into it.
+    let full = built(|o| {
+        assert!(o.add(Kind::Text, b"", &[b'v'; OUTLINE_MAX - 15], false));
+        assert!(!o.add(Kind::Button, b"x", b"", false));
+    });
+    assert_eq!((full.len(), full.ends_with("v\"\ncut\n")), (OUTLINE_MAX, true));
 }
 
 #[test]

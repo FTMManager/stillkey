@@ -184,8 +184,10 @@ fn control(channel: u32, action: u32, target: u32) -> Control {
 #[test]
 fn sixteen_channels_are_served_and_a_seventeenth_has_no_place() {
     let mut controls = Controls::new();
+    assert!(controls.is_empty());
     for n in 0..CONTROLS_MAX as u32 {
         assert_eq!(controls.add(control(0x2000 + n, action::TYPE, launcher::NOTES)), Some(n as usize));
+        assert!(!controls.is_empty());
     }
     assert_eq!(controls.add(control(0x3000, action::TYPE, launcher::NOTES)), None);
     assert_eq!(controls.len(), 16);

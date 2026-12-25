@@ -230,6 +230,9 @@ pub struct Chat {
     messages: Vec<Message>,
     /// The ids of the calls in the model's last answer that have no result yet.
     open: Vec<String>,
+    /// The ids of those the last message of the user closes. When the provider
+    /// will not take that message they are open again.
+    closed: Vec<String>,
     /// Whether the first of them went to the guest, so that its result is expected.
     made: bool,
     /// Whether what went to the guest was the call that is none.
@@ -237,38 +240,38 @@ pub struct Chat {
 }
 
 impl Chat {
-    pub fn new() -> Chat {
-        Chat::default()
-    }
-
     /// Takes what the guest sent: a text of the person, or the result of
-    /// the call that is open. What is kept is always a conversation the
-    /// provider takes: a call never stays without a result, and two
-    /// messages of the user never follow each other.
+    /// the call that is open. What is kept has the form the provider takes: a
+    /// call never stays without a result, and two messages of the user never
+    /// follow each other.
     pub fn turn(&mut self, role: u32, held: &[Line], text: &[u8]) -> Result<(), String> {
         let text = String::from_utf8_lossy(text);
         let mut blocks = Vec::new();
         match role {
             ROLE_USER => {
-                blocks.extend(self.open.drain(..).map(|id| result(&id, true, LOST)));
+                blocks.extend(self.open.iter().map(|id| result(id, true, LOST)));
                 blocks.push(text_block(&text));
             }
             ROLE_RESULT if !self.made => return Err("result without a call".to_string()),
             ROLE_RESULT => {
                 let none = self.none;
-                let answered = |(index, id): (usize, String)| match index {
-                    0 => result(&id, none, &text),
-                    _ => result(&id, true, ONE_AT_A_TIME),
+                let answered = |(index, id): (usize, &String)| match index {
+                    0 => result(id, none, &text),
+                    _ => result(id, true, ONE_AT_A_TIME),
                 };
-                blocks.extend(self.open.drain(..).enumerate().map(answered));
+                blocks.extend(self.open.iter().enumerate().map(answered));
             }
             _ => return Err(format!("role={role}")),
         }
         (self.made, self.none) = (false, false);
         blocks.push(text_block(&access(held)));
         match self.messages.last_mut() {
+            // No call is open here: the message closed them when it began.
             Some(Message::User(last)) => last.extend(blocks),
-            _ => self.messages.push(Message::User(blocks)),
+            _ => {
+                self.messages.push(Message::User(blocks));
+                self.closed = std::mem::take(&mut self.open);
+            }
         }
         Ok(())
     }
@@ -283,13 +286,30 @@ impl Chat {
         format!("{}{}]}}", head(), messages.join(","))
     }
 
+    /// Takes back the last message of the user, which the provider will not
+    /// take: kept, it would have every later request refused with it. What the
+    /// provider took before stays, and the calls the message closed are open
+    /// again, with nobody who waits for their results.
+    fn take_back(&mut self) {
+        if matches!(self.messages.last(), Some(Message::User(_))) {
+            self.messages.pop();
+            self.open = std::mem::take(&mut self.closed);
+        }
+    }
+
     /// Reads what the provider answered. `Ok` is what goes to the guest, and
-    /// the answer is then kept as it came. `Err` is the reason for the
-    /// record, made of fixed words and numbers: no text of the provider is
-    /// ever repeated, and nothing of such an answer is kept.
+    /// the answer is then kept as it came, when there is something in it.
+    /// `Err` is the reason for the record, made of fixed words and numbers: no
+    /// text of the provider is ever repeated, and nothing of such an answer is
+    /// kept. What the person or the guest said is kept for the next request,
+    /// unless it is what the provider refused: a refusal, a request it calls
+    /// invalid (400) and one it calls too large (413).
     pub fn answer(&mut self, status: u32, text: &str) -> Result<Reply, String> {
         let document = json::parse(text).ok();
         if status != 200 {
+            if matches!(status, 400 | 413) {
+                self.take_back();
+            }
             let kind = document.as_ref().and_then(|node| node.get("error")).and_then(|error| error.get("type"));
             let word = match kind.and_then(Node::text) {
                 None => "unreadable",
@@ -324,7 +344,10 @@ impl Chat {
                 Some((_, block)) => call_of(block),
                 None => return Err("stop=tool_use without a call".to_string()),
             },
-            "refusal" => return Err(format!("stop=refusal category={}", category(&document))),
+            "refusal" => {
+                self.take_back();
+                return Err(format!("stop=refusal category={}", category(&document)));
+            }
             "pause_turn" => return Err("stop=pause_turn".to_string()),
             "stop_sequence" => return Err("stop=stop_sequence".to_string()),
             _ => return Err("stop=other".to_string()),
@@ -332,7 +355,10 @@ impl Chat {
         self.made = stop == "tool_use";
         self.none = matches!(&reply, Reply::Call { tool: CALL_NONE, .. });
         self.open = calls.iter().map(|(id, _)| id.to_string()).collect();
-        self.messages.push(Message::Model(content.raw().to_string()));
+        // The provider takes no message with nothing in it.
+        if !content.items().is_empty() {
+            self.messages.push(Message::Model(content.raw().to_string()));
+        }
         Ok(reply)
     }
 }
@@ -469,7 +495,7 @@ mod tests {
     use crate::json;
     use crate::link::{Line, Reply, Turn};
     use stillkey_abi::action::{END, READ, SEE, START, TYPE};
-    use stillkey_abi::assist::{ROLE_RESULT, ROLE_USER, TEXT_MAX, TOOL_ASK};
+    use stillkey_abi::assist::{LINES_MAX, ROLE_RESULT, ROLE_USER, TARGET_MAX, TEXT_MAX, TOOL_ASK};
 
     const THOUGHT: &str = r#"{"type":"thinking","thinking":"","signature":"c2lnbmF0dXJl"}"#;
     const NO_ACCESS: &str = r#"{"type":"text","text":"(Access held now: none.)"}"#;
@@ -513,7 +539,7 @@ mod tests {
     }
 
     fn asking() -> Chat {
-        let mut chat = Chat::new();
+        let mut chat = Chat::default();
         chat.turn(ROLE_USER, &[], b"do it").unwrap();
         chat
     }
@@ -590,7 +616,7 @@ mod tests {
             .collect();
         assert_eq!(actions, ["start", "see", "type", "end", "read"]);
         // The request is the same bytes whatever was said: the tools and the system text never move.
-        let mut other = Chat::new();
+        let mut other = Chat::default();
         other.turn(ROLE_USER, &held(&[(START, "notes")]), b"something else").unwrap();
         let cut = |body: &str| body[..body.find("\"messages\"").unwrap()].to_string();
         assert_eq!(cut(&body), cut(&other.body()));
@@ -599,13 +625,13 @@ mod tests {
 
     #[test]
     fn what_the_person_typed_is_a_user_message_with_the_access_held() {
-        let mut chat = Chat::new();
+        let mut chat = Chat::default();
         assert!(messages(&chat).is_empty());
         chat.turn(ROLE_USER, &[], b"open notes").unwrap();
         let want = format!("[{},{}]", text_block("open notes"), NO_ACCESS);
         assert_eq!(messages(&chat), [("user".to_string(), want)]);
 
-        let mut chat = Chat::new();
+        let mut chat = Chat::default();
         chat.turn(ROLE_USER, &held(&[(START, "notes"), (TYPE, "notes"), (READ, "/docs/a.txt")]), b"go on").unwrap();
         let access = text_block("(Access held now: start notes, type notes, read /docs/a.txt.)");
         assert_eq!(messages(&chat)[0].1, format!("[{},{}]", text_block("go on"), access));
@@ -613,7 +639,7 @@ mod tests {
 
     #[test]
     fn a_text_of_the_guest_is_any_bytes_and_the_request_is_still_a_document() {
-        let mut chat = Chat::new();
+        let mut chat = Chat::default();
         chat.turn(ROLE_USER, &held(&[(READ, "/docs/\"x\"\n\\")]), b"say \"hi\"\\ \n\t\x01 \xFF\xFE end").unwrap();
         let body = chat.body();
         assert!(body.is_ascii() || std::str::from_utf8(body.as_bytes()).is_ok());
@@ -662,13 +688,18 @@ mod tests {
         assert_eq!(chat.answer(200, &answer("end_turn", &format!("[{}]", THOUGHT))), Ok(Reply::Text(Vec::new())));
         let mut chat = asking();
         assert_eq!(chat.answer(200, &answer("end_turn", "[]")), Ok(Reply::Text(Vec::new())));
+        // An answer with nothing in it is no message the provider would take back: the next text joins the
+        // one before it.
+        chat.turn(ROLE_USER, &[], b"hello?").unwrap();
+        let want = format!("[{},{NO_ACCESS},{},{NO_ACCESS}]", text_block("do it"), text_block("hello?"));
+        assert_eq!(messages(&chat), [("user".to_string(), want)]);
     }
 
     #[test]
     fn a_text_longer_than_a_frame_carries_is_cut_and_says_so() {
         let mut chat = asking();
         let Ok(Reply::Text(text)) = chat.answer(200, &said(&"a".repeat(TEXT_MAX))) else { panic!() };
-        assert_eq!(text.len(), TEXT_MAX, "what fits is not cut");
+        assert!(text == [b'a'; TEXT_MAX], "what fits is not cut");
         let mut chat = asking();
         let Ok(Reply::Text(text)) = chat.answer(200, &said(&"a".repeat(TEXT_MAX + 1))) else { panic!() };
         assert_eq!(text.len(), TEXT_MAX);
@@ -677,6 +708,12 @@ mod tests {
         let mut chat = asking();
         let Ok(Reply::Text(text)) = chat.answer(200, &said(&"é".repeat(TEXT_MAX))) else { panic!() };
         assert!(text.len() <= TEXT_MAX && text.len() >= TEXT_MAX - 1 && text.ends_with(" [cut]".as_bytes()));
+        assert!(std::str::from_utf8(&text).is_ok());
+        // A letter before them, and the place of the cut is in the middle of one: it moves a byte back.
+        let mut chat = asking();
+        let odd = format!("a{}", "é".repeat(TEXT_MAX));
+        let Ok(Reply::Text(text)) = chat.answer(200, &said(&odd)) else { panic!() };
+        assert!(text.len() == TEXT_MAX - 1 && text.ends_with(" [cut]".as_bytes()));
         assert!(std::str::from_utf8(&text).is_ok());
         // What is kept for the next request is the whole text.
         assert!(messages(&chat)[1].1.len() > 2 * TEXT_MAX);
@@ -717,6 +754,16 @@ mod tests {
             assert_eq!(chat.answer(200, &called(name, input)), Ok(want), "{name} {input}");
             assert_eq!(messages(&chat).len(), 2, "{name}");
         }
+        // The longest target there is, and as many lines as a list has.
+        let path = "p".repeat(TARGET_MAX);
+        let read = called("read", &format!("{{\"path\":\"{path}\"}}"));
+        assert_eq!(asking().answer(200, &read), Ok(call(READ, &[(READ, &path)], "")));
+        let files: Vec<String> = (0..LINES_MAX).map(|i| format!("/f{i}")).collect();
+        let thing = |file: &String| format!("{{\"action\":\"read\",\"target\":\"{file}\"}}");
+        let things = files.iter().map(thing).collect::<Vec<_>>().join(",");
+        let ask = called("ask", &format!("{{\"things\":[{things}]}}"));
+        let want: Vec<(u32, &str)> = files.iter().map(|file| (READ, file.as_str())).collect();
+        assert_eq!(asking().answer(200, &ask), Ok(call(TOOL_ASK, &want, "")));
     }
 
     #[test]
@@ -827,7 +874,7 @@ mod tests {
 
     #[test]
     fn a_result_with_no_call_open_is_refused() {
-        let mut chat = Chat::new();
+        let mut chat = Chat::default();
         assert_eq!(chat.turn(ROLE_RESULT, &[], b"start notes: done"), Err("result without a call".to_string()));
         assert!(messages(&chat).is_empty());
         let mut chat = asking();
@@ -876,6 +923,56 @@ mod tests {
     }
 
     #[test]
+    fn what_the_provider_refuses_is_taken_back_and_what_it_took_before_stays() {
+        let bad = r#"{"type":"error","error":{"type":"invalid_request_error","message":"no"}}"#;
+        let refused = answer("refusal", "[]");
+        for (status, text) in [(400, bad), (413, bad), (200, refused.as_str())] {
+            let mut chat = asking();
+            chat.answer(200, &said("Hello.")).unwrap();
+            let before = messages(&chat);
+            chat.turn(ROLE_USER, &[], b"the text it refuses").unwrap();
+            // A failure that passes keeps the text, and the next one joins it.
+            assert!(chat.answer(529, "").is_err());
+            chat.turn(ROLE_USER, &[], b"once more").unwrap();
+            assert_eq!(messages(&chat).len(), 3);
+            assert!(chat.answer(status, text).is_err());
+            assert_eq!(messages(&chat), before, "{status}");
+            // Sent again, it would be refused again: the next text begins without it.
+            chat.turn(ROLE_USER, &[], b"something else").unwrap();
+            let want = format!("[{},{NO_ACCESS}]", text_block("something else"));
+            assert_eq!(messages(&chat).len(), 3);
+            assert_eq!(messages(&chat)[2], ("user".to_string(), want), "{status}");
+        }
+    }
+
+    #[test]
+    fn a_result_the_provider_refuses_leaves_its_calls_closed_as_lost() {
+        let content = format!(
+            "[{},{}]",
+            tool_use("toolu_01A", "read", r#"{"path":"/docs/a.txt"}"#),
+            tool_use("toolu_01B", "end", r#"{"app":"ticker"}"#)
+        );
+        let mut chat = asking();
+        chat.answer(200, &answer("tool_use", &content)).unwrap();
+        chat.turn(ROLE_RESULT, &[], b"the text it refuses").unwrap();
+        assert!(chat.answer(500, "").is_err());
+        chat.turn(ROLE_USER, &[], b"again").unwrap();
+        assert!(chat.answer(200, &answer("refusal", "[]")).is_err());
+        assert_eq!(messages(&chat).len(), 2);
+        // Nobody waits for a result now, and no call stays without one.
+        assert_eq!(chat.turn(ROLE_RESULT, &[], b"late"), Err("result without a call".to_string()));
+        chat.turn(ROLE_USER, &[], b"go on").unwrap();
+        let lost = |id: &str| {
+            format!(
+                "{{\"type\":\"tool_result\",\"tool_use_id\":\"{id}\",\"is_error\":true,\
+                 \"content\":\"no result: the connection was lost\"}}"
+            )
+        };
+        let want = format!("[{},{},{},{NO_ACCESS}]", lost("toolu_01A"), lost("toolu_01B"), text_block("go on"));
+        assert_eq!(messages(&chat)[2], ("user".to_string(), want));
+    }
+
+    #[test]
     fn a_block_that_marks_a_fallback_stays_where_it_came() {
         let fallback = r#"{"type":"fallback","from":{"model":"claude-opus-5-5"},"to":{"model":"claude-opus-4-8"}}"#;
         let content = format!("[{},{},{}]", fallback, THOUGHT, text_block("Served by another model."));
@@ -915,7 +1012,7 @@ mod tests {
         for (details, want) in cases {
             let mut chat = asking();
             assert_eq!(chat.answer(200, &refusal(details)), Err(want.to_string()));
-            assert_eq!(messages(&chat).len(), 1, "a refused answer is not kept");
+            assert!(messages(&chat).is_empty(), "neither a refused answer nor what it was an answer to is kept");
         }
         // A refusal that came after some text: the text is not shown.
         let mut chat = asking();
@@ -964,6 +1061,8 @@ mod tests {
         for (status, kind) in known {
             let mut chat = asking();
             assert_eq!(chat.answer(status, &error(kind)), Err(format!("http status={status} error={kind}")));
+            // What the provider will never take goes; what it did not take this time stays.
+            assert_eq!(messages(&chat).is_empty(), matches!(status, 400 | 413), "{status}");
         }
         let mut chat = asking();
         assert_eq!(chat.answer(418, &error("SECRET_error")), Err("http status=418 error=other".to_string()));
@@ -1096,7 +1195,7 @@ mod tests {
         assert_eq!(split("line one\nline two\n\n529"), Ok((529, "line one\nline two\n")));
         assert_eq!(split("\n000"), Ok((0, "")));
         assert_eq!(split("\n200\n"), Ok((200, "")), "a line end after the status is nothing");
-        for bad in ["", "200", "{}", "{}\n", "{}\n20x", "{}\n-1", "{}\n99999999999"] {
+        for bad in ["", "200", "{}", "{}\n", "{}\n20x", "{}\n-1", "{}\n2000", "{}\n99999999999"] {
             assert_eq!(split(bad), Err("curl gave no status".to_string()), "{bad:?}");
         }
     }
@@ -1105,12 +1204,14 @@ mod tests {
     fn the_key_comes_from_the_environment_and_is_never_repeated() {
         assert_eq!(key_of(Some("sk-test-0123456789abcdefghij")), Ok("sk-test-0123456789abcdefghij".to_string()));
         assert_eq!(key_of(Some("  sk-test-0123456789abcdefghij\r\n")), Ok("sk-test-0123456789abcdefghij".to_string()));
+        assert_eq!(key_of(Some("sk-test-012345678901")), Ok("sk-test-012345678901".to_string()), "20 bytes");
         for unset in [None, Some(""), Some(" \n")] {
             assert_eq!(key_of(unset), Err("ANTHROPIC_API_KEY is not set".to_string()));
         }
         // A value that could not stand in a header line, or that is so short that any frame would hold it.
         for bad in [
             "short",
+            "sk-test-01234567890",
             "sk-test-0123456789 abcdefghij",
             "sk-test-0123456789\"abcdefghij",
             "sk-test-0123456789\\abcdefghij",
@@ -1151,7 +1252,7 @@ mod tests {
     fn a_turn_is_one_request_and_its_answer_is_the_reply() {
         let (mut back, seen) = back(vec![ok(&said("Hello."))]);
         assert_eq!(back.reply(&turn(7, ROLE_USER, "hi")), Ok(Reply::Text(b"Hello.".to_vec())));
-        let mut chat = Chat::new();
+        let mut chat = Chat::default();
         chat.turn(ROLE_USER, &[], b"hi").unwrap();
         assert_eq!(*seen.lock().unwrap(), [config(KEY, &chat.body())]);
         assert_eq!(back.turns(), 1);

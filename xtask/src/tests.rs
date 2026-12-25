@@ -285,10 +285,10 @@ const M3_CRATES: [&str; 7] =
     ["stillkey-abi", "sk-bootfs", "sk-kcore", "sk-broker", "sk-elf", "stillkey-bootinfo", "xtask"];
 
 /// The entries of `BOOTFS.IMG`: those of Milestone 3 (docs/11 section 7),
-/// what stage 4a added (docs/12 section 5) and the five of stage 4b
-/// (docs/13 section 4): `bin/sysprobe`, `bin/modeld`, `bin/assistant`,
-/// `bin/assist-probe` and `docs/inject.txt`.
-const M3_ENTRIES: usize = 44;
+/// what stage 4a added (docs/12 section 5) and the six of stage 4b
+/// (docs/13 section 4): `bin/sysprobe`, `bin/sysprobe-plain`, `bin/modeld`,
+/// `bin/assistant`, `bin/assist-probe` and `docs/inject.txt`.
+const M3_ENTRIES: usize = 45;
 
 /// The types `libstill` has for the handle of a file and of a directory.
 const HANDLE_TYPES: [&str; 2] = ["File", "Dir"];

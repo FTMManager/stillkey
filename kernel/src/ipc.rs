@@ -6,7 +6,6 @@
 
 use alloc::vec::Vec;
 
-use sk_bootfs::CLASS_SYSTEM;
 use sk_kcore::ipc as rules;
 use sk_kcore::objects::{End, GrantRef, Object};
 use stillkey_abi::rights::{GRANT, READ, TRANSFER, WRITE};
@@ -19,9 +18,9 @@ use crate::syscall::{self, Ret, held};
 use crate::{grant, object, proc, timer};
 
 /// Call 11: both ends carry `READ`, `WRITE` and `TRANSFER`, and `GRANT`
-/// besides when the caller's image is of class System, and never else
-/// (docs/13 section 8.2); the first is returned in `RAX`, the second in
-/// `RDX`.
+/// besides when the caller's image is of class System and its entry has the
+/// flag `grants`, and never else (docs/13 section 8.2); the first is
+/// returned in `RAX`, the second in `RDX`.
 pub fn channel_create(pid: u32) -> Ret {
     let process = proc::process(pid);
     if proc::reserve(process, 2, CHARGE_CHANNEL).is_err() {
@@ -31,7 +30,7 @@ pub fn channel_create(pid: u32) -> Ret {
         return Ret::status(Status::NoMemory);
     };
     process.account.charge_bytes(CHARGE_CHANNEL).expect("a charge that was checked");
-    let grant = if process.class == CLASS_SYSTEM { GRANT } else { 0 };
+    let grant = if process.grants_ends { GRANT } else { 0 };
     let mut insert = |end: End| {
         let rights = READ | WRITE | TRANSFER | grant;
         process.handles.insert(Object::Channel(end), rights).expect("a slot that was reserved")

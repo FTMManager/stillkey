@@ -145,6 +145,7 @@ fn a_list_takes_its_number_of_lines_and_its_bytes_of_targets_and_no_more() {
     assert!(buf.push(2, b""), "an empty target costs nothing of the 384");
     assert!(!LinesBuf::new(LINES_MAX).push(1, &[b'p'; 256]), "a target of 256 bytes");
     assert!(!LinesBuf::new(LINES_MAX).push(256, b"notes"), "an action that is no byte");
+    assert!(LinesBuf::new(LINES_MAX).push(255, b"notes"), "the last action that is a byte");
 }
 
 #[test]
@@ -154,6 +155,7 @@ fn the_lines_come_back_in_order_with_their_actions_and_targets() {
     assert_eq!(got, [(2, b"notes".to_vec()), (3, b"ticker".to_vec()), (1, b"/docs/welcome.txt".to_vec())]);
     assert_eq!(buf.lines().get(1).map(|line| line.target), Some(&b"ticker"[..]));
     assert_eq!(buf.lines().get(3), None);
+    assert!(!buf.lines().is_empty() && LinesBuf::new(LINES_MAX).lines().is_empty());
 }
 
 #[test]

@@ -5,7 +5,9 @@
 //! Under `m4-chgrant` it makes channels, puts grants over their ends and
 //! prints one line a check, `CHGRANT <check>=<status or number>`. It has one
 //! thread: that a thread which already waits is woken by a revocation is
-//! shown by the host tests of `sk-kcore`.
+//! shown by the host tests of `sk-kcore`. `init` starts it a second time as
+//! `sysprobe-plain`, an entry of class System without the flag `grants`:
+//! there its first grant is refused, and it ends.
 //!
 //! Under `m4-link` it is started in the role of `modeld` and holds the model
 //! link. After a few calls the kernel must refuse it says `LINK ready` and
