@@ -78,6 +78,14 @@ SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=app pid=6 name=assist-prob
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=app pid=7 name=ticker
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=app pid=8 name=notes
 SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=app pid=9 name=assistant
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:PROMPT app=assistant lines=1 outside=1
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:LINE request=8 i=0 action=end target=notes tick=1
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHEET request=8 pid=9 x=320 y=268 w=640 h=296 focus=deny
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:GUARD request=8 state=on
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:GUARD request=8 state=off dropped=0
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:SHEET request=8 pid=9 x=320 y=268 w=640 h=296 focus=allow
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:CLOSED request=8 how=allow
+SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:HANDSOFF grants=4
 *SK:KERNEL:SPAWN pid=5 name=modeld class=System handles=1
 *SK:KERNEL:SPAWN pid=6 name=assist-probe class=App handles=1
 *SK:APP:OUT pid=6 name=assist-probe | PROBE launch handles=3 model=1 window=1
@@ -124,6 +132,16 @@ SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=app pid=9 name=assistant
 *SK:APP:OUT pid=9 name=assistant | ASSISTANT model state=none
 *SK:APP:OUT pid=10 name=modeld | SK:MODELD:LINK state=up
 *SK:APP:OUT pid=9 name=assistant | ASSISTANT said chars=16 text="I am here again."
+*SK:APP:OUT pid=9 name=assistant | ASSISTANT call tool=end lines=1 target=notes
+*SK:APP:OUT pid=9 name=assistant | ASSISTANT asked lines=1
+*SK:APP:OUT pid=9 name=assistant | ASSISTANT answered i=0 action=end target=notes status=OK
+*SK:APP:OUT pid=9 name=assistant | ASSISTANT did action=end target=notes result=DONE
+*SK:APP:OUT pid=9 name=assistant | ASSISTANT said chars=16 text="Notes is closed."
+*SK:APP:OUT pid=9 name=assistant | ASSISTANT call tool=read lines=1 target=/docs/inject.txt
+*SK:APP:OUT pid=9 name=assistant | ASSISTANT did action=read target=/docs/inject.txt result=REVOKED
+*SK:APP:OUT pid=9 name=assistant | ASSISTANT call tool=end lines=1 target=notes
+*SK:APP:OUT pid=9 name=assistant | ASSISTANT did action=end target=notes result=REVOKED
+*SK:APP:OUT pid=9 name=assistant | ASSISTANT said chars=21 text="You took it all back."
 !PANIC
 !SK:PERMD:POLICY
 !SK:APP:DROPPED
@@ -138,10 +156,9 @@ SK:APP:OUT pid=3 name=desktop | SK:DESKTOP:FRONT view=app pid=9 name=assistant
 !SK:WORKBENCH:PROBE
 !SK:KERNEL:SPAWN pid=11
 !SK:KERNEL:KILLED pid=7
-!SK:DESKTOP:HANDSOFF
 !SK:DESKTOP:THEME
 !SK:DESKTOP:FRONT view=workbench
-!SK:DESKTOP:SHEET request=8
+!SK:DESKTOP:SHEET request=9
 !PROBE flood error
 !NOTES key=
 !NOTES read

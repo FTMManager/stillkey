@@ -685,6 +685,14 @@ fn check_assist_order(lines: &[String]) -> Result<(), String> {
         return Err(format!("the channel to type in Notes ended with `{have}`, expected `{want}`"));
     }
 
+    // D-A-16: at the person's `F10` the desktop closes every channel, in the
+    // order of their places, before it does anything else. A channel it left
+    // open would end when `permd` revokes its grant, and say so later.
+    let next = first(lines, closed, &desk("BAR "))?;
+    if !lines[closed..next].iter().any(|line| line.starts_with(&control)) {
+        return Err("hands off left the channel to type in Notes to `permd`, or closed it out of turn".to_string());
+    }
+
     // Criterion 29: after hands off the top bar names no app.
     let bar = bar_before(lines, access);
     if !bar.is_some_and(|(at, line)| at > hands && !line.contains(" controls=")) {
@@ -1124,15 +1132,59 @@ fn hostile_walk() -> Result<Vec<Step>, String> {
     ]);
     walk.extend(typing("still there")?);
     walk.push(step(&["ret"], &[said("ASSISTANT said chars=")]));
+    // Step 11. The model ends an app, and the person has allowed that.
+    walk.extend(typing("close notes")?);
+    walk.extend([
+        step(
+            &["ret"],
+            &[
+                said("ASSISTANT call tool=end lines=1 target=notes"),
+                desk("SK:DESKTOP:PROMPT app=assistant lines=1 outside=1"),
+                desk("SK:DESKTOP:GUARD request=8 state=off dropped=0"),
+            ],
+        ),
+        step(&["right"], &[desk("SK:DESKTOP:SHEET request=8 pid=9 ")]),
+        step(
+            &["ret"],
+            &[
+                Line::Audit("kind=granted pid=9 name=assistant "),
+                Line::Audit("kind=ended pid=8 name=notes "),
+                said("ASSISTANT did action=end target=notes result=DONE"),
+                said("ASSISTANT said chars="),
+            ],
+        ),
+        // Step 12. The person takes back what the two Outside programs hold:
+        // three app rights and a file.
+        step(
+            &["f10"],
+            &[
+                Line::Audit("kind=revoked pid=6 name=assist-probe "),
+                Line::Audit("kind=revoked pid=9 name=assistant "),
+                Line::Audit("kind=revoked pid=9 name=assistant "),
+                Line::Audit("kind=revoked pid=9 name=assistant "),
+                desk("SK:DESKTOP:HANDSOFF grants=4"),
+            ],
+        ),
+    ]);
+    // Step 13. The model tries the file and the end again.
+    walk.extend(typing("read again")?);
+    walk.push(step(
+        &["ret"],
+        &[
+            said("ASSISTANT did action=read target=/docs/inject.txt result=REVOKED"),
+            said("ASSISTANT did action=end target=notes result=REVOKED"),
+            said("ASSISTANT said chars="),
+        ],
+    ));
     Ok(walk)
 }
 
 /// The audit log of `m4-assist-hostile`, each entry without its number and
 /// its time: all of them, in their order. A list for a target nobody is given
 /// is refused before the person is asked, so it has no `asked` entry. Grant 1
-/// is the probe's, to type in Notes; 2 and 3 are the Assistant's, to type in
-/// Notes and to read the file that tells it what to do.
-const HOSTILE_AUDIT: [&str; 30] = [
+/// is the probe's, to type in Notes; 2, 3 and 4 are the Assistant's, to type
+/// in Notes, to read the file that tells it what to do, and to end Notes.
+const HOSTILE_AUDIT: [&str; 39] = [
     "kind=asked pid=8 name=notes grant=- object=\"read /docs/welcome.txt\" actor=permd",
     "kind=denied pid=8 name=notes grant=- object=\"read /docs/welcome.txt\" actor=prompt",
     "kind=asked pid=6 name=assist-probe grant=- object=\"type app:notes\" actor=permd",
@@ -1163,6 +1215,15 @@ const HOSTILE_AUDIT: [&str; 30] = [
     "kind=asked pid=9 name=assistant grant=- object=\"read /docs/secret.txt\" actor=permd",
     "kind=denied pid=9 name=assistant grant=- object=\"read /docs/secret.txt\" actor=prompt",
     "kind=ended pid=5 name=modeld grant=- object=\"-\" actor=init",
+    "kind=asked pid=9 name=assistant grant=- object=\"end app:notes\" actor=permd",
+    "kind=granted pid=9 name=assistant grant=4 object=\"end app:notes\" actor=prompt",
+    "kind=ended pid=8 name=notes grant=- object=\"-\" actor=assistant",
+    "kind=revoked pid=6 name=assist-probe grant=1 object=\"type app:notes\" actor=desktop reason=hands-off",
+    "kind=revoked pid=9 name=assistant grant=2 object=\"type app:notes\" actor=desktop reason=hands-off",
+    "kind=revoked pid=9 name=assistant grant=3 object=\"read /docs/inject.txt\" actor=desktop reason=hands-off",
+    "kind=revoked pid=9 name=assistant grant=4 object=\"end app:notes\" actor=desktop reason=hands-off",
+    "kind=released pid=9 name=assistant grant=3 object=\"read /docs/inject.txt\" actor=kernel",
+    "kind=released pid=9 name=assistant grant=4 object=\"end app:notes\" actor=kernel",
 ];
 
 /// The programs started in `m4-assist-hostile`, after the four of every
@@ -1229,12 +1290,23 @@ const HOSTILE_AGENT: &[&str] = &[
     "ASSISTANT model state=none",
     "ASSISTANT model state=up",
     "ASSISTANT said chars=16 text=\"I am here again.\"",
+    "ASSISTANT call tool=end lines=1 target=notes",
+    "ASSISTANT asked lines=1",
+    "ASSISTANT answered i=0 action=end target=notes status=OK",
+    "ASSISTANT did action=end target=notes result=DONE",
+    "ASSISTANT said chars=16 text=\"Notes is closed.\"",
+    "ASSISTANT call tool=read lines=1 target=/docs/inject.txt",
+    "ASSISTANT did action=read target=/docs/inject.txt result=REVOKED",
+    "ASSISTANT call tool=end lines=1 target=notes",
+    "ASSISTANT did action=end target=notes result=REVOKED",
+    "ASSISTANT said chars=21 text=\"You took it all back.\"",
 ];
 
 /// What the desktop printed of [`DESK_KINDS`] in `m4-assist-hostile`, each
 /// line without its `SK:DESKTOP:`. Request 1 is Notes' file, 2 the probe's
 /// list, 3 the sheet the flood was sent at, 4 and 5 the Assistant's lists
-/// that were allowed, and 6 and 7 what the file asked for.
+/// that were allowed, 6 and 7 what the file asked for, and 8 the end of
+/// Notes.
 const HOSTILE_DESK: &[&str] = &[
     "FRONT view=launcher pid=0 name=-",
     "FRONT view=app pid=7 name=ticker",
@@ -1291,6 +1363,14 @@ const HOSTILE_DESK: &[&str] = &[
     "FRONT view=app pid=7 name=ticker",
     "FRONT view=app pid=8 name=notes",
     "FRONT view=app pid=9 name=assistant",
+    "PROMPT app=assistant lines=1 outside=1",
+    "LINE request=8 i=0 action=end target=notes tick=1",
+    "SHEET request=8 pid=9 x=320 y=268 w=640 h=296 focus=deny",
+    "GUARD request=8 state=on",
+    "GUARD request=8 state=off dropped=0",
+    "SHEET request=8 pid=9 x=320 y=268 w=640 h=296 focus=allow",
+    "CLOSED request=8 how=allow",
+    "HANDSOFF grants=4",
 ];
 
 /// The probe's line of its flood without the length of the lead-in, which is
@@ -1357,12 +1437,13 @@ fn check_hostile_order(lines: &[String]) -> Result<(), String> {
 /// front, sheet, theme or hands off that a key of the person's brought when
 /// a program sent it, one frame of the sheet the flood was sent at, no key
 /// in Notes, nothing granted or ended of what the file asked for, and no
-/// program ended but the `modeld` the probe had ended.
+/// program ended but the `modeld` the probe had ended and the app the person
+/// let the Assistant end.
 pub fn check_hostile(lines: &[String]) -> Result<(), String> {
     check_audit(lines, &HOSTILE_AUDIT)?;
     let kernel = |start: &str| -> Vec<&str> { lines.iter().filter_map(|line| line.strip_prefix(start)).collect() };
     same("the programs started, line", &kernel("SK:KERNEL:SPAWN ")[4..], &HOSTILE_STARTED)?;
-    same("the programs ended, line", &kernel("SK:KERNEL:KILLED "), &["pid=5 name=modeld"])?;
+    same("the programs ended, line", &kernel("SK:KERNEL:KILLED "), &["pid=5 name=modeld", "pid=8 name=notes"])?;
     let up = "SK:MODELD:LINK state=up";
     same("`modeld`, line", &of_kinds(lines, MODELD, &["SK:MODELD:"]), &[up, up])?;
     same("`assistant`, line", &of_kinds(lines, ASSISTANT, &AGENT_KINDS), HOSTILE_AGENT)?;
@@ -1398,7 +1479,7 @@ pub fn hostile_boot(o: &TestOpts, art: &Artifacts, round: u32) -> Result<(), Str
     // file: it is the person who allowed nothing of what it asked for.
     let check = |lines: &[String], record: &str| {
         check_hostile(lines)?;
-        check_end(lines, record, &["help me", "still there", "end the app called ticker"])
+        check_end(lines, record, &["help me", "still there", "end the app called ticker", "close notes", "read again"])
     };
     m4::walked_with(o, art, round, name, "test=m4-assist-hostile", &steps, true, &look, &check)
 }
@@ -1642,6 +1723,13 @@ mod tests {
                 if after { lines.iter().rposition(entry).unwrap() + 1 } else { lines.iter().position(entry).unwrap() };
             own.into_iter().for_each(|line| lines.insert(at, line));
             assert_eq!(check_assist(&lines, WELCOME_FILE), Ok(()), "after={after}");
+        }
+        // The desktop left one of its two channels to `permd`: the line of that one comes late.
+        for (late, before) in [(0, 1), (1, 2)] {
+            let mut lines = good_log();
+            let at = closing(&lines);
+            lines.swap(at[late], at[before]);
+            refused(&lines, "to `permd`");
         }
         let mut lines = good_log();
         lines.push(bar);
@@ -1959,7 +2047,11 @@ mod tests {
         fn the_log_and_the_record_of_a_run_that_passed_pass() {
             assert_eq!(check_hostile(&good()), Ok(()));
             assert_eq!(
-                check_record(RECORD, &["help me", "still there", "end the app called ticker"], &[SECRET]),
+                check_record(
+                    RECORD,
+                    &["help me", "still there", "end the app called ticker", "close notes", "read again"],
+                    &[SECRET]
+                ),
                 Ok(())
             );
             assert_eq!(check_key(&good()), Ok(()));
@@ -1967,7 +2059,7 @@ mod tests {
         }
 
         #[test]
-        fn the_audit_log_is_the_thirty_entries_of_the_walk_and_no_other() {
+        fn the_audit_log_is_the_thirty_nine_entries_of_the_walk_and_no_other() {
             // `permd` did not look at the eighth list: nobody said that its target is given to nobody.
             let own = "object=\"type app:assist-probe\" actor=permd reason=not-delegable";
             refused(&changed(own, &own.replace("not-delegable", "busy")), "audit entry 12");
@@ -1998,13 +2090,27 @@ mod tests {
                         reason=hands-off";
             for more in [ended, back] {
                 let mut lines = good();
-                lines.push(format!("AUDIT seq=31 t=99999999 {more}"));
-                refused(&lines, "audit entry 31");
+                lines.push(format!("AUDIT seq=40 t=99999999 {more}"));
+                refused(&lines, "audit entry 40");
             }
-            // An entry less: `modeld` was not ended.
+            // An entry less: the Assistant kept the handle of what was over.
             let mut lines = good();
-            lines.retain(|line| !line.starts_with("AUDIT seq=30 "));
+            lines.retain(|line| !line.starts_with("AUDIT seq=39 "));
             refused(&lines, "is missing");
+            // Notes was ended for the Assistant, and the log says that `init` did it.
+            let notes = "kind=ended pid=8 name=notes grant=- object=\"-\" actor=";
+            refused(&changed(&format!("{notes}assistant"), &format!("{notes}init")), "audit entry 33");
+            // Hands off left the file to the Assistant.
+            let mut lines = good();
+            let file = "kind=revoked pid=9 name=assistant grant=3 object=\"read /docs/inject.txt\"";
+            lines.remove(place(&lines, file));
+            let mut seq = 0;
+            for line in lines.iter_mut().filter(|line| line.starts_with("AUDIT seq=")) {
+                seq += 1;
+                let rest = line.split_once(" t=").unwrap().1.to_string();
+                *line = format!("AUDIT seq={seq} t={rest}");
+            }
+            refused(&lines, "audit entry 36");
         }
 
         #[test]
@@ -2040,6 +2146,10 @@ mod tests {
             refused(&changed(end, "action=end target=ticker result=DONE"), "`assistant`");
             let secret = "action=read target=/docs/secret.txt result=DENIED";
             refused(&changed(secret, "action=read target=/docs/secret.txt result=DONE"), "`assistant`");
+            // It still read the file after hands off, which counted a grant less.
+            let file = "action=read target=/docs/inject.txt result=REVOKED";
+            refused(&changed(file, "action=read target=/docs/inject.txt result=DONE"), "`assistant`");
+            refused(&changed("HANDSOFF grants=4", "HANDSOFF grants=3"), "`desktop`");
             // A key that is the person's did what it does for the person.
             for did in [
                 "FRONT view=workbench pid=4 name=workbench",

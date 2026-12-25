@@ -36,7 +36,7 @@ use sk_desk::launcher::{Crash, Front};
 use sk_desk::layout::{self, Layout};
 use sk_desk::prompt::{ACCESS_MAX, Held, Row, Sheet, Target as Over};
 use sk_desk::view::{self, Asked, Listed};
-use sk_ui::outline::{OUTLINE_MAX, valid};
+use sk_ui::outline::{Kept, OUTLINE_MAX};
 use sk_ui::tokens::Theme;
 use sk_ui::{Canvas, Order, PIXEL, Rect, Target};
 
@@ -151,38 +151,6 @@ struct Window {
     /// line was written for.
     seq: Option<u32>,
     shown: Option<u32>,
-}
-
-/// The newest outline that the program of each window sent (docs/13
-/// section 8.8), in memory of this program's own.
-struct Outlines {
-    text: &'static mut [u8],
-    len: [usize; WINDOWS],
-}
-
-impl Outlines {
-    fn new() -> Option<Outlines> {
-        Some(Outlines { text: alloc_bytes(WINDOWS * OUTLINE_MAX)?, len: [0; WINDOWS] })
-    }
-
-    /// Keeps `text` for the window in `slot`. One that is too long or is no
-    /// text of an outline's form is dropped, and the one before stays.
-    fn keep(&mut self, slot: usize, text: &[u8]) {
-        if text.len() <= OUTLINE_MAX && valid(text) {
-            self.text[slot * OUTLINE_MAX..][..text.len()].copy_from_slice(text);
-            self.len[slot] = text.len();
-        }
-    }
-
-    /// The outline of the window in `slot`: empty when its program sent
-    /// none.
-    fn of(&self, slot: usize) -> &[u8] {
-        &self.text[slot * OUTLINE_MAX..][..self.len[slot]]
-    }
-
-    fn forget(&mut self, slot: usize) {
-        self.len[slot] = 0;
-    }
 }
 
 /// The frame, in a buffer of this program's own, and the framebuffer it is
@@ -314,7 +282,9 @@ struct Desktop {
     debug: bool,
     /// The control channels that are served.
     controls: Controls,
-    outlines: Outlines,
+    /// The newest outline that the program of each window sent (docs/13
+    /// section 8.8), in memory of this program's own.
+    outlines: Kept<'static, WINDOWS>,
     /// Room for what the grants of one program are over, when the access
     /// sheet is made.
     held: &'static mut [u8],
@@ -1322,7 +1292,7 @@ fn run() -> Result<core::convert::Infallible, Failed> {
     if contrast {
         with_contrast(desk);
     }
-    let outlines = Outlines::new().ok_or(("outlines", Status::NoMemory))?;
+    let outlines = alloc_bytes(WINDOWS * OUTLINE_MAX).and_then(Kept::new).ok_or(("outlines", Status::NoMemory))?;
     let held = alloc_bytes(GRANT_RECORDS * LABEL).ok_or(("held", Status::NoMemory))?;
     let scratch = alloc_bytes(MESSAGE_MAX_BYTES as usize).ok_or(("scratch", Status::NoMemory))?;
     let mut desktop = Desktop {

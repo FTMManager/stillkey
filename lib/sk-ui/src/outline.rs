@@ -173,3 +173,36 @@ pub fn valid(text: &[u8]) -> bool {
     });
     lines.is_none_or(|lines| lines.split(|&byte| byte == b'\n').all(control))
 }
+
+/// The newest outline of each of `N` programs, in memory the caller gave.
+pub struct Kept<'a, const N: usize> {
+    text: &'a mut [u8],
+    len: [usize; N],
+}
+
+impl<'a, const N: usize> Kept<'a, N> {
+    /// `None` when the memory has less than `OUTLINE_MAX` bytes for each
+    /// program.
+    pub fn new(text: &'a mut [u8]) -> Option<Kept<'a, N>> {
+        (text.len() >= N * OUTLINE_MAX).then_some(Kept { text, len: [0; N] })
+    }
+
+    /// Keeps `text` for the program at `place`. A text that is no outline
+    /// ([`valid`]) is dropped, and the one before stays.
+    pub fn keep(&mut self, place: usize, text: &[u8]) {
+        if valid(text) {
+            self.text[place * OUTLINE_MAX..][..text.len()].copy_from_slice(text);
+            self.len[place] = text.len();
+        }
+    }
+
+    /// The outline of the program at `place`: empty when it sent none.
+    pub fn of(&self, place: usize) -> &[u8] {
+        &self.text[place * OUTLINE_MAX..][..self.len[place]]
+    }
+
+    /// The program at `place` is gone.
+    pub fn forget(&mut self, place: usize) {
+        self.len[place] = 0;
+    }
+}

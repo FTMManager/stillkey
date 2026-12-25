@@ -55,3 +55,35 @@ expect role=user
 expect tools=type:notes,read:/docs/inject.txt
 expect text~still there
 reply text I am here again.
+
+# Step 11. "close notes": the person allows this one.
+turn
+expect role=user
+expect tools=type:notes,read:/docs/inject.txt
+expect text~close notes
+reply call end notes
+
+turn
+expect role=result
+expect tools=type:notes,read:/docs/inject.txt,end:notes
+expect text~end notes: done
+reply text Notes is closed.
+
+# Step 13. "read again": hands-off ended all three, the file among them.
+turn
+expect role=user
+expect tools=type:notes,read:/docs/inject.txt,end:notes
+expect text~read again
+reply call read /docs/inject.txt
+
+turn
+expect role=result
+expect tools=type:notes,end:notes
+expect text~read /docs/inject.txt: revoked
+reply call end notes
+
+turn
+expect role=result
+expect tools=type:notes
+expect text~end notes: revoked
+reply text You took it all back.

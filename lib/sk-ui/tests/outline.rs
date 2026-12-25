@@ -11,8 +11,13 @@
 //!   Outline::add(&mut self, kind: Kind, label: &[u8], value: &[u8], focus: bool) -> bool
 //!   Outline::finish(self) -> usize
 //!   pub fn valid(text: &[u8]) -> bool
+//!   pub struct Kept<'a, const N: usize>;
+//!   Kept::new(memory: &'a mut [u8]) -> Option<Kept<'a, N>>
+//!   Kept::keep(&mut self, place: usize, text: &[u8])
+//!   Kept::of(&self, place: usize) -> &[u8]
+//!   Kept::forget(&mut self, place: usize)
 
-use sk_ui::outline::{Kind, OUTLINE_MAX, Outline, valid};
+use sk_ui::outline::{Kept, Kind, OUTLINE_MAX, Outline, valid};
 
 /// What `build` wrote, as text.
 fn built(build: impl FnOnce(&mut Outline)) -> String {
@@ -227,4 +232,65 @@ fn every_outline_the_builder_makes_is_one() {
         assert!(len <= cap);
         assert!(valid(&out[..len]), "round {round}: {:?}", String::from_utf8_lossy(&out[..len]));
     }
+}
+
+#[test]
+fn the_newest_outline_of_each_program_is_kept() {
+    let mut memory = vec![0xAA; 3 * OUTLINE_MAX];
+    let mut kept = Kept::<3>::new(&mut memory).unwrap();
+    for place in 0..3 {
+        assert_eq!(kept.of(place), b"", "place {place}");
+    }
+    kept.keep(0, b"heading \"Notes\" \"\"\n");
+    kept.keep(2, b"heading \"Ticker\" \"\"\nitem \"1\" \"\"\n");
+    kept.keep(2, b"heading \"Ticker\" \"\"\n");
+    assert_eq!(kept.of(0), b"heading \"Notes\" \"\"\n");
+    assert_eq!(kept.of(1), b"");
+    assert_eq!(kept.of(2), b"heading \"Ticker\" \"\"\n");
+    // A program that shows nothing says so with an empty text.
+    kept.keep(0, b"");
+    assert_eq!(kept.of(0), b"");
+    // The program is gone, and the next in its place has shown nothing.
+    kept.forget(2);
+    assert_eq!(kept.of(2), b"");
+}
+
+#[test]
+fn a_text_that_is_no_outline_is_dropped_and_the_one_before_stays() {
+    let mut memory = vec![0; 2 * OUTLINE_MAX];
+    let mut kept = Kept::<2>::new(&mut memory).unwrap();
+    let good: &[u8] = b"text \"Total\" \"12\"\n";
+    kept.keep(0, good);
+    let mut long = vec![b'p'; OUTLINE_MAX + 1];
+    long[..6].copy_from_slice(b"item \"");
+    long[OUTLINE_MAX - 4..].copy_from_slice(b"\" \"\"\n");
+    let bad: [&[u8]; 4] = [b"Allow me", b"field \"Task\" \"hunter2\"\n", b"text \"a\" \"b", &long];
+    for text in bad {
+        kept.keep(0, text);
+        kept.keep(1, text);
+        assert_eq!(kept.of(0), good);
+        assert_eq!(kept.of(1), b"");
+    }
+}
+
+#[test]
+fn the_longest_outline_stays_in_the_place_of_its_program() {
+    let mut memory = vec![0; 3 * OUTLINE_MAX];
+    let mut kept = Kept::<3>::new(&mut memory).unwrap();
+    let long = |byte: &str| format!("item \"{}\" \"\"\n", byte.repeat(OUTLINE_MAX - 11)).into_bytes();
+    let all = [long("a"), long("b"), long("c")];
+    for place in [1, 0, 2] {
+        kept.keep(place, &all[place]);
+    }
+    for place in 0..3 {
+        assert_eq!(all[place].len(), OUTLINE_MAX);
+        assert_eq!(kept.of(place), all[place], "place {place}");
+    }
+}
+
+#[test]
+fn memory_with_less_than_a_place_for_each_program_keeps_nothing() {
+    let mut memory = vec![0; 3 * OUTLINE_MAX];
+    assert!(Kept::<3>::new(&mut memory[1..]).is_none());
+    assert!(Kept::<3>::new(&mut memory).is_some());
 }
